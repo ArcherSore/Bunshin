@@ -112,6 +112,76 @@ internal static partial class SelfTestRunner
         }
     }
 
+    private static void CheckUpdateChannelSetting(AppLogger logger, string testDirectory)
+    {
+        var directory = Path.Combine(testDirectory, "update-channel-setting");
+        var path = Path.Combine(directory, "config", "update-channel.txt");
+        ApplicationSettings Create() => CreateIdleSettings(directory, logger);
+        var settings = Create();
+        var updates = settings.Page.Sections.Single(section => section.Definition.Id == "updates").Items.ToList();
+        var item = updates.Single(item => item.Definition.ChoiceKey == "update.channel");
+        var startup = updates.Single(item => item.Definition.SettingKey == "update.checkOnStartup");
+        var check = updates.Single(item => item.Definition.ActionId == "update.check");
+        Require(item.Choice == settings.UpdateChannel && item.Definition.JoinPrevious
+            && updates.IndexOf(item) == updates.IndexOf(startup) + 1
+            && updates.IndexOf(check) == updates.IndexOf(item) + 1,
+            "更新频道应绑定 update.channel，位于启动检查与检查更新之间并合并在同一卡片内。");
+        Require(settings.UpdateChannel.Options.Select(option => (option.Id, option.Name))
+                .SequenceEqual([(null, "正式版"), ("beta", "公测版")])
+            && settings.UpdateChannel.Selected.Id is null
+            && settings.SelectedUpdateChannel == UpdateChannel.Stable
+            && !File.Exists(path),
+            "更新频道默认应为正式版，仅提供正式版与公测版，读取不得创建文件。");
+
+        var changes = new List<UpdateChannel>();
+        settings.UpdateChannelChanged += changes.Add;
+        settings.UpdateChannel.Selected = settings.UpdateChannel.Options.Single(option => option.Id == "beta");
+        Require(settings.SelectedUpdateChannel == UpdateChannel.Beta
+            && File.ReadAllText(path) == "beta"
+            && changes.SequenceEqual([UpdateChannel.Beta]),
+            "切换到公测版应持久化 beta 并通知变更。");
+        var reopened = Create();
+        var reopenedChanges = 0;
+        reopened.UpdateChannelChanged += _ => reopenedChanges++;
+        Require(reopened.SelectedUpdateChannel == UpdateChannel.Beta
+            && reopened.UpdateChannel.Selected.Id == "beta"
+            && reopenedChanges == 0,
+            "重启后应保留公测版选择，读取不得触发变更通知。");
+
+        using (var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            settings.UpdateChannel.Selected = settings.UpdateChannel.Options[0];
+            Require(settings.SelectedUpdateChannel == UpdateChannel.Beta
+                && settings.UpdateChannel.Selected.Id == "beta"
+                && !string.IsNullOrEmpty(settings.UpdateChannel.Status)
+                && changes.Count == 1,
+                "更新频道保存失败必须恢复原选择、提示错误且不得触发失效通知。");
+        }
+
+        settings.UpdateChannel.IsEnabled = false;
+        settings.UpdateChannel.Selected = settings.UpdateChannel.Options[0];
+        Require(settings.SelectedUpdateChannel == UpdateChannel.Beta
+            && settings.UpdateChannel.Selected.Id == "beta"
+            && changes.Count == 1,
+            "禁用状态下不得切换更新频道。");
+        settings.UpdateChannel.IsEnabled = true;
+
+        settings.UpdateChannel.Selected = settings.UpdateChannel.Options[0];
+        Require(settings.SelectedUpdateChannel == UpdateChannel.Stable
+            && File.ReadAllText(path) == "stable"
+            && settings.UpdateChannel.Status == ""
+            && changes.SequenceEqual([UpdateChannel.Beta, UpdateChannel.Stable])
+            && Create().SelectedUpdateChannel == UpdateChannel.Stable,
+            "切回正式版应保存 stable、清除错误并在重启后保留。");
+
+        File.WriteAllText(path, "alpha");
+        var invalid = Create();
+        Require(invalid.SelectedUpdateChannel == UpdateChannel.Stable
+            && invalid.UpdateChannel.Selected.Id is null
+            && !string.IsNullOrEmpty(invalid.UpdateChannel.Status)
+            && File.ReadAllText(path) == "alpha",
+            "无效更新频道配置应回退正式版并提示，不得在读取时覆盖文件。");
+    }
+
     private static void VerifyDeclarativeSettings(AppLogger logger, string testDirectory)
     {
         var directory = Path.Combine(testDirectory, "settings-bindings");
@@ -136,6 +206,7 @@ internal static partial class SelfTestRunner
             && autorun.IndexOf(force) == autorun.IndexOf(manual) + 1,
             "强制定时启动开关应绑定对应偏好，并紧随「手动启动时也自动执行」并入同一张卡片。");
         CheckAppearanceSetting(logger, testDirectory);
+        CheckUpdateChannelSetting(logger, testDirectory);
         foreach (var item in items.Where(item => item.Action is not null)) {
             item.Action!.ExecuteAsync().GetAwaiter().GetResult();
         }
@@ -315,7 +386,147 @@ internal static partial class SelfTestRunner
                 || CanonicalDigest.ComputePlanDigestV2(afterPlan) != CanonicalDigest.ComputePlanDigestV2(plan)) {
                 throw new InvalidOperationException("Settings 操作不能影响 Home、任务配置、PI 或 RunPlan。");
             }
-        }, checkForUpdate: _ => { checks++; return check.Task; });
+        }, checkForUpdate: (_, _) => { checks++; return check.Task; });
+    }
+
+    private static void VerifyUpdateChannel(AppLogger logger, string testDirectory)
+    {
+        var directory = Path.Combine(testDirectory, "update-channel-window");
+        var checkChannels = new List<UpdateChannel>();
+        var prepareCalls = new List<(string Descriptor, UpdateChannel Channel)>();
+        var installCalls = new List<string>();
+        var check = new TaskCompletionSource<EngineCheckResult>();
+        var prepare = new TaskCompletionSource<string>();
+        var install = new TaskCompletionSource();
+
+        RunOnboardingScenario(logger, directory, (window, projectDirectory) => {
+            ClickOnboarding(window, "SettingsNavigationItem");
+            var view = (SettingsView)window.FindName("SettingsView");
+            var combo = SettingsVisualDescendants(view).OfType<System.Windows.Controls.ComboBox>()
+                .Single(control => System.Windows.Automation.AutomationProperties.GetAutomationId(control)
+                    == "update-channel");
+            var channelChoice = SettingsPageFor(window).Sections.SelectMany(section => section.Items)
+                .Single(item => item.Definition.ChoiceKey == "update.channel").Choice!;
+            var checkAction = SettingsActionFor(window, "update.check");
+            var sidebar = Named<ShellSidebar>(window, "Sidebar");
+            var badge = Named<UIElement>(sidebar, "UpdateNavigationBadge");
+            var dialogCheck = Named<WpfButton>(window.UpdateDialog, "DialogCheckUpdateButton");
+            var dialogDownload = Named<WpfButton>(window.UpdateDialog, "DownloadUpdateButton");
+            var dialogInstall = Named<WpfButton>(window.UpdateDialog, "InstallUpdateButton");
+            var channelPath = Path.Combine(projectDirectory, "config", "update-channel.txt");
+
+            Require(combo.IsVisible && combo.IsEnabled
+                && channelChoice.Options.Select(option => option.Name).SequenceEqual(["正式版", "公测版"])
+                && channelChoice.Selected.Id is null,
+                "更新频道下拉项应默认显示并选中正式版，且空闲时可用。");
+
+            // Checking disables channel switching even after closing the update dialog, and passes the current channel.
+            var firstCheck = checkAction.ExecuteAsync();
+            PumpUntil(() => checkChannels.Count == 1, "检查更新应调用注入的检查接缝。");
+            ClickOnboarding(window, "CheckingCloseButton");
+            Require(checkChannels[0] == UpdateChannel.Stable && view.IsEnabled && !combo.IsEnabled,
+                "默认检查应带正式版频道，且检查进行中即使回到设置页也必须禁用频道下拉框。");
+            channelChoice.Selected = channelChoice.Options[1];
+            Require(channelChoice.Selected.Id is null, "检查期间不能切换更新频道。");
+
+            check.SetResult(new EngineCheckResult("1.0.0", new EngineUpdate("2.0.0", "正式版说明", "desc-stable")));
+            PumpUntil(() => firstCheck.IsCompleted && combo.IsEnabled && badge.IsVisible,
+                "检查完成后应恢复频道下拉框并显示新版本标记。");
+            firstCheck.GetAwaiter().GetResult();
+
+            // Switching channel while idle clears check results immediately without auto-rechecking.
+            combo.SelectedItem = channelChoice.Options[1];
+            PumpUntil(() => !badge.IsVisible && dialogCheck.Visibility == Visibility.Visible
+                && dialogDownload.Visibility != Visibility.Visible,
+                "切换频道后应立即清除检查结果与侧栏更新标记。");
+            Require(checkChannels.Count == 1 && checkAction.Status == ""
+                && File.ReadAllText(channelPath) == "beta",
+                "切换频道不得自动重查，且应保存新频道并清掉旧检查状态。");
+            dialogDownload.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Require(prepareCalls.Count == 0, "旧检查结果失效后不得从 GUI 触发下载。");
+
+            // Beta check and prepare pass Beta; download disables channel switching even with the dialog closed.
+            check = new TaskCompletionSource<EngineCheckResult>();
+            var betaCheck = checkAction.ExecuteAsync();
+            PumpUntil(() => checkChannels.Count == 2, "切换公测版后手动检查应发起新请求。");
+            Require(checkChannels[1] == UpdateChannel.Beta, "公测版检查请求应带公测版频道。");
+            check.SetResult(new EngineCheckResult("1.0.0", new EngineUpdate("2.1.0-beta.1", "公测说明", "desc-beta")));
+            PumpUntil(() => betaCheck.IsCompleted && dialogDownload.IsVisible,
+                "公测版检查完成后应显示下载入口。");
+            betaCheck.GetAwaiter().GetResult();
+
+            ClickOnboarding(window, "DownloadUpdateButton");
+            PumpUntil(() => prepareCalls.Count == 1, "下载准备应调用注入的下载接缝。");
+            ClickOnboarding(window, "CloseUpdateButton");
+            Require(prepareCalls[0] == ("desc-beta", UpdateChannel.Beta) && view.IsEnabled && !combo.IsEnabled,
+                "准备请求必须带上检查结果描述符与当前公测版频道，且下载进行中必须禁用频道下拉框。");
+
+            prepare.SetResult("ref-beta");
+            PumpUntil(() => combo.IsEnabled && dialogInstall.Visibility == Visibility.Visible && dialogInstall.IsEnabled,
+                "准备就绪后应恢复频道下拉框并显示安装按钮。");
+
+            // Failed save keeps the previous channel and does not invalidate the prepared update.
+            using (var locked = new FileStream(channelPath, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                combo.SelectedItem = channelChoice.Options[0];
+                PumpUntil(() => !string.IsNullOrEmpty(channelChoice.Status), "保存失败应显示提示。");
+                Require(channelChoice.Selected.Id == "beta"
+                    && dialogInstall.Visibility == Visibility.Visible && dialogInstall.IsEnabled && badge.IsVisible,
+                    "保存频道失败必须保留原频道与已准备的更新。");
+            }
+
+            // Install handoff disables channel switching even with the dialog closed; after handoff fails it re-enables.
+            ClickOnboarding(window, "InstallUpdateButton");
+            PumpUntil(() => installCalls.Count == 1, "安装应调用安装交接接缝。");
+            Require(installCalls[0] == "ref-beta" && view.IsEnabled && !combo.IsEnabled,
+                "安装交接进行中必须使用已准备的引用并禁用频道下拉框。");
+            install.SetException(new IOException("交接失败"));
+            PumpUntil(() => combo.IsEnabled && dialogInstall.IsEnabled,
+                "安装交接失败回到空闲后应恢复频道下拉框。");
+
+            // Switching channel after save succeeds immediately invalidates prepared update and blocks install.
+            combo.SelectedItem = channelChoice.Options[0];
+            PumpUntil(() => dialogInstall.Visibility != Visibility.Visible && !dialogInstall.IsEnabled
+                && dialogCheck.Visibility == Visibility.Visible && !badge.IsVisible,
+                "切换频道保存成功后必须立即使已准备更新失效并退回空闲界面。");
+            Require(checkChannels.Count == 2 && File.ReadAllText(channelPath) == "stable",
+                "切回正式版后不得自动重查。");
+            dialogInstall.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Require(installCalls.Count == 1, "频道切换后旧准备引用必须失效，不能再从 GUI 安装。");
+
+            // Persist beta for reopen verification and verify exit disables the dropdown.
+            combo.SelectedItem = channelChoice.Options[1];
+            PumpUntil(() => File.ReadAllText(channelPath) == "beta", "再次切回公测版应写入配置。");
+            window.SetExitInProgress(true);
+            Require(!combo.IsEnabled, "退出进行中必须禁用更新频道下拉框。");
+            window.SetExitInProgress(false);
+            Require(combo.IsEnabled, "退出取消后应恢复更新频道下拉框。");
+        },
+        checkForUpdate: (channel, _) => { checkChannels.Add(channel); return check.Task; },
+        prepareUpdate: (descriptor, channel, _, _) => {
+            prepareCalls.Add((descriptor, channel));
+            return prepare.Task;
+        },
+        installUpdate: reference => { installCalls.Add(reference); return install.Task; });
+
+        // Reopen retains the saved beta channel and uses it on the next check.
+        check = new TaskCompletionSource<EngineCheckResult>();
+        RunOnboardingScenario(logger, directory, (window, _) => {
+            ClickOnboarding(window, "SettingsNavigationItem");
+            var view = (SettingsView)window.FindName("SettingsView");
+            var combo = SettingsVisualDescendants(view).OfType<System.Windows.Controls.ComboBox>()
+                .Single(control => System.Windows.Automation.AutomationProperties.GetAutomationId(control)
+                    == "update-channel");
+            var channelChoice = SettingsPageFor(window).Sections.SelectMany(section => section.Items)
+                .Single(item => item.Definition.ChoiceKey == "update.channel").Choice!;
+            Require(combo.IsVisible && channelChoice.Selected.Id == "beta",
+                "重开后更新频道应保留上次保存的公测版。");
+            var reopenedCheck = SettingsActionFor(window, "update.check").ExecuteAsync();
+            PumpUntil(() => checkChannels.Count == 3, "重开后检查应调用检查接缝。");
+            Require(checkChannels[2] == UpdateChannel.Beta, "重开后的检查请求必须带上保留的公测版频道。");
+            check.SetResult(new EngineCheckResult("1.0.0", null));
+            PumpUntil(() => reopenedCheck.IsCompleted, "重开后的检查应完成。");
+            reopenedCheck.GetAwaiter().GetResult();
+        }, checkForUpdate: (channel, _) => { checkChannels.Add(channel); return check.Task; });
     }
 
     private static void VerifyDebugVersionDisablesUpdates(AppLogger logger, string testDirectory)
@@ -324,6 +535,9 @@ internal static partial class SelfTestRunner
             SettingsVisualDescendants(view).OfType<Wpf.Ui.Controls.ToggleSwitch>().Any(control =>
                 control.IsVisible && System.Windows.Automation.AutomationProperties.GetAutomationId(control)
                     == "startup-update-check")
+            || SettingsVisualDescendants(view).OfType<System.Windows.Controls.ComboBox>().Any(control =>
+                control.IsVisible && System.Windows.Automation.AutomationProperties.GetAutomationId(control)
+                    == "update-channel")
             || SettingsVisualDescendants(view).OfType<WpfButton>().Any(button =>
                 button.IsVisible && (button.Command == checkAction
                     || System.Windows.Automation.AutomationProperties.GetAutomationId(button) == "check-update"));
@@ -378,11 +592,11 @@ internal static partial class SelfTestRunner
                     }
                 }
             }, beforeLoad: directory => EditInterface(directory, root => root["version"] = version),
-                checkForUpdate: _ => {
+                checkForUpdate: (_, _) => {
                     checks++;
                     return Task.FromResult(new EngineCheckResult(version, new EngineUpdate("9.0.0", "notes", "opaque")));
                 },
-                prepareUpdate: (_, _, _) => {
+                prepareUpdate: (_, _, _, _) => {
                     prepares++;
                     return Task.FromResult("ref");
                 }, checkOnStartup: true);
@@ -412,8 +626,11 @@ internal static partial class SelfTestRunner
                     .Where(text => text.IsVisible).Select(text => text.Text).ToArray();
                 Require(visibleTexts.Contains(version)
                     && !visibleTexts.Contains("当前为调试版本，已禁用自动更新功能")
-                    && HasVisibleUpdateEntry(view, checkAction) && checkAction.CanExecute(null),
-                    $"非调试版本 {version} 设置页应保留更新开关和检查按钮，且不显示调试版本提示。");
+                    && HasVisibleUpdateEntry(view, checkAction) && checkAction.CanExecute(null)
+                    && SettingsVisualDescendants(view).OfType<System.Windows.Controls.ComboBox>().Any(control =>
+                        control.IsVisible && System.Windows.Automation.AutomationProperties.GetAutomationId(control)
+                            == "update-channel"),
+                    $"非调试版本 {version} 设置页应保留更新开关、更新频道和检查按钮，且不显示调试版本提示。");
 
                 if (name == "release") {
                     foreach (var variant in new[] { "v1.2.3+sha.abc", "1.0.0-beta", "1.0.0-rc" }) {
@@ -426,7 +643,7 @@ internal static partial class SelfTestRunner
                     }
                 }
             }, beforeLoad: directory => EditInterface(directory, root => root["version"] = version),
-                checkForUpdate: _ => {
+                checkForUpdate: (_, _) => {
                     checks++;
                     return Task.FromResult(new EngineCheckResult(version, new EngineUpdate("9.0.0", "notes", "opaque")));
                 }, checkOnStartup: true);
@@ -529,7 +746,7 @@ internal static partial class SelfTestRunner
                 "准备更新失败 [target=8.0.0] [downloaded=10/20] [engine=exit=1 code=network_error]");
 
 
-        }, checkForUpdate: _ => check.Task, prepareUpdate: (descriptor, progress, cancellation) => {
+        }, checkForUpdate: (_, _) => check.Task, prepareUpdate: (descriptor, _, progress, cancellation) => {
             Require(descriptor == "opaque", "准备更新应使用检查结果的描述符。");
             progress.Report(new EngineProgress("download", 10, 20, 5));
             var current = prepare;

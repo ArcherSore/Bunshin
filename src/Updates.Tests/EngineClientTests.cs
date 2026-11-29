@@ -9,14 +9,20 @@ internal static class EngineClientTests
         var start = new ProcessStartInfo("dotnet");
         start.ArgumentList.Add(typeof(EngineClientTests).Assembly.Location);
         start.ArgumentList.Add("--engine-fixture");
-        var result = await new UpdateEngineClient(start).CheckAsync(Path.GetTempPath(), CancellationToken.None);
+        var result = await new UpdateEngineClient(start).CheckAsync(
+            Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
         if (result.CurrentVersion != "1.0.0" || result.Update?.Version != "2.0.0"
             || result.Update.Notes != "新版说明\n第二行" || result.Update.Descriptor != "opaque:do-not-parse") {
             throw new Exception("Engine result display / opaque descriptor was not preserved.");
         }
-        Console.WriteLine("UPDATE TEST PASS: JSONL process adapter preserves display and opaque descriptor.");
+        var betaCheck = await new UpdateEngineClient(FixtureStart("check-beta"))
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Beta, CancellationToken.None);
+        if (betaCheck.Update?.Version != "2.0.0") {
+            throw new Exception("Beta channel check request did not reach the engine.");
+        }
+        Console.WriteLine("UPDATE TEST PASS: JSONL process adapter preserves display, channel and opaque descriptor.");
         var linked = await new UpdateEngineClient(FixtureStart("release-url"))
-            .CheckAsync(Path.GetTempPath(), CancellationToken.None);
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
         if (result.Update.ReleaseUrl is not null
             || linked.Update?.ReleaseUrl != "https://github.com/owner/repo/releases/tag/v2.0.0"
             || linked.Update.Descriptor != result.Update.Descriptor) {
@@ -26,40 +32,50 @@ internal static class EngineClientTests
         foreach (var mode in new[] { "bad-json", "duplicate", "no-newline", "oversize", "failed-result", "error" }) {
             var invalid = FixtureStart(mode);
             try {
-                await new UpdateEngineClient(invalid).CheckAsync(Path.GetTempPath(), CancellationToken.None);
+                await new UpdateEngineClient(invalid).CheckAsync(
+                    Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
                 throw new Exception($"Invalid Engine response accepted: {mode}");
             } catch (Exception exception) when (exception is IOException or InvalidDataException) { }
         }
         try {
             await new UpdateEngineClient(FixtureStart("hang"), TimeSpan.FromMilliseconds(250))
-                .CheckAsync(Path.GetTempPath(), CancellationToken.None);
+                .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
             throw new Exception("Hanging Engine accepted.");
         } catch (IOException) { }
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         try {
-            await new UpdateEngineClient(FixtureStart("hang")).CheckAsync(Path.GetTempPath(), cancelled.Token);
+            await new UpdateEngineClient(FixtureStart("hang")).CheckAsync(
+                Path.GetTempPath(), UpdateChannel.Stable, cancelled.Token);
             throw new Exception("Cancelled check accepted.");
         } catch (OperationCanceledException) { }
         var noisy = await new UpdateEngineClient(FixtureStart("stderr"))
-            .CheckAsync(Path.GetTempPath(), CancellationToken.None);
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
         if (noisy.Update?.Descriptor != result.Update.Descriptor) {
             throw new Exception("Diagnostic output corrupted the protocol.");
         }
         Console.WriteLine("UPDATE TEST PASS: invalid responses, bounded messages, timeout, cancellation and stderr.");
         var updates = new List<EngineProgress>();
         var reference = await new UpdateEngineClient(FixtureStart("prepare"))
-            .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", new CaptureProgress(updates), default);
+            .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Stable,
+                new CaptureProgress(updates), default);
         if (reference != "opaque:prepared" || updates.Count != 1 || updates[0].Bytes != 10) {
             throw new Exception("Prepare progress / reference was not preserved.");
+        }
+        var betaReference = await new UpdateEngineClient(FixtureStart("prepare-beta"))
+            .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Beta,
+                new CaptureProgress([]), default);
+        if (betaReference != "opaque:prepared") {
+            throw new Exception("Beta channel prepare request did not reach the engine.");
         }
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
         try {
             await new UpdateEngineClient(FixtureStart("cancel"))
-                .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", new CaptureProgress(updates), cancel.Token);
+                .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Stable,
+                    new CaptureProgress(updates), cancel.Token);
             throw new Exception("Cancelled prepare accepted.");
         } catch (OperationCanceledException) { }
-        Console.WriteLine("UPDATE TEST PASS: prepare progress, opaque reference and fixed cancellation.");
+        Console.WriteLine("UPDATE TEST PASS: prepare progress, channel, opaque reference and fixed cancellation.");
         await new UpdateEngineClient(FixtureStart("ready"))
             .InstallAsync(Path.GetTempPath(), "opaque:prepared", Environment.ProcessId, default);
         try {
@@ -76,10 +92,10 @@ internal static class EngineClientTests
                         await client.InstallAsync(Path.GetTempPath(), "opaque:prepared",
                             Environment.ProcessId, default);
                     } else if (operation == "prepare") {
-                        await client.PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse",
+                        await client.PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Stable,
                             new CaptureProgress([]), default);
                     } else {
-                        await client.CheckAsync(Path.GetTempPath(), default);
+                        await client.CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, default);
                     }
                     throw new Exception($"Engine error accepted: {operation}/{mode}");
                 } catch (IOException exception) {
@@ -98,7 +114,8 @@ internal static class EngineClientTests
     private static async Task VerifyDiagnosticsAsync()
     {
         try {
-            await new UpdateEngineClient(FixtureStart("network-error")).CheckAsync(Path.GetTempPath(), default);
+            await new UpdateEngineClient(FixtureStart("network-error")).CheckAsync(
+                Path.GetTempPath(), UpdateChannel.Stable, default);
             throw new Exception("Network error accepted.");
         } catch (IOException exception) {
             var diagnostics = UpdateEngineClient.Diagnostics(exception);
@@ -108,7 +125,8 @@ internal static class EngineClientTests
             }
         }
         try {
-            await new UpdateEngineClient(FixtureStart("noisy-error")).CheckAsync(Path.GetTempPath(), default);
+            await new UpdateEngineClient(FixtureStart("noisy-error")).CheckAsync(
+                Path.GetTempPath(), UpdateChannel.Stable, default);
             throw new Exception("Noisy error accepted.");
         } catch (IOException exception) {
             var diagnostics = UpdateEngineClient.Diagnostics(exception) ?? "";
@@ -118,16 +136,17 @@ internal static class EngineClientTests
         }
         try {
             await new UpdateEngineClient(FixtureStart("hang"), TimeSpan.FromMilliseconds(250))
-                .CheckAsync(Path.GetTempPath(), default);
+                .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, default);
             throw new Exception("Hanging Engine accepted.");
         } catch (IOException exception) when (UpdateEngineClient.Diagnostics(exception) == "") { }
         try {
-            await new UpdateEngineClient(FixtureStart("bad-json")).CheckAsync(Path.GetTempPath(), default);
+            await new UpdateEngineClient(FixtureStart("bad-json")).CheckAsync(
+                Path.GetTempPath(), UpdateChannel.Stable, default);
             throw new Exception("Invalid message accepted.");
         } catch (InvalidDataException exception) when (UpdateEngineClient.Diagnostics(exception) is not null) { }
         try {
             await new UpdateEngineClient(new ProcessStartInfo(Path.Combine(Path.GetTempPath(), "no-such-engine.exe")))
-                .CheckAsync(Path.GetTempPath(), default);
+                .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, default);
             throw new Exception("Missing Engine accepted.");
         } catch (System.ComponentModel.Win32Exception exception)
             when (UpdateEngineClient.Diagnostics(exception) == "") { }
@@ -166,8 +185,10 @@ internal static class EngineClientTests
             if (mode == "ready") { await Task.Delay(200); }
             return;
         }
-        if (mode is "prepare" or "cancel") {
-            if (request.RootElement.GetProperty("descriptor").GetString() != "opaque:do-not-parse") {
+        if (mode is "prepare" or "prepare-beta" or "cancel") {
+            var expectedChannel = mode == "prepare-beta" ? "beta" : "stable";
+            if (request.RootElement.GetProperty("descriptor").GetString() != "opaque:do-not-parse"
+                || request.RootElement.GetProperty("channel").GetString() != expectedChannel) {
                 Environment.ExitCode = 2;
                 return;
             }
@@ -215,6 +236,12 @@ internal static class EngineClientTests
         }
         if (mode == "stderr") {
             await Console.Error.WriteAsync(new string('x', 128 * 1024));
+        }
+        var expectedCheckChannel = mode == "check-beta" ? "beta" : "stable";
+        if (request.RootElement.GetProperty("operation").GetString() == "check"
+            && request.RootElement.GetProperty("channel").GetString() != expectedCheckChannel) {
+            Environment.ExitCode = 2;
+            return;
         }
         var result = JsonSerializer.SerializeToNode(new {
             protocolVersion = 1, type = "result", operation = "check", currentVersion = "1.0.0",

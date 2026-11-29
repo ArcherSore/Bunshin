@@ -3,9 +3,11 @@ use update_engine::{
 };
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, Read, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use serde_json::Value;
+
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn main()
 {
@@ -32,7 +34,10 @@ fn main()
             });
             prepare(&line, download, &cancelled, &mut emit)
         }
-        Ok(_) if line.ends_with('\n') && line.len() <= MAX_MESSAGE_BYTES => execute(&line, fetch_release),
+        Ok(_) if line.ends_with('\n') && line.len() <= MAX_MESSAGE_BYTES => {
+            let deadline = Instant::now() + CHECK_TIMEOUT;
+            execute(&line, |url| fetch_release(url, deadline))
+        }
         _ => error("invalid_request", "更新命令无效或超出大小限制。"),
     };
     let failed = response["type"] == "error";
@@ -62,9 +67,15 @@ fn emit(value: Value) -> Result<(), String>
     writeln!(output, "{value}").and_then(|_| output.flush()).map_err(|e| e.to_string())
 }
 
-fn fetch_release(url: &str) -> Result<String, String>
+fn fetch_release(url: &str, deadline: Instant) -> Result<String, String>
 {
+    let remaining = deadline.checked_duration_since(Instant::now())
+        .filter(|d| d.as_millis() > 0)
+        .ok_or_else(|| {
+            eprintln!("Release request failed: check timeout exceeded");
+            "check timeout exceeded".to_owned()
+        })?;
     let headers = ["Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28"];
-    fetch(url, &headers, MAX_RELEASE_BYTES, Duration::from_secs(30))
+    fetch(url, &headers, MAX_RELEASE_BYTES, remaining)
         .inspect_err(|e| eprintln!("Release request failed: {e}"))
 }

@@ -1,4 +1,4 @@
-use crate::{MAX_MESSAGE_BYTES, Project, error, files, repository, version::Version};
+use crate::{Channel, MAX_MESSAGE_BYTES, Project, error, files, repository, version::Version};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -17,6 +17,8 @@ struct Request
     operation: String,
     installation: String,
     descriptor: String,
+    #[serde(default)]
+    channel: Channel,
 }
 
 #[derive(Deserialize)]
@@ -53,6 +55,7 @@ fn run(
 {
     if request.len() > MAX_MESSAGE_BYTES { return Err("更新命令过大。".into()); }
     let request: Request = serde_json::from_str(request).map_err(|e| e.to_string())?;
+    let _ = request.channel;
     if request.protocol_version != 1 || request.operation != "prepare" { return Err("无效准备命令。".into()); }
     let descriptor: Descriptor = serde_json::from_str(&request.descriptor).map_err(|e| e.to_string())?;
     let root = Path::new(&request.installation);

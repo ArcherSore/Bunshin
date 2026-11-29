@@ -369,3 +369,47 @@ fn prepare_rejects_a_package_of_another_project()
     assert!(!root.join("cache/updater/prepared").exists());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn prepare_accepts_update_channel_and_rejects_invalid_channel()
+{
+    let root = installation("channel");
+    let stable_bytes = package(&[]);
+    let stable_descriptor = json!({"schema":1,"repository":"test/product","tag":"v2.0.0",
+        "name":"Sample-win-x86_64-v2.0.0.zip","downloadUrl":"https://example.com/stable.zip",
+        "size":stable_bytes.len(),"sha256":format!("{:x}",Sha256::digest(&stable_bytes))}).to_string();
+    let stable_request = json!({"protocolVersion":1,"operation":"prepare","installation":root,
+        "descriptor":stable_descriptor,"channel":"stable"}).to_string();
+    let stable_result = prepare(&stable_request, |_| Ok(Box::new(Cursor::new(stable_bytes.clone()))),
+        &AtomicBool::new(false), &mut |_| Ok(()));
+    assert_eq!(stable_result["type"], "result", "{stable_result}");
+
+    let mut beta_zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut reader = zip::ZipArchive::new(Cursor::new(&stable_bytes)).unwrap();
+    for index in 0..reader.len() {
+        let mut entry = reader.by_index(index).unwrap();
+        let name = entry.name().to_owned();
+        beta_zip.start_file(&name, zip::write::SimpleFileOptions::default()).unwrap();
+        if name == "interface.json" {
+            beta_zip.write_all(br#"{"name":"Sample","version":"2.0.0-beta.1","github":"https://github.com/test/product"}"#).unwrap();
+        } else {
+            std::io::copy(&mut entry, &mut beta_zip).unwrap();
+        }
+    }
+    let beta_bytes = beta_zip.finish().unwrap().into_inner();
+    let beta_descriptor = json!({"schema":1,"repository":"test/product","tag":"v2.0.0-beta.1",
+        "name":"Sample-win-x86_64-v2.0.0-beta.1.zip","downloadUrl":"https://example.com/beta.zip",
+        "size":beta_bytes.len(),"sha256":format!("{:x}",Sha256::digest(&beta_bytes))}).to_string();
+    let beta_request = json!({"protocolVersion":1,"operation":"prepare","installation":root,
+        "descriptor":beta_descriptor,"channel":"beta"}).to_string();
+    let beta_result = prepare(&beta_request, |_| Ok(Box::new(Cursor::new(beta_bytes))),
+        &AtomicBool::new(false), &mut |_| Ok(()));
+    assert_eq!(beta_result["type"], "result", "{beta_result}");
+
+    let invalid_request = json!({"protocolVersion":1,"operation":"prepare","installation":root,
+        "descriptor":stable_descriptor,"channel":"alpha"}).to_string();
+    let invalid_result = update_engine::prepare(&invalid_request, |_| panic!("invalid channel must not download"),
+        &AtomicBool::new(false), &mut |_| Ok(()));
+    assert_eq!(invalid_result["type"], "error", "{invalid_result}");
+    std::fs::remove_dir_all(root).unwrap();
+}
