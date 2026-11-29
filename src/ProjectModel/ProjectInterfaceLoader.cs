@@ -9,7 +9,7 @@ internal static partial class ProjectInterfaceLoader
     private static readonly HashSet<string> AllowedTopLevelProperties = new(StringComparer.Ordinal)
     {
         "interface_version", "name", "label", "title", "version", "description", "icon", "github", "contact",
-        "license",
+        "license", "mirrorchyan_rid", "mirrorchyan_multiplatform",
         "controller", "resource", "agent", "global_option", "task", "option", "group", "pretask", "preset", "welcome",
         "telemetry", "setting", "import"
     };
@@ -143,6 +143,8 @@ internal static partial class ProjectInterfaceLoader
             CanonicalDigest.ComputeSourceInterfaceDigest(bytes));
         var runtimeProfileDigest = CanonicalDigest.ComputeRuntimeProfileDigestV1(
             projectRoot, controller, resources, agent);
+        var mirrorChyanRid = ReadOptionalTrimmedString(root, "mirrorchyan_rid", "$");
+        var mirrorChyanMultiplatform = OptionalBoolean(root, "mirrorchyan_multiplatform", "$", fallback: false);
         return new ProjectDefinition(
             projectRoot, provenance, controller, resources, agent, runtimeProfileDigest,
             globalOptions, tasks, options, groups, pretasks, presets, ParseSettings(root, options),
@@ -151,7 +153,18 @@ internal static partial class ProjectInterfaceLoader
                 ReadOptionalDescription(root, "license"), ReadOptionalDescription(root, "github")),
             // The protocol defaults title to name and version, not to label.
             ReadKeyText(root, "title") ?? $"{provenance.Name} {provenance.Version}".TrimEnd(),
-            ReadKeyText(root, "icon"), ProjectTelemetry.Read(root));
+            ReadKeyText(root, "icon"), ProjectTelemetry.Read(root), mirrorChyanRid, mirrorChyanMultiplatform);
+    }
+
+    private static string? ReadOptionalTrimmedString(JsonElement obj, string name, string path)
+    {
+        if (!obj.TryGetProperty(name, out var value)) {
+            return null;
+        }
+        if (value.ValueKind != JsonValueKind.String) {
+            throw new InvalidDataException($"{path}.{name} 必须是 string。 ");
+        }
+        return value.GetString()!.Trim() is { Length: > 0 } text ? text : null;
     }
 
     private static IReadOnlyList<ProjectSetting> ParseSettings(JsonElement root, IReadOnlyDictionary<string, OptionDefinition> options)

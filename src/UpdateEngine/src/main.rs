@@ -1,5 +1,5 @@
 use update_engine::{
-    MAX_MESSAGE_BYTES, MAX_RELEASE_BYTES, error, execute, prepare, handoff, download, fetch,
+    HttpResponse, MAX_MESSAGE_BYTES, MAX_RELEASE_BYTES, download, error, execute_with_log, fetch, handoff, prepare,
 };
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, Read, Write};
@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use serde_json::Value;
 
-const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+const MIRRORCHYAN_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn main()
 {
@@ -15,6 +16,7 @@ fn main()
     let read = io::stdin().lock().take((MAX_MESSAGE_BYTES + 1) as u64).read_line(&mut line);
     let operation = serde_json::from_str::<Value>(&line).ok()
         .and_then(|v| v["operation"].as_str().map(str::to_owned)).unwrap_or_default();
+    let mut check_trace = Vec::new();
     let response = match read {
         Ok(_) if line.ends_with('\n') && line.len() <= MAX_MESSAGE_BYTES && operation == "install" => {
             let args: Vec<_> = std::env::args().collect();
@@ -36,7 +38,10 @@ fn main()
         }
         Ok(_) if line.ends_with('\n') && line.len() <= MAX_MESSAGE_BYTES => {
             let deadline = Instant::now() + CHECK_TIMEOUT;
-            execute(&line, |url| fetch_release(url, deadline))
+            execute_with_log(&line, |url| fetch_metadata(url, deadline), &mut |entry| {
+                eprintln!("{entry}");
+                check_trace.push(entry.to_owned());
+            })
         }
         _ => error("invalid_request", "更新命令无效或超出大小限制。"),
     };
@@ -49,8 +54,11 @@ fn main()
             && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(logs.join("updater.log")) {
             let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_secs();
-            let _ = writeln!(file, "{time} {operation}: type={} code={} message={} current={} target={}",
-                response["type"], response["code"], response["message"],
+            for entry in &check_trace {
+                let _ = writeln!(file, "{time} {operation} trace: {entry}");
+            }
+            let _ = writeln!(file, "{time} {operation}: type={} source={} code={} message={} current={} target={}",
+                response["type"], response["source"], response["code"], response["message"],
                 response["currentVersion"], response["update"]["version"]);
         }
     }
@@ -67,15 +75,16 @@ fn emit(value: Value) -> Result<(), String>
     writeln!(output, "{value}").and_then(|_| output.flush()).map_err(|e| e.to_string())
 }
 
-fn fetch_release(url: &str, deadline: Instant) -> Result<String, String>
+fn fetch_metadata(url: &str, deadline: Instant) -> Result<HttpResponse, String>
 {
     let remaining = deadline.checked_duration_since(Instant::now())
         .filter(|d| d.as_millis() > 0)
-        .ok_or_else(|| {
-            eprintln!("Release request failed: check timeout exceeded");
-            "check timeout exceeded".to_owned()
-        })?;
-    let headers = ["Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28"];
-    fetch(url, &headers, MAX_RELEASE_BYTES, remaining)
-        .inspect_err(|e| eprintln!("Release request failed: {e}"))
+        .ok_or_else(|| "check timeout exceeded".to_owned())?;
+    if url.starts_with("https://api.github.com/") {
+        let headers = ["Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28"];
+        fetch(url, &headers, MAX_RELEASE_BYTES, remaining)
+    } else {
+        let headers = ["Accept: application/json"];
+        fetch(url, &headers, MAX_RELEASE_BYTES, remaining.min(MIRRORCHYAN_REQUEST_TIMEOUT))
+    }
 }

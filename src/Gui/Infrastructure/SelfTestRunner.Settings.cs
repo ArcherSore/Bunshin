@@ -529,6 +529,85 @@ internal static partial class SelfTestRunner
         }, checkForUpdate: (channel, _) => { checkChannels.Add(channel); return check.Task; });
     }
 
+    private static void VerifyUpdateWithoutDownloadPackage(AppLogger logger, string testDirectory)
+    {
+        var directory = Path.Combine(testDirectory, "update-no-download");
+        var check = new TaskCompletionSource<EngineCheckResult>();
+        var prepareCalls = new List<string>();
+        var prepare = new TaskCompletionSource<string>();
+
+        RunOnboardingScenario(logger, directory, (window, _) => {
+            var checkAction = SettingsActionFor(window, "update.check");
+            var sidebar = Named<ShellSidebar>(window, "Sidebar");
+            var badge = Named<UIElement>(sidebar, "UpdateNavigationBadge");
+            var stateTitle = Named<TextBlock>(window.UpdateDialog, "StateTitle");
+            var targetVersion = Named<System.Windows.Documents.Run>(window.UpdateDialog, "TargetVersion");
+            var resultMessage = Named<TextBlock>(window.UpdateDialog, "ResultMessage");
+            var notesPanel = Named<UIElement>(window.UpdateDialog, "NotesPanel");
+            var downloadButton = Named<WpfButton>(window.UpdateDialog, "DownloadUpdateButton");
+
+            // New version without descriptor: shows version and no-download-link prompt, disables/hides download.
+            var first = checkAction.ExecuteAsync();
+            check.SetResult(new EngineCheckResult("1.0.0",
+                new EngineUpdate("2.0.0", "新版本说明", Descriptor: null), UpdateSource.MirrorChyan));
+            PumpUntil(() => first.IsCompleted && badge.IsVisible && resultMessage.IsVisible,
+                "无下载链接的新版本检查应完成并展示提示。");
+            first.GetAwaiter().GetResult();
+
+            Require(stateTitle.Text == "发现新版本" && targetVersion.Text == "2.0.0"
+                && notesPanel.Visibility == Visibility.Visible
+                && resultMessage.Text == "无可用下载链接，请填写 CDK 或检查网络环境"
+                && downloadButton.Visibility != Visibility.Visible && !downloadButton.IsEnabled,
+                $"无下载包时应显示新版本和无可用下载链接提示，并隐藏/禁用下载按钮：{stateTitle.Text} / {resultMessage.Text}");
+
+            downloadButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Require(prepareCalls.Count == 0, "无下载包时即使触发按钮事件也不得调用下载。");
+
+            // Warning from MirrorChyan alongside no-download update is also visible.
+            check = new TaskCompletionSource<EngineCheckResult>();
+            var second = checkAction.ExecuteAsync();
+            check.SetResult(new EngineCheckResult("1.0.0",
+                new EngineUpdate("2.0.0", "新版本说明", Descriptor: null), UpdateSource.MirrorChyan,
+                Warning: "CDK 错误，请检查输入是否正确"));
+            PumpUntil(() => second.IsCompleted && resultMessage.IsVisible, "带错误提示的无下载包检查应完成。");
+            second.GetAwaiter().GetResult();
+            Require(resultMessage.Text.Contains("CDK 错误，请检查输入是否正确", StringComparison.Ordinal)
+                && resultMessage.Text.Contains("无可用下载链接，请填写 CDK 或检查网络环境", StringComparison.Ordinal)
+                && downloadButton.Visibility != Visibility.Visible && !downloadButton.IsEnabled,
+                $"带 warning 的无下载包应同时显示提示且禁止下载：{resultMessage.Text}");
+
+            // Up-to-date check with warning still shows up-to-date and warning.
+            check = new TaskCompletionSource<EngineCheckResult>();
+            var third = checkAction.ExecuteAsync();
+            check.SetResult(new EngineCheckResult("1.0.0", null, UpdateSource.MirrorChyan,
+                Warning: "CDK 已过期，请续费或更换 CDK"));
+            PumpUntil(() => third.IsCompleted && resultMessage.IsVisible, "带 warning 的已是最新检查应完成。");
+            third.GetAwaiter().GetResult();
+            Require(stateTitle.Text == "已是最新版本"
+                && resultMessage.Text.Contains("当前已是最新版本", StringComparison.Ordinal)
+                && resultMessage.Text.Contains("CDK 已过期，请续费或更换 CDK", StringComparison.Ordinal),
+                $"已是最新时应保留原有提示并附带 warning：{resultMessage.Text}");
+
+            // Once a check returns a descriptor, download becomes available and passes the opaque descriptor.
+            check = new TaskCompletionSource<EngineCheckResult>();
+            var fourth = checkAction.ExecuteAsync();
+            check.SetResult(new EngineCheckResult("1.0.0",
+                new EngineUpdate("2.0.0", "新版本说明", Descriptor: "opaque-github"), UpdateSource.GitHub));
+            PumpUntil(() => fourth.IsCompleted && downloadButton.IsVisible && downloadButton.IsEnabled,
+                "具备 descriptor 时应开放下载按钮。");
+            fourth.GetAwaiter().GetResult();
+            Require(resultMessage.Visibility != Visibility.Visible,
+                $"普通可下载更新不应显示无下载链接提示：{resultMessage.Text}");
+
+            ClickOnboarding(window, "DownloadUpdateButton");
+            PumpUntil(() => prepareCalls.Count == 1 && prepareCalls[0] == "opaque-github",
+                "点击下载必须传递 descriptor。");
+            prepare.SetCanceled();
+            PumpUntil(() => downloadButton.IsVisible && downloadButton.IsEnabled, "取消下载后应恢复下载按钮。");
+        }, checkForUpdate: (_, _) => check.Task,
+            prepareUpdate: (descriptor, _, _, _) => { prepareCalls.Add(descriptor); return prepare.Task; });
+    }
+
     private static void VerifyDebugVersionDisablesUpdates(AppLogger logger, string testDirectory)
     {
         static bool HasVisibleUpdateEntry(SettingsView view, SettingsAction checkAction) =>
@@ -726,10 +805,13 @@ internal static partial class SelfTestRunner
             Require(action.Status == "界面文字", $"诊断不应出现在界面：{action.Status}");
 
             check = new TaskCompletionSource<EngineCheckResult>();
-            check.SetResult(new EngineCheckResult("7.8.9", new EngineUpdate("8.0.0", "notes", "opaque")));
+            check.SetResult(new EngineCheckResult("7.8.9", new EngineUpdate("8.0.0", "notes", "opaque"),
+                UpdateSource.GitHub, Warning: "CDK 错误",
+                Diagnostics: "check fallback=github reason=resource_not_found mirrorchyan_code=8001"));
             action.ExecuteAsync().GetAwaiter().GetResult();
             PumpOnboarding();
-            written.Clear();
+            Expect("检查完成应写出更新来源、下载状态、提示与回退诊断",
+                "检查更新完成 [current=7.8.9] [target=8.0.0] [source=github] [download=available] [warning=CDK 错误] [engine=check fallback=github reason=resource_not_found mirrorchyan_code=8001]");
 
             ClickOnboarding(window, "DownloadUpdateButton");
             prepare.SetException(EngineFailure());

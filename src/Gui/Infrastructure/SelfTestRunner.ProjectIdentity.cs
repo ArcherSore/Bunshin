@@ -61,6 +61,48 @@ internal static partial class SelfTestRunner
         }
     }
 
+    private static void VerifyProjectMirrorChyan(string testDirectory)
+    {
+        var directory = CreateProjectFixture(Path.Combine(testDirectory, "mirrorchyan-interface"));
+        ProjectPlanModule Load() => ProjectPlanModule.Open(directory, Path.Combine(directory, "mirrorchyan-config.json"));
+        var source = File.ReadAllText(Path.Combine(directory, "interface.json"));
+
+        var baseline = Load();
+        Require(!baseline.HasMirrorChyanRid && baseline.MirrorChyanRid is null && !baseline.MirrorChyanMultiplatform,
+            "未声明 Mirror酱 字段时，项目应照常加载且不标记存在 RID。");
+
+        EditInterface(directory, root => {
+            root["mirrorchyan_rid"] = "  SampleRid  ";
+            root["mirrorchyan_multiplatform"] = true;
+        });
+        var configured = Load();
+        Require(configured.HasMirrorChyanRid && configured.MirrorChyanRid == "SampleRid"
+            && configured.MirrorChyanMultiplatform && configured.Tasks.Count > 0,
+            "声明有效的 mirrorchyan_rid 与 mirrorchyan_multiplatform 时必须正常加载并暴露给 GUI。");
+
+        EditInterface(directory, root => {
+            root["mirrorchyan_rid"] = "   ";
+            root["mirrorchyan_multiplatform"] = false;
+        });
+        var blank = Load();
+        Require(!blank.HasMirrorChyanRid && blank.MirrorChyanRid is null && !blank.MirrorChyanMultiplatform,
+            "空白 mirrorchyan_rid 应视为未配置 RID。");
+
+        foreach (var (name, value) in new (string, JsonNode?)[] {
+            ("rid-int", 123), ("rid-bool", true), ("rid-null", null), ("rid-array", new JsonArray())
+        }) {
+            VerifyRejectedProjectInterface(testDirectory, source, $"mirrorchyan-{name}",
+                "$.mirrorchyan_rid 必须是 string", root => root["mirrorchyan_rid"] = value);
+        }
+        foreach (var (name, value) in new (string, JsonNode?)[] {
+            ("mp-string", "true"), ("mp-int", 1), ("mp-null", null), ("mp-object", new JsonObject())
+        }) {
+            VerifyRejectedProjectInterface(testDirectory, source, $"mirrorchyan-{name}",
+                "$.mirrorchyan_multiplatform 必须是 boolean",
+                root => root["mirrorchyan_multiplatform"] = value);
+        }
+    }
+
     private static void VerifyProjectIdentityWindow(AppLogger logger, string testDirectory)
     {
         RunOnboardingScenario(logger, Path.Combine(testDirectory, "identity-window"), (window, directory) => {

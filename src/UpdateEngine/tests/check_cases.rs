@@ -1,4 +1,4 @@
-use update_engine::{MAX_MESSAGE_BYTES, execute};
+use update_engine::{HttpResponse, MAX_MESSAGE_BYTES, execute, execute_with_log};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
@@ -6,19 +6,42 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+fn http(status: u16, body: &Value) -> Result<HttpResponse, String>
+{
+    Ok(HttpResponse { status, body: body.to_string() })
+}
+
+fn ok(body: &Value) -> Result<HttpResponse, String>
+{
+    http(200, body)
+}
+
 struct Installation(PathBuf);
 
 impl Installation
 {
     fn new(version: &str) -> Self
     {
+        Self::with_interface(json!({
+            "name": "Sample", "version": version, "github": "https://github.com/owner/repo"
+        }))
+    }
+
+    fn with_interface(interface: Value) -> Self
+    {
         let root = std::env::temp_dir().join(format!("check-{}-{}", std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir(&root).unwrap();
-        fs::write(root.join("interface.json"), json!({
-            "name": "Sample", "version": version, "github": "https://github.com/owner/repo"
-        }).to_string()).unwrap();
+        fs::write(root.join("interface.json"), interface.to_string()).unwrap();
         Self(root)
+    }
+
+    fn with_rid(version: &str, rid: &str) -> Self
+    {
+        Self::with_interface(json!({
+            "name": "Sample", "version": version, "github": "https://github.com/owner/repo",
+            "mirrorchyan_rid": rid
+        }))
     }
 
     fn request(&self) -> String
@@ -35,7 +58,7 @@ impl Installation
     {
         execute(&self.request(), |url| {
             assert_eq!(url, "https://api.github.com/repos/owner/repo/releases/latest");
-            Ok(release.to_string())
+            ok(release)
         })
     }
 }
@@ -171,16 +194,18 @@ fn stable_channel_keeps_latest_release_behavior_and_never_downgrades_from_beta()
     let beta_install = Installation::new("v2.0.0-beta.2");
     let lower_stable = execute(&beta_install.request_channel("stable"), |url| {
         assert_eq!(url, "https://api.github.com/repos/owner/repo/releases/latest");
-        Ok(release("v1.9.0").to_string())
+        ok(&release("v1.9.0"))
     });
     assert_eq!(lower_stable["type"], "result", "{lower_stable}");
+    assert_eq!(lower_stable["source"], "github");
     assert!(lower_stable["update"].is_null(), "switching back to stable must not downgrade");
 
     let higher_stable = execute(&beta_install.request_channel("stable"), |url| {
         assert_eq!(url, "https://api.github.com/repos/owner/repo/releases/latest");
-        Ok(release("v2.0.0").to_string())
+        ok(&release("v2.0.0"))
     });
     assert_eq!(higher_stable["type"], "result", "{higher_stable}");
+    assert_eq!(higher_stable["source"], "github");
     assert_eq!(higher_stable["update"]["version"], "v2.0.0");
 
     for invalid in [json!("alpha"), json!(""), json!("Beta"), Value::Null, json!(1)] {
@@ -210,7 +235,7 @@ fn beta_channel_selects_highest_non_draft_stable_beta_or_rc_and_ignores_other_pr
     ]);
     let picked_rc = execute(&installation.request_channel("beta"), |url| {
         assert_eq!(url, "https://api.github.com/repos/owner/repo/releases?per_page=100&page=1");
-        Ok(releases.to_string())
+        ok(&releases)
     });
     assert_eq!(picked_rc["type"], "result", "{picked_rc}");
     assert_eq!(picked_rc["update"]["version"], "v2.1.0-rc.1");
@@ -221,17 +246,17 @@ fn beta_channel_selects_highest_non_draft_stable_beta_or_rc_and_ignores_other_pr
         release_with("v2.1.0", false, false),
         release_with("v2.1.0-beta.9", false, true)
     ]);
-    let picked_formal = execute(&installation.request_channel("beta"), |_| Ok(with_formal.to_string()));
+    let picked_formal = execute(&installation.request_channel("beta"), |_| ok(&with_formal));
     assert_eq!(picked_formal["type"], "result", "{picked_formal}");
     assert_eq!(picked_formal["update"]["version"], "v2.1.0");
 
     let on_rc = Installation::new("v2.1.0-rc.1");
     let no_downgrade = execute(&on_rc.request_channel("beta"), |_| {
-        Ok(json!([
+        ok(&json!([
             release_with("v2.1.0-beta.9", false, true),
             release_with("v2.1.0-rc.1", false, true),
             release_with("v2.0.9", false, false)
-        ]).to_string())
+        ]))
     });
     assert_eq!(no_downgrade["type"], "result", "{no_downgrade}");
     assert!(no_downgrade["update"].is_null());
@@ -259,9 +284,9 @@ fn beta_channel_paginates_and_falls_back_when_highest_release_lacks_compatible_p
     let result = execute(&installation.request_channel("beta"), |url| {
         urls.push(url.to_owned());
         match urls.len() {
-            1 => Ok(Value::Array(page1.clone()).to_string()),
-            2 => Ok(Value::Array(page2.clone()).to_string()),
-            3 => Ok(Value::Array(page3.clone()).to_string()),
+            1 => ok(&Value::Array(page1.clone())),
+            2 => ok(&Value::Array(page2.clone())),
+            3 => ok(&Value::Array(page3.clone())),
             _ => panic!("pagination must stop after a partial page: {url}"),
         }
     });
@@ -274,7 +299,7 @@ fn beta_channel_paginates_and_falls_back_when_highest_release_lacks_compatible_p
     ]);
 
     let only_missing = execute(&installation.request_channel("beta"), |_| {
-        Ok(Value::Array(vec![missing_pkg.clone(), release_with("v2.0.0", false, false)]).to_string())
+        ok(&Value::Array(vec![missing_pkg.clone(), release_with("v2.0.0", false, false)]))
     });
     assert_eq!(only_missing["type"], "result", "{only_missing}");
     assert!(only_missing["update"].is_null());
@@ -287,7 +312,7 @@ fn beta_channel_paginates_and_falls_back_when_highest_release_lacks_compatible_p
         for index in 1..100 {
             page.push(release_with(&format!("v1.0.0-ci.{pages_fetched}{index:02}"), false, true));
         }
-        Ok(Value::Array(page).to_string())
+        ok(&Value::Array(page))
     });
     assert_eq!(pages_fetched, 10);
     assert_eq!(bounded["update"]["version"], "v2.1.0-beta.10");
@@ -295,7 +320,447 @@ fn beta_channel_paginates_and_falls_back_when_highest_release_lacks_compatible_p
     let mut calls = 0;
     let page2_network_error = execute(&installation.request_channel("beta"), |_| {
         calls += 1;
-        if calls == 1 { Ok(Value::Array(page1.clone()).to_string()) } else { Err("timeout".to_owned()) }
+        if calls == 1 { ok(&Value::Array(page1.clone())) } else { Err("timeout".to_owned()) }
     });
     assert_eq!(page2_network_error["code"], "network_error");
+}
+
+#[test]
+fn mirrorchyan_request_params_and_up_to_date_skip_github_even_without_github_field()
+{
+    // No github field, plus mirrorchyan_multiplatform=true: MirrorChyan check must run without validating github first.
+    let no_github = Installation::with_interface(json!({
+        "name": "Sample", "version": "v2.10.0",
+        "mirrorchyan_rid": "SampleRid", "mirrorchyan_multiplatform": true
+    }));
+    let mut urls = Vec::new();
+    let stable_up_to_date = execute(&no_github.request_channel("stable"), |url| {
+        urls.push(url.to_owned());
+        ok(&json!({"code": 0, "msg": "success", "data": {
+            "version_name": "v2.10.0", "release_note": "已是最新",
+            "url": "https://mirrorchyan.com/dl/ignored.zip"
+        }}))
+    });
+    assert_eq!(urls, [
+        "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64"
+    ]);
+    assert_eq!(stable_up_to_date["type"], "result", "{stable_up_to_date}");
+    assert_eq!(stable_up_to_date["source"], "mirrorchyan");
+    assert!(stable_up_to_date["update"].is_null(), "version <= current must not offer update even with url");
+
+    // Beta channel passes channel=beta and never passes current_version; lower version never downgrades.
+    let beta_install = Installation::with_rid("v2.10.0", "SampleRid");
+    let mut beta_urls = Vec::new();
+    let beta_up_to_date = execute(&beta_install.request_channel("beta"), |url| {
+        beta_urls.push(url.to_owned());
+        ok(&json!({"code": 0, "msg": "success", "data": {"version_name": "v2.10.0-beta.3"}}))
+    });
+    assert_eq!(beta_urls, [
+        "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=beta&os=windows&arch=amd64"
+    ]);
+    assert_eq!(beta_up_to_date["source"], "mirrorchyan");
+    assert!(beta_up_to_date["update"].is_null());
+
+    // Blank mirrorchyan_rid behaves like absent RID and goes straight to GitHub.
+    let blank_rid = Installation::with_interface(json!({
+        "name": "Sample", "version": "v2.9.0", "github": "https://github.com/owner/repo",
+        "mirrorchyan_rid": "   ", "mirrorchyan_multiplatform": false
+    }));
+    let mut gh_urls = Vec::new();
+    let gh_only = execute(&blank_rid.request(), |url| {
+        gh_urls.push(url.to_owned());
+        ok(&release("v2.10.0"))
+    });
+    assert_eq!(gh_urls, ["https://api.github.com/repos/owner/repo/releases/latest"]);
+    assert_eq!(gh_only["source"], "github");
+    assert_eq!(gh_only["update"]["version"], "v2.10.0");
+
+    // Unsafe mirrorchyan_rid cannot redirect or inject query/path segments.
+    for bad_rid in ["../other", "a/b", "rid?x=1", "rid#frag", "rid space", ".", ".."] {
+        let bad = Installation::with_rid("v1.0.0", bad_rid);
+        let resp = execute(&bad.request(), |_| panic!("invalid RID reached network: {bad_rid}"));
+        assert_eq!(resp["code"], "invalid_source", "{bad_rid}: {resp}");
+    }
+}
+
+#[test]
+fn mirrorchyan_primary_backup_failover_and_non_2xx_business_errors()
+{
+    let install = Installation::with_rid("v2.10.0", "SampleRid");
+    let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
+    let backup_url = "https://mirrorchyan.net/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
+
+    // Primary transport error -> tries mirrorchyan.net and uses backup response.
+    let mut urls = Vec::new();
+    let recovered = execute(&install.request(), |url| {
+        urls.push(url.to_owned());
+        if url == primary_url {
+            Err("timeout".to_owned())
+        } else {
+            ok(&json!({"code": 0, "msg": "success", "data": {"version_name": "v2.10.0"}}))
+        }
+    });
+    assert_eq!(urls, [primary_url, backup_url]);
+    assert_eq!(recovered["source"], "mirrorchyan");
+    assert!(recovered["update"].is_null());
+    assert!(recovered.get("warning").is_none());
+
+    // Primary non-JSON (HTTP 502 HTML) -> tries mirrorchyan.net.
+    let mut non_json_urls = Vec::new();
+    let recovered_html = execute(&install.request(), |url| {
+        non_json_urls.push(url.to_owned());
+        if url == primary_url {
+            Ok(HttpResponse { status: 502, body: "<html>bad gateway</html>".to_owned() })
+        } else {
+            ok(&json!({"code": 0, "msg": "success", "data": {"version_name": "v2.10.0"}}))
+        }
+    });
+    assert_eq!(non_json_urls, [primary_url, backup_url]);
+    assert_eq!(recovered_html["source"], "mirrorchyan");
+    assert!(recovered_html["update"].is_null());
+
+    // Primary HTTP 403 non-0 business error -> tries backup; backup code=0 overrides error.
+    let mut retry_urls = Vec::new();
+    let backup_ok = execute(&install.request(), |url| {
+        retry_urls.push(url.to_owned());
+        if url == primary_url {
+            http(403, &json!({"code": 7002, "msg": "KEY_INVALID", "data": {"version_name": "v2.10.0"}}))
+        } else {
+            ok(&json!({"code": 0, "msg": "success", "data": {"version_name": "v2.10.0"}}))
+        }
+    });
+    assert_eq!(retry_urls, [primary_url, backup_url]);
+    assert_eq!(backup_ok["source"], "mirrorchyan");
+    assert!(backup_ok["update"].is_null());
+    assert!(backup_ok.get("warning").is_none());
+
+    // Primary HTTP 403 non-0 business error + backup transport failure -> preserves primary's business response & warning!
+    let mut keep_primary_urls = Vec::new();
+    let preserved = execute(&install.request(), |url| {
+        keep_primary_urls.push(url.to_owned());
+        if url == primary_url {
+            http(403, &json!({"code": 7002, "msg": "KEY_INVALID", "data": {"version_name": "v2.10.0"}}))
+        } else {
+            Err("backup unreachable".to_owned())
+        }
+    });
+    assert_eq!(keep_primary_urls, [primary_url, backup_url]);
+    assert_eq!(preserved["type"], "result", "{preserved}");
+    assert_eq!(preserved["source"], "mirrorchyan");
+    assert!(preserved["update"].is_null());
+    assert!(preserved["warning"].as_str().unwrap_or_default().contains("CDK 错误"), "{preserved}");
+
+    // Primary non-0 + backup non-0 JSON -> uses backup's response.
+    let backup_err = execute(&install.request(), |url| {
+        if url == primary_url {
+            http(403, &json!({"code": 7002, "msg": "KEY_INVALID", "data": {"version_name": "v2.10.0"}}))
+        } else {
+            http(403, &json!({"code": 7001, "msg": "KEY_EXPIRED", "data": {"version_name": "v2.10.0"}}))
+        }
+    });
+    assert_eq!(backup_err["source"], "mirrorchyan");
+    assert!(backup_err["update"].is_null());
+    assert!(backup_err["warning"].as_str().unwrap_or_default().contains("CDK 已过期"), "{backup_err}");
+}
+
+#[test]
+fn mirrorchyan_new_version_fetches_same_tag_from_github_even_when_mirrorchyan_includes_download_info()
+{
+    let install = Installation::with_rid("v2.9.0", "SampleRid");
+    let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
+    let tag_url = "https://api.github.com/repos/owner/repo/releases/tags/v2.10.0";
+
+    // Even when MirrorChyan includes url/sha256/filesize, #230 still downloads from GitHub for the same version.
+    let mut urls = Vec::new();
+    let result = execute(&install.request(), |url| {
+        urls.push(url.to_owned());
+        if url == primary_url {
+            ok(&json!({"code": 0, "msg": "success", "data": {
+                "version_name": "v2.10.0",
+                "release_note": "Mirror酱说明",
+                "url": "https://mirrorchyan.com/download/secret.zip?token=LEAK",
+                "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                "filesize": 123
+            }}))
+        } else if url == tag_url {
+            ok(&release("v2.10.0"))
+        } else {
+            panic!("unexpected URL: {url}");
+        }
+    });
+    assert_eq!(urls, [primary_url, tag_url]);
+    assert_eq!(result["type"], "result", "{result}");
+    assert_eq!(result["source"], "github");
+    assert_eq!(result["update"]["version"], "v2.10.0");
+    assert_eq!(result["update"]["notes"], "Mirror酱说明");
+    assert_eq!(result["update"]["releaseUrl"], "https://github.com/owner/repo/releases/tag/v2.10.0");
+    let descriptor = result["update"]["descriptor"].as_str().unwrap();
+    assert!(!descriptor.is_empty());
+    assert!(!descriptor.contains("mirrorchyan.com"), "descriptor must not carry MirrorChyan download URL");
+    assert!(!descriptor.contains("LEAK"));
+
+    // MirrorChyan non-0 business error with version_name -> fetches GitHub same tag and carries warning.
+    let with_warning = execute(&install.request(), |url| {
+        if url == primary_url {
+            http(403, &json!({"code": 7002, "msg": "KEY_INVALID", "data": {
+                "version_name": "v2.10.0", "release_note": ""
+            }}))
+        } else if url.starts_with("https://mirrorchyan.net/") {
+            Err("backup offline".to_owned())
+        } else if url == tag_url {
+            ok(&release("v2.10.0"))
+        } else {
+            panic!("unexpected URL: {url}");
+        }
+    });
+    assert_eq!(with_warning["source"], "github");
+    assert_eq!(with_warning["update"]["version"], "v2.10.0");
+    assert_eq!(with_warning["update"]["notes"], "新版说明\n第二行");
+    assert!(with_warning["update"]["descriptor"].as_str().is_some());
+    assert!(with_warning["warning"].as_str().unwrap_or_default().contains("CDK 错误"), "{with_warning}");
+}
+
+#[test]
+fn mirrorchyan_new_version_distinguishes_github_404_missing_package_and_unreachable()
+{
+    let install = Installation::with_rid("v2.9.0", "SampleRid");
+    let primary_stable = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
+    let primary_beta = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=beta&os=windows&arch=amd64";
+    let tag_210 = "https://api.github.com/repos/owner/repo/releases/tags/v2.10.0";
+    let latest_url = "https://api.github.com/repos/owner/repo/releases/latest";
+
+    // 1. GitHub tag 404 -> falls back to GitHub's own check (stable -> /releases/latest).
+    let mut urls_404 = Vec::new();
+    let tag_not_found = execute(&install.request_channel("stable"), |url| {
+        urls_404.push(url.to_owned());
+        match url {
+            u if u == primary_stable => ok(&json!({"code": 0, "msg": "success", "data": {"version_name": "v2.10.0"}})),
+            u if u == tag_210 => http(404, &json!({"message": "Not Found"})),
+            u if u == latest_url => ok(&release("v2.9.5")),
+            _ => panic!("unexpected URL: {url}"),
+        }
+    });
+    assert_eq!(urls_404, [primary_stable, tag_210, latest_url]);
+    assert_eq!(tag_not_found["source"], "github");
+    assert_eq!(tag_not_found["update"]["version"], "v2.9.5");
+    assert!(tag_not_found["update"]["descriptor"].as_str().is_some());
+
+    // 2. GitHub tag 200 but lacks compatible Windows x64 package -> falls back to GitHub's own check (beta).
+    let mut incompatible = release_with("v2.10.0-beta.2", false, true);
+    incompatible["assets"] = json!([{"name": "Sample-linux-x86_64-v2.10.0-beta.2.zip"}]);
+    let tag_beta = "https://api.github.com/repos/owner/repo/releases/tags/v2.10.0-beta.2";
+    let releases_page1 = "https://api.github.com/repos/owner/repo/releases?per_page=100&page=1";
+    let mut urls_missing_pkg = Vec::new();
+    let missing_pkg = execute(&install.request_channel("beta"), |url| {
+        urls_missing_pkg.push(url.to_owned());
+        match url {
+            u if u == primary_beta => ok(&json!({"code": 0, "msg": "success", "data": {"version_name": "v2.10.0-beta.2"}})),
+            u if u == tag_beta => ok(&incompatible),
+            u if u == releases_page1 => ok(&json!([incompatible.clone(), release_with("v2.10.0-beta.1", false, true)])),
+            _ => panic!("unexpected URL: {url}"),
+        }
+    });
+    assert_eq!(urls_missing_pkg, [primary_beta, tag_beta, releases_page1]);
+    assert_eq!(missing_pkg["source"], "github");
+    assert_eq!(missing_pkg["update"]["version"], "v2.10.0-beta.1");
+    assert!(missing_pkg["update"]["descriptor"].as_str().is_some());
+
+    // 3. GitHub unreachable (transport error, HTTP 403/503, non-JSON, or missing github field) ->
+    //    reports new version WITHOUT descriptor and does NOT invoke GitHub's own check.
+    for (case_name, gh_reply) in [
+        ("transport", Err::<HttpResponse, String>("connection reset".to_owned())),
+        ("rate-limit-403", http(403, &json!({"message": "rate limit exceeded"}))),
+        ("server-503", http(503, &json!({"message": "unavailable"}))),
+        ("non-json", Ok(HttpResponse { status: 200, body: "<html>portal</html>".to_owned() })),
+    ] {
+        let mut urls_unreachable = Vec::new();
+        let reply = gh_reply.clone();
+        let degraded = execute(&install.request(), |url| {
+            urls_unreachable.push(url.to_owned());
+            if url == primary_stable {
+                ok(&json!({"code": 0, "msg": "success", "data": {
+                    "version_name": "v2.10.0", "release_note": "新版发布说明"
+                }}))
+            } else if url == tag_210 {
+                reply.clone()
+            } else {
+                panic!("GitHub unreachable ({case_name}) must not run fallback check: {url}");
+            }
+        });
+        assert_eq!(urls_unreachable, [primary_stable, tag_210], "{case_name}");
+        assert_eq!(degraded["type"], "result", "{case_name}: {degraded}");
+        assert_eq!(degraded["source"], "mirrorchyan", "{case_name}");
+        assert_eq!(degraded["update"]["version"], "v2.10.0", "{case_name}");
+        assert_eq!(degraded["update"]["notes"], "新版发布说明", "{case_name}");
+        assert!(degraded["update"].get("descriptor").is_none(), "{case_name}: {degraded}");
+        assert!(degraded["update"].get("releaseUrl").is_none(), "{case_name}: {degraded}");
+    }
+
+    // Missing github field in interface.json when MirrorChyan has new version -> still reports new version without descriptor.
+    let no_github = Installation::with_interface(json!({
+        "name": "Sample", "version": "v2.9.0", "mirrorchyan_rid": "SampleRid"
+    }));
+    let degraded_no_gh = execute(&no_github.request(), |url| {
+        assert_eq!(url, primary_stable);
+        ok(&json!({"code": 0, "msg": "success", "data": {"version_name": "v2.10.0", "release_note": "仅Mirror说明"}}))
+    });
+    assert_eq!(degraded_no_gh["type"], "result", "{degraded_no_gh}");
+    assert_eq!(degraded_no_gh["source"], "mirrorchyan");
+    assert_eq!(degraded_no_gh["update"]["version"], "v2.10.0");
+    assert_eq!(degraded_no_gh["update"]["notes"], "仅Mirror说明");
+    assert!(degraded_no_gh["update"].get("descriptor").is_none());
+}
+
+#[test]
+fn mirrorchyan_unavailable_falls_back_to_github_and_fails_only_when_both_fail()
+{
+    let install = Installation::with_rid("v2.9.0", "SampleRid");
+    let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
+    let backup_url = "https://mirrorchyan.net/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
+    let latest_url = "https://api.github.com/repos/owner/repo/releases/latest";
+
+    // (a) Both domains request failed -> falls back to GitHub check.
+    let mut transport_urls = Vec::new();
+    let from_transport = execute(&install.request(), |url| {
+        transport_urls.push(url.to_owned());
+        if url == latest_url { ok(&release("v2.10.0")) } else { Err("offline".to_owned()) }
+    });
+    assert_eq!(transport_urls, [primary_url, backup_url, latest_url]);
+    assert_eq!(from_transport["source"], "github");
+    assert_eq!(from_transport["update"]["version"], "v2.10.0");
+    assert!(from_transport.get("warning").is_none());
+
+    // (b) 8001 RESOURCE_NOT_FOUND (HTTP 404, even if data.version_name were present) -> falls back to GitHub check.
+    for reply_8001 in [
+        http(404, &json!({"code": 8001, "msg": "RESOURCE_NOT_FOUND"})),
+        http(404, &json!({"code": 8001, "msg": "RESOURCE_NOT_FOUND", "data": {"version_name": "v2.9.0"}})),
+    ] {
+        let mut urls = Vec::new();
+        let res = execute(&install.request(), |url| {
+            urls.push(url.to_owned());
+            if url == latest_url { ok(&release("v2.10.0")) } else { reply_8001.clone() }
+        });
+        assert_eq!(urls, [primary_url, backup_url, latest_url]);
+        assert_eq!(res["source"], "github");
+        assert_eq!(res["update"]["version"], "v2.10.0");
+        assert!(res.get("warning").is_none());
+    }
+
+    // (c) Error without version_name (1001, 1, -1, 7002) -> falls back to GitHub; CDK error preserves warning.
+    for (code, expect_warning) in [(1001, false), (1, false), (-5, false), (7002, true)] {
+        let res = execute(&install.request(), |url| {
+            if url == latest_url {
+                ok(&release("v2.10.0"))
+            } else {
+                http(400, &json!({"code": code, "msg": "ERR"}))
+            }
+        });
+        assert_eq!(res["source"], "github", "code={code}: {res}");
+        assert_eq!(res["update"]["version"], "v2.10.0", "code={code}: {res}");
+        assert_eq!(res.get("warning").is_some(), expect_warning, "code={code}: {res}");
+    }
+
+    // (d) Unparseable or missing version_name -> falls back to GitHub check (also verify beta channel).
+    let releases_page1 = "https://api.github.com/repos/owner/repo/releases?per_page=100&page=1";
+    for bad_body in [
+        json!({"code": 0, "msg": "success", "data": {"version_name": "not-semver"}}),
+        json!({"code": 0, "msg": "success", "data": {"version_name": "2.01.0"}}),
+        json!({"code": 0, "msg": "success", "data": {"version_name": ""}}),
+        json!({"code": 0, "msg": "success"}),
+    ] {
+        let res = execute(&install.request_channel("beta"), |url| {
+            if url == releases_page1 {
+                ok(&json!([release_with("v2.10.0-beta.1", false, true)]))
+            } else {
+                ok(&bad_body)
+            }
+        });
+        assert_eq!(res["source"], "github", "{bad_body}: {res}");
+        assert_eq!(res["update"]["version"], "v2.10.0-beta.1", "{bad_body}: {res}");
+    }
+
+    // Both MirrorChyan and GitHub fail -> check fails with error.
+    let both_failed = execute(&install.request(), |_| Err("all offline".to_owned()));
+    assert_eq!(both_failed["type"], "error");
+    assert_eq!(both_failed["code"], "network_error");
+
+    // MirrorChyan unavailable and interface.json has no valid github -> check fails with invalid_source.
+    let no_github = Installation::with_interface(json!({
+        "name": "Sample", "version": "v2.9.0", "mirrorchyan_rid": "SampleRid"
+    }));
+    let fallback_no_gh = execute(&no_github.request(), |_| http(404, &json!({"code": 8001, "msg": "RESOURCE_NOT_FOUND"})));
+    assert_eq!(fallback_no_gh["type"], "error");
+    assert_eq!(fallback_no_gh["code"], "invalid_source");
+}
+
+#[test]
+fn check_logs_source_fallback_reason_and_error_code_without_query_urls()
+{
+    let install = Installation::with_rid("v2.9.0", "SampleRid");
+    let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
+    let backup_url = "https://mirrorchyan.net/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
+    let tag_url = "https://api.github.com/repos/owner/repo/releases/tags/v2.10.0";
+    let latest_url = "https://api.github.com/repos/owner/repo/releases/latest";
+
+    let assert_no_query_url = |logs: &[String], response: &Value| {
+        for line in logs {
+            for forbidden in ["https://", "http://", "?", "user_agent=", "SECRET_LEAK"] {
+                assert!(!line.contains(forbidden), "log leaked `{forbidden}`: {line}");
+            }
+        }
+        let warning = response["warning"].as_str().unwrap_or_default();
+        for forbidden in ["https://", "http://", "?", "SECRET_LEAK"] {
+            assert!(!warning.contains(forbidden), "warning leaked `{forbidden}`: {warning}");
+        }
+    };
+
+    // 1. 8001 fallback logs mirrorchyan_code=8001, fallback reason, and final source=github.
+    let mut logs = Vec::new();
+    let res = execute_with_log(&install.request(), |url| {
+        if url == latest_url { ok(&release("v2.10.0")) } else { http(404, &json!({"code": 8001, "msg": "NO_RES"})) }
+    }, &mut |line| logs.push(line.to_owned()));
+    assert_eq!(res["source"], "github");
+    let joined = logs.join("\n");
+    assert!(joined.contains("mirrorchyan_code=8001"), "{joined}");
+    assert!(joined.contains("reason=resource_not_found"), "{joined}");
+    assert!(joined.contains("source=github"), "{joined}");
+    assert_no_query_url(&logs, &res);
+
+    // 2. Primary transport error echoing a query URL + backup 403 business error + GitHub tag 404 -> fallback check.
+    let mut logs = Vec::new();
+    let res = execute_with_log(&install.request(), |url| {
+        match url {
+            u if u == primary_url => Err("failed https://mirrorchyan.com/latest?cdk=SECRET_LEAK".to_owned()),
+            u if u == backup_url => http(403, &json!({
+                "code": 9999, "msg": "bad https://mirrorchyan.net/x?cdk=SECRET_LEAK",
+                "data": {"version_name": "v2.10.0"}
+            })),
+            u if u == tag_url => http(404, &json!({"message": "Not Found"})),
+            u if u == latest_url => ok(&release("v2.9.5")),
+            _ => panic!("unexpected URL: {url}"),
+        }
+    }, &mut |line| logs.push(line.to_owned()));
+    assert_eq!(res["source"], "github");
+    assert_eq!(res["update"]["version"], "v2.9.5");
+    let joined = logs.join("\n");
+    assert!(joined.contains("mirrorchyan_code=9999"), "{joined}");
+    assert!(joined.contains("reason=github_tag_not_found"), "{joined}");
+    assert!(joined.contains("source=github"), "{joined}");
+    assert_no_query_url(&logs, &res);
+
+    // 3. GitHub unreachable error echoing a URL must also be scrubbed from logs.
+    let mut logs = Vec::new();
+    let res = execute_with_log(&install.request(), |url| {
+        if url == primary_url {
+            ok(&json!({"code": 0, "msg": "ok", "data": {"version_name": "v2.10.0"}}))
+        } else {
+            Err("connect failed https://api.github.com/repos/owner/repo/releases/tags/v2.10.0?x=SECRET_LEAK".to_owned())
+        }
+    }, &mut |line| logs.push(line.to_owned()));
+    assert_eq!(res["source"], "mirrorchyan");
+    assert!(res["update"].get("descriptor").is_none());
+    let joined = logs.join("\n");
+    assert!(joined.contains("reason=github_unreachable"), "{joined}");
+    assert!(joined.contains("source=mirrorchyan"), "{joined}");
+    assert_no_query_url(&logs, &res);
 }

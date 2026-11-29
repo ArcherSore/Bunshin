@@ -5,8 +5,11 @@ using System.Text.Json;
 namespace Updates;
 
 public enum UpdateChannel { Stable, Beta }
-public sealed record EngineUpdate(string Version, string Notes, string Descriptor, string? ReleaseUrl = null);
-public sealed record EngineCheckResult(string CurrentVersion, EngineUpdate? Update);
+public enum UpdateSource { GitHub, MirrorChyan }
+public sealed record EngineUpdate(string Version, string Notes, string? Descriptor, string? ReleaseUrl = null);
+public sealed record EngineCheckResult(
+    string CurrentVersion, EngineUpdate? Update, UpdateSource? Source = null, string? Warning = null,
+    string? Diagnostics = null);
 public sealed record EngineProgress(string Phase, long Bytes, long Total, double BytesPerSecond);
 
 public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout = null)
@@ -15,6 +18,8 @@ public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout
     public const string FileName = "update-engine.exe";
     public const int MaxMessageBytes = 1024 * 1024;
     public const string DiagnosticsKey = "UpdateEngineDiagnostics";
+    // Covers Engine's shared 60s check budget (MirrorChyan primary/backup + GitHub fallback) plus process exit margin.
+    public static readonly TimeSpan DefaultCheckTimeout = TimeSpan.FromSeconds(75);
     private const int MaxStderrChars = 4096;
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
@@ -24,21 +29,24 @@ public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout
     public async Task<EngineCheckResult> CheckAsync(
         string installation, UpdateChannel channel, CancellationToken cancellation)
     {
-        var result = await RunAsync(new {
+        var (result, stderr) = await RunAsync(new {
             protocolVersion = 1, operation = "check", installation = Path.GetFullPath(installation),
             channel = ChannelValue(channel)
         }, "check", null, cancellation);
         var update = result.GetProperty("update");
         return new EngineCheckResult(RequiredString(result, "currentVersion"), update.ValueKind == JsonValueKind.Null
             ? null : new EngineUpdate(RequiredString(update, "version"), RequiredString(update, "notes", true),
-                RequiredString(update, "descriptor"),
-                update.TryGetProperty("releaseUrl", out _) ? RequiredString(update, "releaseUrl") : null));
+                OptionalString(update, "descriptor", allowEmpty: false),
+                OptionalString(update, "releaseUrl", allowEmpty: false)),
+            OptionalSource(result, "source"),
+            OptionalString(result, "warning", allowEmpty: true),
+            stderr);
     }
 
     public async Task<string> PrepareAsync(string installation, string descriptor, UpdateChannel channel,
         IProgress<EngineProgress> progress, CancellationToken cancellation)
     {
-        var result = await RunAsync(new {
+        var (result, _) = await RunAsync(new {
             protocolVersion = 1, operation = "prepare", installation = Path.GetFullPath(installation),
             descriptor, channel = ChannelValue(channel)
         }, "prepare", progress, cancellation);
@@ -53,17 +61,18 @@ public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout
 
     public async Task InstallAsync(string installation, string reference, int guiPid, CancellationToken cancellation)
     {
-        await RunAsync(new {
+        _ = await RunAsync(new {
             protocolVersion = 1, operation = "install", installation = Path.GetFullPath(installation), reference, guiPid
         }, "install", null, cancellation);
     }
 
-    private async Task<JsonElement> RunAsync(object request, string operation,
+    private async Task<(JsonElement Result, string? Stderr)> RunAsync(object request, string operation,
         IProgress<EngineProgress>? progress, CancellationToken cancellation)
     {
         var trace = new EngineTrace();
         try {
-            return await RunProcessAsync(request, operation, progress, trace, cancellation);
+            var result = await RunProcessAsync(request, operation, progress, trace, cancellation);
+            return (result, trace.Stderr);
         } catch (Exception exception) when (exception is not OperationCanceledException) {
             exception.Data[DiagnosticsKey] = trace.Describe();
             throw;
@@ -74,8 +83,11 @@ public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout
         IProgress<EngineProgress>? progress, EngineTrace trace, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        using var deadline = new CancellationTokenSource(timeout
-            ?? TimeSpan.FromSeconds(operation == "prepare" ? 3660 : 45));
+        using var deadline = new CancellationTokenSource(timeout ?? operation switch {
+            "prepare" => TimeSpan.FromSeconds(3660),
+            "check" => DefaultCheckTimeout,
+            _ => TimeSpan.FromSeconds(45)
+        });
         using var combined = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token,
             operation == "prepare" ? CancellationToken.None : cancellation);
         var token = combined.Token;
@@ -186,6 +198,36 @@ public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout
             : throw new InvalidDataException("Update Engine 返回了不完整的消息。");
     }
 
+    private static string? OptionalString(JsonElement root, string name, bool allowEmpty)
+    {
+        if (root.ValueKind != JsonValueKind.Object) {
+            throw new InvalidDataException("Update Engine 返回了不完整的消息。");
+        }
+        if (!root.TryGetProperty(name, out var property) || property.ValueKind == JsonValueKind.Null) {
+            return null;
+        }
+        if (property.ValueKind != JsonValueKind.String) {
+            throw new InvalidDataException("Update Engine 返回了不完整的消息。");
+        }
+        var value = property.GetString()!;
+        if (allowEmpty) {
+            return value.Length > 0 ? value : null;
+        }
+        return value.Length > 0 ? value : throw new InvalidDataException("Update Engine 返回了不完整的消息。");
+    }
+
+    private static UpdateSource? OptionalSource(JsonElement root, string name)
+    {
+        if (OptionalString(root, name, allowEmpty: false) is not string value) {
+            return null;
+        }
+        return value switch {
+            "github" => UpdateSource.GitHub,
+            "mirrorchyan" => UpdateSource.MirrorChyan,
+            _ => throw new InvalidDataException("Update Engine 返回了不完整的消息。")
+        };
+    }
+
     private static async Task<string?> ReadMessageAsync(Stream stream, CancellationToken cancellation)
     {
         using var output = new MemoryStream();
@@ -224,10 +266,13 @@ public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout
             }
         }
 
+        internal string? Stderr => _stderr.Length == 0 ? null
+            : _stderr.ToString().Trim().ReplaceLineEndings(" ") is { Length: > 0 } text ? text : null;
+
         internal string Describe() => string.Join(" ", new[] {
             ExitCode is int exit ? $"exit={exit}" : null,
             Code is null ? null : $"code={Code}",
-            _stderr.Length == 0 ? null : $"stderr={_stderr.ToString().Trim().ReplaceLineEndings(" ")}"
+            Stderr is null ? null : $"stderr={Stderr}"
         }.Where(part => part is not null));
     }
 }

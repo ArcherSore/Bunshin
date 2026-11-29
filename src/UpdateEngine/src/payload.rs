@@ -65,7 +65,7 @@ fn run(
     let url = url::Url::parse(&descriptor.download_url).map_err(|e| e.to_string())?;
     let target = Version::parse(&descriptor.tag).ok_or("候选版本无效。")?;
     if descriptor.schema != 1
-        || repository(&project.github).as_deref() != Some(&descriptor.repository)
+        || project.github.as_deref().and_then(repository).as_deref() != Some(&descriptor.repository)
         || target <= Version::parse(&project.version).ok_or("当前版本无效。")?
         || descriptor.name != crate::package_name(&project.name, &descriptor.tag)
         || descriptor.size == 0 || descriptor.size > i64::MAX as u64

@@ -55,6 +55,8 @@ internal static class EngineClientTests
             throw new Exception("Diagnostic output corrupted the protocol.");
         }
         Console.WriteLine("UPDATE TEST PASS: invalid responses, bounded messages, timeout, cancellation and stderr.");
+        await VerifyMirrorChyanProtocolAsync();
+        Console.WriteLine("UPDATE TEST PASS: source, warning, no-descriptor update, check timeout and success diagnostics.");
         var updates = new List<EngineProgress>();
         var reference = await new UpdateEngineClient(FixtureStart("prepare"))
             .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Stable,
@@ -109,6 +111,40 @@ internal static class EngineClientTests
         Console.WriteLine("UPDATE TEST PASS: copy pre-ready error survives a successful parent process exit.");
         await VerifyDiagnosticsAsync();
         Console.WriteLine("UPDATE TEST PASS: failure diagnostics keep exit code, code and stderr tail out of Message.");
+    }
+
+    private static async Task VerifyMirrorChyanProtocolAsync()
+    {
+        if (UpdateEngineClient.DefaultCheckTimeout < TimeSpan.FromSeconds(75)) {
+            throw new Exception($"Check timeout must cover MirrorChyan + GitHub worst-case budget + exit margin: {UpdateEngineClient.DefaultCheckTimeout}");
+        }
+        var noPackage = await new UpdateEngineClient(FixtureStart("no-descriptor"))
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
+        if (noPackage.Source != UpdateSource.MirrorChyan
+            || noPackage.Warning != "CDK 错误，请检查输入是否正确"
+            || noPackage.Update is not { Version: "2.0.0", Notes: "Mirror说明", Descriptor: null, ReleaseUrl: null }
+            || noPackage.Diagnostics != "check source=mirrorchyan fallback=no_download reason=github_unreachable") {
+            throw new Exception($"No-descriptor update was not preserved: {noPackage}");
+        }
+        var nullDescriptor = await new UpdateEngineClient(FixtureStart("null-descriptor"))
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
+        if (nullDescriptor.Source != UpdateSource.GitHub || nullDescriptor.Update?.Descriptor is not null) {
+            throw new Exception($"Explicit null descriptor was not accepted: {nullDescriptor}");
+        }
+        var upToDateWarning = await new UpdateEngineClient(FixtureStart("latest-with-warning"))
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
+        if (upToDateWarning.Source != UpdateSource.MirrorChyan
+            || upToDateWarning.Update is not null
+            || upToDateWarning.Warning != "CDK 已过期，请续费或更换 CDK") {
+            throw new Exception($"Up-to-date check with warning was not preserved: {upToDateWarning}");
+        }
+        foreach (var mode in new[] { "bad-source", "empty-descriptor", "bad-descriptor", "bad-warning" }) {
+            try {
+                await new UpdateEngineClient(FixtureStart(mode))
+                    .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
+                throw new Exception($"Invalid MirrorChyan check field accepted: {mode}");
+            } catch (InvalidDataException) { }
+        }
     }
 
     private static async Task VerifyDiagnosticsAsync()
@@ -236,6 +272,50 @@ internal static class EngineClientTests
         }
         if (mode == "stderr") {
             await Console.Error.WriteAsync(new string('x', 128 * 1024));
+        }
+        if (mode == "no-descriptor") {
+            await Console.Error.WriteLineAsync("check source=mirrorchyan fallback=no_download reason=github_unreachable");
+            await Console.Error.FlushAsync();
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","warning":"CDK 错误，请检查输入是否正确","update":{"version":"2.0.0","notes":"Mirror说明"}}
+                """);
+            return;
+        }
+        if (mode == "null-descriptor") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"github","update":{"version":"2.0.0","notes":"","descriptor":null}}
+                """);
+            return;
+        }
+        if (mode == "latest-with-warning") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","warning":"CDK 已过期，请续费或更换 CDK","update":null}
+                """);
+            return;
+        }
+        if (mode == "bad-source") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"ftp","update":null}
+                """);
+            return;
+        }
+        if (mode == "empty-descriptor") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"github","update":{"version":"2.0.0","notes":"","descriptor":""}}
+                """);
+            return;
+        }
+        if (mode == "bad-descriptor") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"github","update":{"version":"2.0.0","notes":"","descriptor":123}}
+                """);
+            return;
+        }
+        if (mode == "bad-warning") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","warning":123,"update":null}
+                """);
+            return;
         }
         var expectedCheckChannel = mode == "check-beta" ? "beta" : "stable";
         if (request.RootElement.GetProperty("operation").GetString() == "check"

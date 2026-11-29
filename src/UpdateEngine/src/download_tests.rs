@@ -316,7 +316,8 @@ fn fetch_sends_headers_returns_body_and_enforces_limit()
     });
     let url = format!("http://127.0.0.1:{port}/release");
     let timeout = Duration::from_secs(5);
-    assert_eq!(fetch_with(&url, &["X-GitHub-Api-Version: 2022-11-28"], 64, timeout, true).unwrap(), body);
+    assert_eq!(fetch_with(&url, &["X-GitHub-Api-Version: 2022-11-28"], 64, timeout, true).unwrap(),
+        HttpResponse { status: 200, body: body.to_owned() });
     assert!(fetch_with(&url, &[], body.len() as u64 - 1, timeout, true).unwrap_err().contains("大小限制"));
     let request = server.join().unwrap();
     assert!(request.contains("x-github-api-version: 2022-11-28"), "{request}");
@@ -324,15 +325,79 @@ fn fetch_sends_headers_returns_body_and_enforces_limit()
 }
 
 #[test]
-fn fetch_rejects_http_unsafe_redirects_and_error_status()
+fn fetch_preserves_non_2xx_json_bodies()
+{
+    let forbidden = r#"{"code":7002,"msg":"KEY_INVALID","data":{"version_name":"v2.0.0"}}"#;
+    let not_found = r#"{"code":8001,"msg":"RESOURCE_NOT_FOUND"}"#;
+    let reply = |code: u16, reason: &str, body: &str| {
+        format!("HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+            Connection: close\r\n\r\n{body}", body.len())
+    };
+    let (url, server) = serve(vec![
+        (None, reply(403, "Forbidden", forbidden)),
+        (None, reply(404, "Not Found", not_found)),
+    ]);
+    let timeout = Duration::from_secs(5);
+    assert_eq!(fetch_with(&url, &[], 1024, timeout, true).unwrap(),
+        HttpResponse { status: 403, body: forbidden.to_owned() });
+    assert_eq!(fetch_with(&url, &[], 1024, timeout, true).unwrap(),
+        HttpResponse { status: 404, body: not_found.to_owned() });
+    server.join().unwrap();
+}
+
+#[test]
+fn fetch_and_download_errors_never_leak_url_or_query_parameters()
 {
     let timeout = Duration::from_secs(5);
-    assert!(fetch("http://127.0.0.1:1/release", &[], 64, timeout).unwrap_err().contains("HTTPS"));
+    let query = "user_agent=Bunshin&cdk=SECRET_QUERY_TOKEN";
+    let assert_sanitized = |err: &str| {
+        for forbidden in ["SECRET_QUERY_TOKEN", "user_agent=", "127.0.0.1", "http://", "https://", "?"] {
+            assert!(!err.contains(forbidden), "error leaked `{forbidden}`: {err}");
+        }
+    };
+
+    let https_err = fetch(&format!("http://127.0.0.1:1/api/resources/rid/latest?{query}"), &[], 64, timeout)
+        .unwrap_err();
+    assert!(https_err.contains("HTTPS"), "{https_err}");
+    assert_sanitized(&https_err);
+
     let redirect = "HTTP/1.1 302 Found\r\nLocation: file:///test\r\nContent-Length: 0\r\n\r\n".to_owned();
-    let (url, server) = serve(vec![(None, redirect), (None, status(404))]);
-    assert!(fetch_with(&url, &[], 64, timeout, true).unwrap_err().contains("HTTPS"));
-    assert!(fetch_with(&url, &[], 64, timeout, true).is_err());
+    let (base, server) = serve(vec![(None, redirect), (None, full("0123456789"))]);
+    let with_query = format!("{base}?{query}");
+    let redirect_err = fetch_with(&with_query, &[], 64, timeout, true).unwrap_err();
+    assert!(redirect_err.contains("HTTPS"), "{redirect_err}");
+    assert_sanitized(&redirect_err);
+    let limit_err = fetch_with(&with_query, &[], 4, timeout, true).unwrap_err();
+    assert!(limit_err.contains("大小限制"), "{limit_err}");
+    assert_sanitized(&limit_err);
     server.join().unwrap();
+
+    // Closed port: transport failure must not echo the URL or query parameters.
+    let (closed_listener, closed_port) = listen();
+    drop(closed_listener);
+    let connect_err = fetch_with(&format!("http://127.0.0.1:{closed_port}/latest?{query}"), &[], 64,
+        Duration::from_secs(2), true).unwrap_err();
+    assert_sanitized(&connect_err);
+
+    // Stalled response: timeout failure must not echo the URL or query parameters.
+    let (stall_listener, stall_port) = listen();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let stall_server = thread::spawn(move || {
+        let (_stream, _) = accept_request(&stall_listener);
+        let _ = release_rx.recv();
+    });
+    let timeout_err = fetch_with(&format!("http://127.0.0.1:{stall_port}/latest?{query}"), &[], 64,
+        Duration::from_millis(200), true).unwrap_err();
+    let _ = release_tx.send(());
+    assert_sanitized(&timeout_err);
+    stall_server.join().unwrap();
+
+    // Download failure also strips URL/query parameters.
+    let fixture = Fixture::new();
+    let (dl_base, dl_server) = serve(vec![(None, status(404))]);
+    let dl_err = fixture.run(&format!("{dl_base}?{query}"), 10).unwrap_err();
+    assert_sanitized(&dl_err);
+    dl_server.join().unwrap();
 }
 
 #[test]
