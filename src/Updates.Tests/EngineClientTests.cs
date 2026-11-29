@@ -58,18 +58,23 @@ internal static class EngineClientTests
         await VerifyMirrorChyanProtocolAsync();
         Console.WriteLine("UPDATE TEST PASS: source, warning, no-descriptor update, check timeout and success diagnostics.");
         var updates = new List<EngineProgress>();
-        var reference = await new UpdateEngineClient(FixtureStart("prepare"))
+        var prepared = await new UpdateEngineClient(FixtureStart("prepare"))
             .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Stable,
                 new CaptureProgress(updates), default);
-        if (reference != "opaque:prepared" || updates.Count != 1 || updates[0].Bytes != 10) {
-            throw new Exception("Prepare progress / reference was not preserved.");
+        if (prepared is not { UpToDate: false, Reference: "opaque:prepared", Version: "2.1.0", Notes: "新说明",
+                Source: UpdateSource.MirrorChyan, Reason: null }
+            || updates.Count != 2
+            || updates[0] is not { Phase: "source", Source: UpdateSource.MirrorChyan, Version: "2.1.0", Notes: "新说明" }
+            || updates[1] is not { Phase: "download", Bytes: 10, Source: null }) {
+            throw new Exception($"Prepare progress / result was not preserved: {prepared}");
         }
         var betaReference = await new UpdateEngineClient(FixtureStart("prepare-beta"))
             .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Beta,
                 new CaptureProgress([]), default);
-        if (betaReference != "opaque:prepared") {
+        if (betaReference.Reference != "opaque:prepared") {
             throw new Exception("Beta channel prepare request did not reach the engine.");
         }
+        await VerifyPrepareOutcomesAsync();
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
         try {
             await new UpdateEngineClient(FixtureStart("cancel"))
@@ -178,7 +183,7 @@ internal static class EngineClientTests
         var prepareRef = await new UpdateEngineClient(FixtureStart("prepare-cdk"))
             .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Stable,
                 new CaptureProgress([]), CancellationToken.None, secretCdk);
-        if (prepareRef != "opaque:prepared") {
+        if (prepareRef.Reference != "opaque:prepared") {
             throw new Exception($"Prepare with CDK failed: {prepareRef}");
         }
 
@@ -215,6 +220,32 @@ internal static class EngineClientTests
                 }
             }
         }
+    }
+
+    private static async Task VerifyPrepareOutcomesAsync()
+    {
+        var latest = await new UpdateEngineClient(FixtureStart("prepare-latest"))
+            .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Stable, new CaptureProgress([]), default);
+        if (latest is not { UpToDate: true, Reference: null }) {
+            throw new Exception($"Up-to-date prepare was not distinguished from a prepared update: {latest}");
+        }
+        var updates = new List<EngineProgress>();
+        var fallback = await new UpdateEngineClient(FixtureStart("prepare-fallback"))
+            .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Stable,
+                new CaptureProgress(updates), default);
+        if (fallback is not { Source: UpdateSource.GitHub, Version: "2.0.0", Notes: null, Reason: "Mirror酱 拒绝了下载请求" }
+            || !updates.Select(update => update.Source).SequenceEqual([UpdateSource.MirrorChyan, UpdateSource.GitHub])
+            || updates[1].Reason != "Mirror酱 拒绝了下载请求") {
+            throw new Exception($"Prepare fallback source and reason were not preserved: {fallback}");
+        }
+        foreach (var mode in new[] { "prepare-no-status", "prepare-no-reference", "prepare-bad-source" }) {
+            try {
+                await new UpdateEngineClient(FixtureStart(mode)).PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse",
+                    UpdateChannel.Stable, new CaptureProgress([]), default);
+                throw new Exception($"Invalid prepare message accepted: {mode}");
+            } catch (InvalidDataException) { }
+        }
+        Console.WriteLine("UPDATE TEST PASS: prepare reports source, fallback reason, final version and up-to-date.");
     }
 
     private static async Task VerifyDiagnosticsAsync()
@@ -307,6 +338,9 @@ internal static class EngineClientTests
                 }
             }
             Console.WriteLine("""
+                {"protocolVersion":1,"type":"progress","phase":"source","source":"mirrorchyan","version":"2.1.0","notes":"新说明"}
+                """);
+            Console.WriteLine("""
                 {"protocolVersion":1,"type":"progress","phase":"download","bytes":10,"total":20,"bytesPerSecond":5}
                 """);
             if (mode == "cancel") {
@@ -317,9 +351,31 @@ internal static class EngineClientTests
                 Console.WriteLine("""{"protocolVersion":1,"type":"cancelled","operation":"prepare"}""");
             } else {
                 Console.WriteLine("""
-                    {"protocolVersion":1,"type":"result","operation":"prepare","reference":"opaque:prepared"}
+                    {"protocolVersion":1,"type":"result","operation":"prepare","status":"prepared","reference":"opaque:prepared","source":"mirrorchyan","version":"2.1.0","notes":"新说明"}
                     """);
             }
+            return;
+        }
+        if (mode.StartsWith("prepare-", StringComparison.Ordinal)) {
+            Console.WriteLine(mode switch {
+                "prepare-latest" => """
+                    {"protocolVersion":1,"type":"result","operation":"prepare","status":"upToDate","source":"mirrorchyan"}
+                    """,
+                "prepare-fallback" => """
+                    {"protocolVersion":1,"type":"progress","phase":"source","source":"mirrorchyan","version":"2.0.0","notes":""}
+                    {"protocolVersion":1,"type":"progress","phase":"source","source":"github","version":"2.0.0","reason":"Mirror酱 拒绝了下载请求"}
+                    {"protocolVersion":1,"type":"result","operation":"prepare","status":"prepared","reference":"opaque:prepared","source":"github","version":"2.0.0","reason":"Mirror酱 拒绝了下载请求"}
+                    """,
+                "prepare-no-status" => """
+                    {"protocolVersion":1,"type":"result","operation":"prepare","reference":"opaque:prepared","source":"github","version":"2.0.0"}
+                    """,
+                "prepare-no-reference" => """
+                    {"protocolVersion":1,"type":"result","operation":"prepare","status":"prepared","source":"github","version":"2.0.0"}
+                    """,
+                _ => """
+                    {"protocolVersion":1,"type":"result","operation":"prepare","status":"prepared","reference":"opaque:prepared","source":"ftp","version":"2.0.0"}
+                    """
+            });
             return;
         }
         if (mode == "hang") {

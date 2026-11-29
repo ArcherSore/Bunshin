@@ -41,6 +41,7 @@ internal static partial class SelfTestRunner
             c => VerifyMirrorChyanCdkRevisionAndLeakGuards(c.Logger, c.Directory)),
         new(Group.Support, nameof(VerifyUpdateWithoutDownloadPackage),
             c => VerifyUpdateWithoutDownloadPackage(c.Logger, c.Directory)),
+        new(Group.Support, nameof(VerifyUpdateDownloadSource), c => VerifyUpdateDownloadSource(c.Logger, c.Directory)),
         new(Group.Support, nameof(VerifyUpdateLog), c => VerifyUpdateLog(c.Directory)),
         new(Group.Support, nameof(VerifySettingsLog), c => VerifySettingsLog(c.Directory)),
         new(Group.Support, nameof(VerifyChildSessionCredentials),

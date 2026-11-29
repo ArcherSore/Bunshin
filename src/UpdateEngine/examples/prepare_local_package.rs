@@ -37,11 +37,12 @@ fn main()
         }));
     let descriptor = candidate["update"]["descriptor"].as_str().expect("check did not select local candidate");
     let result = prepare(&json!({"protocolVersion":1,"operation":"prepare","installation":root,
-        "descriptor":descriptor}).to_string(), |download| {
+        "descriptor":descriptor}).to_string(), |_| Err("the local candidate needs no metadata".to_owned()),
+        |download| {
             std::fs::copy(zip, download.path).map_err(|e| e.to_string())?;
-            (download.progress)(download.size, 0.0)
+            (download.progress)(download.size, 0.0).map_err(Into::into)
         },
-        &AtomicBool::new(false), &mut |message| { println!("{message}"); Ok(()) });
+        &AtomicBool::new(false), &mut |message| { println!("{message}"); Ok(()) }, &mut |line| eprintln!("{line}"));
     println!("{result}");
     if result["type"] != "result" { std::process::exit(1); }
 }

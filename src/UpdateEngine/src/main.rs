@@ -1,5 +1,6 @@
 use update_engine::{
-    HttpResponse, MAX_MESSAGE_BYTES, MAX_RELEASE_BYTES, download, error, execute_with_log, fetch, handoff, prepare,
+    HttpResponse, MAX_MESSAGE_BYTES, MAX_RELEASE_BYTES, download_within, error, execute_with_log, fetch, handoff,
+    prepare,
 };
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, Read, Write};
@@ -9,6 +10,8 @@ use serde_json::Value;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const MIRRORCHYAN_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+// Every source of one preparation shares this budget, so a fallback cannot outlast the GUI's wait.
+const PREPARE_DOWNLOAD_BUDGET: Duration = Duration::from_secs(3600);
 
 fn main()
 {
@@ -16,7 +19,11 @@ fn main()
     let read = io::stdin().lock().take((MAX_MESSAGE_BYTES + 1) as u64).read_line(&mut line);
     let operation = serde_json::from_str::<Value>(&line).ok()
         .and_then(|v| v["operation"].as_str().map(str::to_owned)).unwrap_or_default();
-    let mut check_trace = Vec::new();
+    let mut trace = Vec::new();
+    let mut log = |entry: &str| {
+        eprintln!("{entry}");
+        trace.push(entry.to_owned());
+    };
     let response = match read {
         Ok(_) if line.ends_with('\n') && line.len() <= MAX_MESSAGE_BYTES && operation == "install" => {
             let args: Vec<_> = std::env::args().collect();
@@ -34,14 +41,15 @@ fn main()
                 let _ = io::stdin().lock().take((MAX_MESSAGE_BYTES + 1) as u64).read_line(&mut command);
                 signal.store(true, Ordering::Relaxed);
             });
-            prepare(&line, download, &cancelled, &mut emit)
+            let downloads_end = Instant::now() + PREPARE_DOWNLOAD_BUDGET;
+            // Each metadata request stays within the GUI's cancel grace.
+            prepare(&line, |url| fetch_metadata(url, Instant::now() + MIRRORCHYAN_REQUEST_TIMEOUT),
+                |request| download_within(request, downloads_end.saturating_duration_since(Instant::now())),
+                &cancelled, &mut emit, &mut log)
         }
         Ok(_) if line.ends_with('\n') && line.len() <= MAX_MESSAGE_BYTES => {
             let deadline = Instant::now() + CHECK_TIMEOUT;
-            execute_with_log(&line, |url| fetch_metadata(url, deadline), &mut |entry| {
-                eprintln!("{entry}");
-                check_trace.push(entry.to_owned());
-            })
+            execute_with_log(&line, |url| fetch_metadata(url, deadline), &mut log)
         }
         _ => error("invalid_request", "更新命令无效或超出大小限制。"),
     };
@@ -54,7 +62,7 @@ fn main()
             && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(logs.join("updater.log")) {
             let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_secs();
-            for entry in &check_trace {
+            for entry in &trace {
                 let _ = writeln!(file, "{time} {operation} trace: {entry}");
             }
             let _ = writeln!(file, "{time} {operation}: type={} source={} code={} current={} target={}",

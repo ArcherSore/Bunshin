@@ -19,10 +19,15 @@ impl Fixture
         Self(path.join("package.part"))
     }
 
-    fn run(&self, url: &str, size: u64) -> Result<(), String>
+    fn run(&self, url: &str, size: u64) -> Result<(), DownloadError>
     {
-        run(Download { url, path: &self.0, size, cancelled: &AtomicBool::new(false), progress: &mut |_, _| Ok(()) },
-            Duration::ZERO, Duration::from_secs(5), STALL, true)
+        self.run_with(url, size, false)
+    }
+
+    fn run_with(&self, url: &str, size: u64, fallback: bool) -> Result<(), DownloadError>
+    {
+        run(Download { url, path: &self.0, size, fallback, cancelled: &AtomicBool::new(false),
+            progress: &mut |_, _| Ok(()) }, Duration::ZERO, Duration::from_secs(5), STALL, true)
     }
 }
 
@@ -151,7 +156,7 @@ fn transient_failures_retry_five_times_with_doubling_delays()
     std::fs::write(&fixture.0, b"abc").unwrap();
     let (url, server) = serve(vec![(Some(3), status(503)); 6]);
     let base = Duration::from_millis(50);
-    assert!(run(Download { url: &url, path: &fixture.0, size: 10, cancelled: &AtomicBool::new(false),
+    assert!(run(Download { url: &url, path: &fixture.0, size: 10, fallback: false, cancelled: &AtomicBool::new(false),
         progress: &mut |_, _| Ok(()) }, base, Duration::from_secs(10), STALL, true).is_err());
     let accepted = server.join().unwrap();
     let gaps: Vec<_> = accepted.windows(2).map(|pair| pair[1] - pair[0]).collect();
@@ -169,10 +174,47 @@ fn unsupported_resume_stops_and_clears_cache()
         std::fs::write(&fixture.0, b"abc").unwrap();
         let (url, server) = serve(vec![(Some(3), reply)]);
         let error = fixture.run(&url, 10).unwrap_err();
-        assert!(error.contains("不支持续传"), "{error}");
+        assert!(matches!(error, DownloadError::ResumeUnsupported(_)), "{error:?}");
+        assert!(error.to_string().contains("不支持续传"), "{error}");
         server.join().unwrap();
         assert!(std::fs::read(&fixture.0).unwrap().is_empty());
     }
+}
+
+#[test]
+fn client_errors_are_reported_by_status_and_end_at_once_when_another_source_is_available()
+{
+    // Without another source, 408 and 429 are retried as before; other 4xx end with their status.
+    for (statuses, expected) in [(vec![429; 6], DownloadError::Rejected(429)),
+        (vec![408, 404], DownloadError::Rejected(404)), (vec![403], DownloadError::Rejected(403))] {
+        let fixture = Fixture::new();
+        std::fs::write(&fixture.0, b"abc").unwrap();
+        let (url, server) = serve(statuses.into_iter().map(|code| (Some(3), status(code))).collect());
+        assert_eq!(fixture.run(&url, 10).unwrap_err(), expected);
+        server.join().unwrap();
+        assert_eq!(std::fs::read(&fixture.0).unwrap(), b"abc");
+    }
+    // With another source, any 4xx (408 and 429 included) ends the attempt on the first answer.
+    for code in [403, 404, 408, 429] {
+        let fixture = Fixture::new();
+        std::fs::write(&fixture.0, b"abc").unwrap();
+        let (url, server) = serve(vec![(Some(3), status(code))]);
+        assert_eq!(fixture.run_with(&url, 10, true).unwrap_err(), DownloadError::Rejected(code));
+        server.join().unwrap();
+        assert_eq!(std::fs::read(&fixture.0).unwrap(), b"abc", "a rejection keeps the cached bytes");
+    }
+    // 416 still clears the cache it cannot continue, and says so by status.
+    let fixture = Fixture::new();
+    std::fs::write(&fixture.0, b"abc").unwrap();
+    let (url, server) = serve(vec![(Some(3), status(416))]);
+    assert_eq!(fixture.run_with(&url, 10, true).unwrap_err(), DownloadError::ResumeUnsupported(416));
+    server.join().unwrap();
+    assert!(std::fs::read(&fixture.0).unwrap().is_empty());
+    // 5xx stays a retried failure even with another source available.
+    let fixture = Fixture::new();
+    let (url, server) = serve(vec![(None, status(503)); 6]);
+    assert!(matches!(fixture.run_with(&url, 10, true).unwrap_err(), DownloadError::Failed(_)));
+    server.join().unwrap();
 }
 
 #[test]
@@ -207,7 +249,7 @@ fn cancellation_keeps_bytes_and_a_new_process_resumes()
     let body = "a".repeat(128 * 1024);
     let (url, server) = serve(vec![(None, full(&body))]);
     let cancelled = AtomicBool::new(false);
-    let result = run(Download { url: &url, path: &fixture.0, size: body.len() as u64, cancelled: &cancelled,
+    let result = run(Download { url: &url, path: &fixture.0, size: body.len() as u64, fallback: false, cancelled: &cancelled,
         progress: &mut |bytes, _| {
             if bytes > 0 { cancelled.store(true, Ordering::Relaxed); }
             Ok(())
@@ -234,7 +276,7 @@ fn resume_process_helper()
     let path = std::path::PathBuf::from(std::env::var_os("MAANOP_TEST_DOWNLOAD_PATH").unwrap());
     let url = std::env::var("MAANOP_TEST_DOWNLOAD_URL").unwrap();
     let size = std::env::var("MAANOP_TEST_DOWNLOAD_SIZE").unwrap().parse().unwrap();
-    run(Download { url: &url, path: &path, size, cancelled: &AtomicBool::new(false), progress: &mut |_, _| Ok(()) },
+    run(Download { url: &url, path: &path, size, fallback: false, cancelled: &AtomicBool::new(false), progress: &mut |_, _| Ok(()) },
         Duration::ZERO, Duration::from_secs(5), STALL, true).unwrap();
 }
 
@@ -254,7 +296,7 @@ fn completed_cache_skips_network_and_oversized_cache_restarts()
 fn https_only_and_redirect_protocols_are_enforced()
 {
     let fixture = Fixture::new();
-    assert!(download(Download { url: "http://127.0.0.1:1/package", path: &fixture.0, size: 10,
+    assert!(download(Download { url: "http://127.0.0.1:1/package", path: &fixture.0, size: 10, fallback: false,
         cancelled: &AtomicBool::new(false), progress: &mut |_, _| Ok(()) }).is_err());
     let (url, server) = serve(vec![(None, "HTTP/1.1 302 Found\r\nLocation: file:///test\r\n\
         Content-Length: 0\r\n\r\n".into())]);
@@ -276,11 +318,11 @@ fn cancellation_interrupts_retry_wait_and_budget_bounds_retries()
             signal_copy.store(cancel, Ordering::Relaxed);
         });
         let started = Instant::now();
-        let result = run(Download { url: &url, path: &fixture.0, size: 10, cancelled: &signal,
+        let result = run(Download { url: &url, path: &fixture.0, size: 10, fallback: false, cancelled: &signal,
             progress: &mut |_, _| Ok(()) }, Duration::from_secs(30), Duration::from_millis(300), STALL, true);
         assert!(result.is_err());
         assert!(started.elapsed() < Duration::from_secs(3));
-        if cancel { assert!(result.unwrap_err().contains("取消")); }
+        if cancel { assert_eq!(result.unwrap_err(), DownloadError::Cancelled); }
         canceller.join().unwrap();
         server.join().unwrap();
         assert_eq!(std::fs::read(&fixture.0).unwrap(), b"abc");
@@ -395,7 +437,7 @@ fn fetch_and_download_errors_never_leak_url_or_query_parameters()
     // Download failure also strips URL/query parameters.
     let fixture = Fixture::new();
     let (dl_base, dl_server) = serve(vec![(None, status(404))]);
-    let dl_err = fixture.run(&format!("{dl_base}?{query}"), 10).unwrap_err();
+    let dl_err = fixture.run(&format!("{dl_base}?{query}"), 10).unwrap_err().to_string();
     assert_sanitized(&dl_err);
     dl_server.join().unwrap();
 }
