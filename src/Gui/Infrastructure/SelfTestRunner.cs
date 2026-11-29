@@ -32,6 +32,8 @@ internal static partial class SelfTestRunner
         new(Group.Support, nameof(VerifyDiagnosticPackage), c => VerifyDiagnosticPackage(c.Logger, c.Directory)),
         new(Group.Support, nameof(VerifyDebugFileCleanup), c => VerifyDebugFileCleanup(c.Logger, c.Directory)),
         new(Group.Support, nameof(VerifyDeclarativeSettings), c => VerifyDeclarativeSettings(c.Logger, c.Directory)),
+        new(Group.Support, nameof(VerifyDebugVersionDisablesUpdates),
+            c => VerifyDebugVersionDisablesUpdates(c.Logger, c.Directory)),
         new(Group.Support, nameof(VerifyUpdateLog), c => VerifyUpdateLog(c.Directory)),
         new(Group.Support, nameof(VerifySettingsLog), c => VerifySettingsLog(c.Directory)),
         new(Group.Support, nameof(VerifyChildSessionCredentials),

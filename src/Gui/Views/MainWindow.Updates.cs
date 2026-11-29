@@ -27,6 +27,71 @@ public partial class MainWindow
         Idle, Checking, UpToDate, UpdateAvailable, CheckFailed
     }
 
+    private bool IsDebugProjectVersion => IsDebugVersion(_projectPlan?.ProjectVersion);
+
+    // Local check aligned with UpdateEngine's SemVer rules: below 1.0.0, prerelease outside beta/rc, or non-SemVer
+    // placeholders like DEBUG_VERSION are treated as debug versions. Missing/empty versions are left to Update Engine.
+    internal static bool IsDebugVersion(string? version)
+    {
+        if (string.IsNullOrWhiteSpace(version)) {
+            return false;
+        }
+        var text = version.Trim();
+        if (text[0] is 'v' or 'V') {
+            text = text[1..];
+        }
+        var plus = text.IndexOf('+');
+        if (plus >= 0) {
+            var metadata = text[(plus + 1)..];
+            if (metadata.Contains('+') || !IsValidVersionIdentifiers(metadata, disallowLeadingZeroNumber: false)) {
+                return true;
+            }
+            text = text[..plus];
+        }
+        string[]? prerelease = null;
+        var dash = text.IndexOf('-');
+        if (dash >= 0) {
+            var pre = text[(dash + 1)..];
+            if (!IsValidVersionIdentifiers(pre, disallowLeadingZeroNumber: true)) {
+                return true;
+            }
+            prerelease = pre.Split('.');
+            text = text[..dash];
+        }
+        var core = text.Split('.');
+        if (core.Length != 3 || !core.All(part => IsAsciiDigits(part) && (part.Length == 1 || part[0] != '0'))) {
+            return true;
+        }
+        if (core[0] == "0") {
+            return true;
+        }
+        return prerelease is not null && !IsBetaOrRcPrerelease(prerelease);
+    }
+
+    private static bool IsAsciiDigits(string value) => value.Length > 0 && value.All(char.IsAsciiDigit);
+
+    private static bool IsValidVersionIdentifiers(string value, bool disallowLeadingZeroNumber) =>
+        value.Split('.').All(part => part.Length > 0
+            && part.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')
+            && !(disallowLeadingZeroNumber && IsAsciiDigits(part) && part.Length > 1 && part[0] == '0'));
+
+    private static bool IsBetaOrRcPrerelease(string[] prerelease)
+    {
+        var head = prerelease[0];
+        var prefixLength = head.StartsWith("beta", StringComparison.OrdinalIgnoreCase) ? 4
+            : head.StartsWith("rc", StringComparison.OrdinalIgnoreCase) ? 2 : 0;
+        if (prefixLength == 0 || (head.Length > prefixLength && !IsAsciiDigits(head[prefixLength..]))) {
+            return false;
+        }
+        return prerelease.Skip(1).All(IsAsciiDigits);
+    }
+
+    private void RefreshProjectUpdateVersion()
+    {
+        _settings.CurrentVersion.Text = _projectPlan?.ProjectVersion ?? "—";
+        UpdateUpdaterControls();
+    }
+
     private void InitializeUpdates()
     {
         UpdateDialog.CloseUpdateButton.Click += CloseUpdate_Click;
@@ -39,15 +104,21 @@ public partial class MainWindow
         UpdateDialog.InstallUpdateButton.Click += InstallUpdate_Click;
 
         _settings.CurrentVersion.Text = _projectPlan?.ProjectVersion ?? "—";
+        var debugVersion = IsDebugProjectVersion;
+        if (debugVersion) {
+            _logger.Info($"当前为调试版本，已禁用自动更新{AppLogger.Field("version", _projectPlan?.ProjectVersion)}");
+        }
         try {
             _settings.LoadUpdatePreference();
-            if (_settings.CheckOnStartup.Value) {
+            if (!debugVersion && _settings.CheckOnStartup.Value) {
                 _ = CheckUpdateAsync();
             }
         } catch (Exception exception) {
             _logger.Warn("更新初始化不可用。", exception);
-            _updateCheckState = UpdateCheckState.CheckFailed;
-            _settings.CheckUpdate.Status = "暂时无法检查更新，请确认使用完整发布包后重试。";
+            if (!debugVersion) {
+                _updateCheckState = UpdateCheckState.CheckFailed;
+                _settings.CheckUpdate.Status = "暂时无法检查更新，请确认使用完整发布包后重试。";
+            }
         }
         UpdateUpdaterControls();
     }
@@ -57,13 +128,16 @@ public partial class MainWindow
 
     private async Task CheckUpdateFromSettingsAsync()
     {
+        if (IsDebugProjectVersion) {
+            return;
+        }
         OpenUpdateDialog();
         await CheckUpdateAsync();
     }
 
     private async Task CheckUpdateAsync()
     {
-        if (_updateBusy || _exitInProgress) {
+        if (IsDebugProjectVersion || _updateBusy || _exitInProgress) {
             return;
         }
         _updateBusy = true;
@@ -143,7 +217,7 @@ public partial class MainWindow
 
     private void OpenUpdateDialog()
     {
-        if (IsGlobalModalOpen || _exitInProgress || _onboardingActive) {
+        if (IsDebugProjectVersion || IsGlobalModalOpen || _exitInProgress || _onboardingActive) {
             return;
         }
         _updatePreviousFocus = Keyboard.FocusedElement;
@@ -201,7 +275,7 @@ public partial class MainWindow
 
     private async void DownloadUpdate_Click(object sender, RoutedEventArgs e)
     {
-        if (_updateBusy || _exitInProgress || _updateCheck?.Update is not EngineUpdate update) { return; }
+        if (IsDebugProjectVersion || _updateBusy || _exitInProgress || _updateCheck?.Update is not EngineUpdate update) { return; }
         _updateBusy = _preparingUpdate = true;
         _preparedReference = null;
         _updateCancellation = new CancellationTokenSource();
@@ -234,7 +308,7 @@ public partial class MainWindow
 
     private async void InstallUpdate_Click(object sender, RoutedEventArgs e)
     {
-        if (_updateBusy || _exitInProgress || _preparedReference is null) { return; }
+        if (IsDebugProjectVersion || _updateBusy || _exitInProgress || _preparedReference is null) { return; }
         _updateBusy = true;
         _updateOperationStatus = "";
         UpdateUpdaterControls();
@@ -255,10 +329,13 @@ public partial class MainWindow
 
     private void UpdateUpdaterControls()
     {
-        _settings.CheckUpdate.IsEnabled = !_updateBusy && !_exitInProgress;
-        var checking = _updateCheckState == UpdateCheckState.Checking;
-        var available = _updateCheckState == UpdateCheckState.UpdateAvailable;
-        Sidebar.ShowUpdate(_preparingUpdate ? UpdateMarker.Downloading
+        var debugVersion = IsDebugProjectVersion;
+        _settings.ShowUpdateAvailability(!debugVersion);
+        _settings.CheckUpdate.IsEnabled = !debugVersion && !_updateBusy && !_exitInProgress;
+        Sidebar.ShowUpdateEntry(!debugVersion);
+        var checking = !debugVersion && _updateCheckState == UpdateCheckState.Checking;
+        var available = !debugVersion && _updateCheckState == UpdateCheckState.UpdateAvailable;
+        Sidebar.ShowUpdate(!debugVersion && _preparingUpdate ? UpdateMarker.Downloading
             : checking ? UpdateMarker.Checking : available ? UpdateMarker.Available : UpdateMarker.None);
 
         var state = _updateCheckState switch {

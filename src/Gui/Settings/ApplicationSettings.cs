@@ -268,6 +268,14 @@ internal sealed class ApplicationSettings
     // The choice is kept while the gate blocks telemetry, so it is unavailable rather than switched off.
     internal void ShowTelemetryAvailability(bool available) => HelpImprove.IsEnabled = available;
 
+    // Debug versions keep the stored preference untouched while hiding every update entry.
+    internal void ShowUpdateAvailability(bool available)
+    {
+        CheckOnStartup.IsVisible = available;
+        CheckUpdate.IsVisible = available;
+        CurrentVersion.Status = available ? "" : "当前为调试版本，已禁用自动更新功能";
+    }
+
     internal MaaFrameworkOptions CreateFrameworkOptions() => new(SaveOnError.Value, SaveDraw.Value, DebugMode.Value);
 
     internal void LogToggleChanged(string key, bool value) => _logger.Info(
