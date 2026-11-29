@@ -92,13 +92,13 @@
             </Style.Triggers>
         </Style>
         <Style x:Key="MaskedInputStatus" TargetType="TextBlock" BasedOn="{StaticResource OptionalText}">
-            <Setter Property="Margin" Value="0,6,0,0" />
+            <Setter Property="Margin" Value="0,4,0,0" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Error.Foreground}" />
         </Style>
         <Style x:Key="MaskedInputNote" TargetType="TextBlock" BasedOn="{StaticResource SecondaryTextStyle}">
-            <Setter Property="Margin" Value="0,8,0,0" />
-            <Setter Property="FontSize" Value="12.5" />
-            <Setter Property="LineHeight" Value="19" />
+            <Setter Property="Margin" Value="0,2,0,0" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="LineHeight" Value="19.5" />
             <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
             <Style.Triggers>
@@ -121,11 +121,11 @@
             <Setter Property="Background" Value="{DynamicResource Brush.Transparent}" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Foreground}" />
             <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Padding" Value="2,0" />
-            <Setter Property="Margin" Value="16,0,0,0" />
-            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0,4,0,0" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontSize" Value="13" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource ControlFocusVisualStyle}" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -195,6 +195,9 @@
             <Setter Property="SnapsToDevicePixels" Value="True" />
             <Setter Property="Cursor" Value="IBeam" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Margin" Value="24,0,0,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Width" Value="200" />
             <Setter Property="Height" Value="{StaticResource Height.OptionEditor}" />
             <Setter Property="MinHeight" Value="0" />
             <Setter Property="MinWidth" Value="0" />
@@ -212,43 +215,38 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ui:PasswordBox">
-                        <Grid>
-                            <Border x:Name="FocusHalo" Style="{StaticResource FieldFocusHaloStyle}" />
-                            <Border Background="{TemplateBinding Background}"
-                                    BorderBrush="{TemplateBinding BorderBrush}"
-                                    BorderThickness="{TemplateBinding BorderThickness}"
-                                    CornerRadius="8">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <Grid Margin="{TemplateBinding Padding}">
-                                        <TextBlock x:Name="Placeholder"
-                                                   Text="{TemplateBinding PlaceholderText}"
-                                                   FontSize="{TemplateBinding FontSize}"
-                                                   Foreground="{DynamicResource Brush.Text.Muted}"
-                                                   VerticalAlignment="Center"
-                                                   Margin="2,0,0,0"
-                                                   IsHitTestVisible="False"
-                                                   Visibility="Collapsed" />
-                                        <ui:PassiveScrollViewer x:Name="PART_ContentHost"
-                                                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
-                                                                Style="{DynamicResource DefaultTextBoxScrollViewerStyle}" />
-                                    </Grid>
-                                    <ToggleButton x:Name="RevealToggle" Grid.Column="1"
-                                                  Style="{StaticResource MaskedInputRevealToggle}"
-                                                  IsChecked="{Binding IsPasswordRevealed,
-                                                      RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" />
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid Margin="{TemplateBinding Padding}">
+                                    <TextBlock x:Name="Placeholder"
+                                               Text="{TemplateBinding PlaceholderText}"
+                                               FontSize="{TemplateBinding FontSize}"
+                                               Foreground="{DynamicResource Brush.Text.Muted}"
+                                               TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center"
+                                               Margin="2,0,0,0"
+                                               IsHitTestVisible="False"
+                                               Visibility="Collapsed" />
+                                    <ui:PassiveScrollViewer x:Name="PART_ContentHost"
+                                                            VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                                            Style="{DynamicResource DefaultTextBoxScrollViewerStyle}" />
                                 </Grid>
-                            </Border>
-                        </Grid>
+                                <ToggleButton x:Name="RevealToggle" Grid.Column="1"
+                                              Style="{StaticResource MaskedInputRevealToggle}"
+                                              IsChecked="{Binding IsPasswordRevealed,
+                                                  RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" />
+                            </Grid>
+                        </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="Text" Value="">
                                 <Setter TargetName="Placeholder" Property="Visibility" Value="Visible" />
-                            </Trigger>
-                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                                <Setter TargetName="FocusHalo" Property="Visibility" Value="Visible" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -409,23 +407,32 @@
             </Grid>
         </DataTemplate>
         <DataTemplate x:Key="MaskedInputRow">
-            <StackPanel>
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="{Binding Definition.Title}" Style="{StaticResource ItemHeading}"
-                               VerticalAlignment="Center" />
-                    <Button Grid.Column="1" Content="{Binding Definition.LinkText}"
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Definition.Title}" Style="{StaticResource ItemHeading}" />
+                    <TextBlock Text="{Binding Definition.Description}" Style="{StaticResource ItemDescription}" />
+                    <TextBlock Style="{StaticResource MaskedInputNote}"
+                               AutomationProperties.AutomationId="{Binding Definition.Id, StringFormat={}{0}-note}"
+                               AutomationProperties.HelpText="{Binding MaskedInput.Note, Mode=OneWay}">
+                        <Hyperlink Style="{StaticResource InlineSettingsLink}" Click="MaskedInputLink_Click">
+                            <Run Text="{Binding MaskedInput.NoteLinkText, Mode=OneWay}" />
+                        </Hyperlink><Run Text="{Binding MaskedInput.NoteAfterLink, Mode=OneWay}" />
+                    </TextBlock>
+                    <Button Content="{Binding Definition.LinkText}"
                             ToolTip="{Binding Definition.LinkUrl}"
                             Style="{StaticResource SettingsLinkButton}"
                             Click="MaskedInputLink_Click"
                             AutomationProperties.AutomationId="{Binding Definition.Id, StringFormat={}{0}-link}"
                             AutomationProperties.Name="{Binding Definition.LinkText}" />
-                </Grid>
-                <TextBlock Text="{Binding Definition.Description}" Style="{StaticResource ItemDescription}" />
-                <ui:PasswordBox Margin="0,8,0,0" Style="{StaticResource ItemMaskedInput}"
+                    <TextBlock Text="{Binding MaskedInput.Status}" Style="{StaticResource MaskedInputStatus}"
+                               AutomationProperties.LiveSetting="Polite"
+                               AutomationProperties.AutomationId="{Binding Definition.Id, StringFormat={}{0}-status}" />
+                </StackPanel>
+                <ui:PasswordBox Grid.Column="1" Style="{StaticResource ItemMaskedInput}"
                                 PlaceholderText="{Binding Definition.Placeholder}"
                                 IsEnabled="{Binding MaskedInput.IsEnabled}"
                                 Loaded="MaskedInput_Loaded"
@@ -434,17 +441,7 @@
                                 LostKeyboardFocus="MaskedInput_LostKeyboardFocus"
                                 AutomationProperties.AutomationId="{Binding Definition.Id}"
                                 AutomationProperties.Name="{Binding Definition.Title}" />
-                <TextBlock Text="{Binding MaskedInput.Status}" Style="{StaticResource MaskedInputStatus}"
-                           AutomationProperties.LiveSetting="Polite"
-                           AutomationProperties.AutomationId="{Binding Definition.Id, StringFormat={}{0}-status}" />
-                <TextBlock Style="{StaticResource MaskedInputNote}"
-                           AutomationProperties.AutomationId="{Binding Definition.Id, StringFormat={}{0}-note}"
-                           AutomationProperties.HelpText="{Binding MaskedInput.Note, Mode=OneWay}">
-                    <Hyperlink Style="{StaticResource InlineSettingsLink}" Click="MaskedInputLink_Click">
-                        <Run Text="{Binding MaskedInput.NoteLinkText, Mode=OneWay}" />
-                    </Hyperlink><Run Text="{Binding MaskedInput.NoteAfterLink, Mode=OneWay}" />
-                </TextBlock>
-            </StackPanel>
+            </Grid>
         </DataTemplate>
         <DataTemplate x:Key="AboutRow">
             <StackPanel>

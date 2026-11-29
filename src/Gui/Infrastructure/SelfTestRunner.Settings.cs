@@ -819,10 +819,19 @@ internal static partial class SelfTestRunner
             Require(cdkBox.Password == validCdk && !cdkBox.IsPasswordRevealed
                 && FindExpiryText(view) is not { IsVisible: true },
                 "重开后应恢复已保存的 CDK（默认掩码），且不缓存到期时间。");
+
+            // Without a CDK the expiry row stays hidden, even when a result carries an expiry.
+            cdkBox.Password = "";
+            cdkBox.RaiseEvent(new WpfKeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(cdkBox)!, 0, Key.Enter) {
+                RoutedEvent = UIElement.PreviewKeyDownEvent
+            });
+            var recheck = SettingsActionFor(window, "update.check");
+            PumpUntil(() => recheck.CanExecute(null), "清空 CDK 后的重查应结束。");
+            Require(FindExpiryText(view) is not { IsVisible: true }, "未填写 CDK 时不得显示到期时间。");
         }, beforeLoad: dir => EditInterface(dir, root => {
             root["label"] = "火影测试项目";
             root["mirrorchyan_rid"] = "SampleRid";
-        }), checkForUpdate: (_, _, _) => Task.FromResult(new EngineCheckResult("1.0.0", null)));
+        }), checkForUpdate: (_, _, _) => Task.FromResult(new EngineCheckResult("1.0.0", null, CdkExpired: true)));
     }
 
     private static void CaptureSettingsCdkScreenshots(MainWindow window, SettingsView view, WpfPasswordBox cdkBox)
@@ -845,6 +854,18 @@ internal static partial class SelfTestRunner
                 window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
                 window.UpdateLayout();
                 SaveScreenshot(window, Path.Combine(screenshots, $"cdk-settings-{suffix}.png"));
+                window.Activate();
+                if (cdkBox.Focus() && cdkBox.IsKeyboardFocusWithin) {
+                    window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                    SaveScreenshot(window, Path.Combine(screenshots, $"cdk-settings-focused-{suffix}.png"));
+                    view.CloseSettingsButton.Focus();
+                }
+                // The empty box shows whether the placeholder fits; the typed value is restored without committing.
+                var password = cdkBox.Password;
+                cdkBox.Password = "";
+                window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                SaveScreenshot(window, Path.Combine(screenshots, $"cdk-settings-empty-{suffix}.png"));
+                cdkBox.Password = password;
             }
         } finally {
             themes.Apply(AppThemeMode.Light);
