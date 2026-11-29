@@ -80,6 +80,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         _quitAfterRun = quitAfterRun;
         _presentation = presentation ?? new();
         _scheduleClock = scheduleClock ?? TimeProvider.System;
+        _slowDownload = new(_scheduleClock, UpdateUpdaterControls);
         _scheduleTimer = scheduleTimer ?? new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         InitializeComponent();
         _runLog = new RunLogFeed(LogLines, MaximumGuiLogEntries);
@@ -295,6 +296,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             _runTimer.Stop();
             _scheduleTimer.Stop();
             _cdkExpiryTimer.Stop();
+            _slowDownload.Dispose();
             _forcedStartTimer.Stop();
             _forcedStartCountdown?.TrySetResult(false);
             _updateCancellation?.Cancel();
