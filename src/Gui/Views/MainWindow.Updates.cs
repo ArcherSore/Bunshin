@@ -447,7 +447,7 @@ public partial class MainWindow
 
     private void RefreshCdkExpiryDisplay()
     {
-        if (IsDebugProjectVersion || !HasMirrorChyanRid) {
+        if (IsDebugProjectVersion || !HasMirrorChyanRid || _settings.MirrorChyanCdkValue.Length == 0) {
             _settings.MirrorChyanCdkExpiry.IsVisible = false;
             _settings.MirrorChyanCdkExpiry.Text = "";
             _settings.MirrorChyanCdkExpiry.Tone = SettingsValueTone.Muted;
