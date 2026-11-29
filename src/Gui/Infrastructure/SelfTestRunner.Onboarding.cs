@@ -258,12 +258,15 @@ internal static partial class SelfTestRunner
         Func<string, IProgress<Updates.EngineProgress>, CancellationToken, Task<string>>? prepareUpdate = null,
         LaunchCommand? launchCommand = null,
         Func<ProjectPlanModule, Func<MaaFrameworkOptions>, bool, Task>? prepareEnvironment = null,
-        TimeProvider? scheduleClock = null, Themes.ThemeService? themeService = null)
+        TimeProvider? scheduleClock = null, Themes.ThemeService? themeService = null,
+        bool checkOnStartup = false)
     {
         var projectDirectory = CreateProjectFixture(directory);
         beforeLoad?.Invoke(projectDirectory);
-        Directory.CreateDirectory(Path.Combine(projectDirectory, "config"));
-        File.WriteAllText(Path.Combine(projectDirectory, "config", "update-check.txt"), "false");
+        if (!checkOnStartup) {
+            Directory.CreateDirectory(Path.Combine(projectDirectory, "config"));
+            File.WriteAllText(Path.Combine(projectDirectory, "config", "update-check.txt"), "false");
+        }
         using var session = new SimulatedWts().CreateManager(logger, credentials);
         var coordinator = new WorkerCoordinator(logger, Path.Combine(directory, "tour-state"), "unused.exe",
             $"Gui.Tour.SelfTest.{Guid.NewGuid():N}", usePipeAcl: false);
@@ -299,7 +302,8 @@ internal static partial class SelfTestRunner
             Func<Task> restoreSession = () => {
                 if (((UIElement)window.TaskPlanEditor.FindName("TaskWorkspacePanel")).Visibility != Visibility.Visible
                     || SettingsPageFor(window).Sections.SelectMany(section => section.Items)
-                        .Single(item => item.Definition.SettingKey == "update.checkOnStartup").Toggle!.Value) {
+                        .Single(item => item.Definition.SettingKey == "update.checkOnStartup").Toggle!.Value
+                        != checkOnStartup) {
                     throw new InvalidOperationException("必须先完成 Project 与更新偏好初始化，再等待 Session 恢复。");
                 }
                 return recovery.Task;

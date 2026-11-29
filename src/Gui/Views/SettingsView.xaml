@@ -202,6 +202,8 @@
                 <StackPanel VerticalAlignment="Center">
                     <TextBlock Text="{Binding Definition.Title}" Style="{StaticResource ItemHeading}" />
                     <TextBlock Text="{Binding Definition.Description}" Style="{StaticResource ItemDescription}" />
+                    <TextBlock Text="{Binding Value.Status}" Margin="0,4,0,0"
+                               AutomationProperties.LiveSetting="Polite" Style="{StaticResource OptionalText}" />
                 </StackPanel>
                 <TextBlock Grid.Column="1" Text="{Binding Value.Text}" Margin="24,0,0,0"
                            VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text.Muted}"
@@ -263,6 +265,9 @@
                     <Setter Property="Padding" Value="0" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Action.IsVisible}" Value="False">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Toggle.IsVisible}" Value="False">
                     <Setter Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
             </Style.Triggers>

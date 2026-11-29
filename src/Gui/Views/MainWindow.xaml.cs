@@ -826,6 +826,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         _projectPlan = project;
         _settings.ViewWelcome.IsVisible = project.HasWelcome;
         ShowProjectIdentity(project);
+        RefreshProjectUpdateVersion();
         _lastStartKey = null;
         _projectVersion++;
         var expanded = project.InitializedTaskName
@@ -856,6 +857,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         RefreshShellTitles();
         _settings.ViewWelcome.IsVisible = false;
         ShowProjectIdentity(null);
+        RefreshProjectUpdateVersion();
         _lastStartKey = null;
         _projectVersion++;
         _projectConfigurationValid = false;

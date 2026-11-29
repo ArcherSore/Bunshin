@@ -25,10 +25,12 @@ internal sealed class SettingsToggle(Action<bool> save) : SettingsObservable
 {
     private bool _value = true;
     private bool _isEnabled = true;
+    private bool _isVisible = true;
     private string _status = "";
 
     public string Status { get => _status; set => Set(ref _status, value); }
     public bool IsEnabled { get => _isEnabled; set => Set(ref _isEnabled, value); }
+    public bool IsVisible { get => _isVisible; set => Set(ref _isVisible, value); }
 
     public bool Value
     {
@@ -121,7 +123,9 @@ internal sealed class SettingsAction(Func<Task> execute) : SettingsObservable, I
 internal sealed class SettingsValue : SettingsObservable
 {
     private string _text = "";
+    private string _status = "";
     public string Text { get => _text; set => Set(ref _text, value); }
+    public string Status { get => _status; set => Set(ref _status, value); }
 }
 
 internal sealed class ProjectAboutSettings : SettingsObservable

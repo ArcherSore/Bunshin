@@ -318,6 +318,121 @@ internal static partial class SelfTestRunner
         }, checkForUpdate: _ => { checks++; return check.Task; });
     }
 
+    private static void VerifyDebugVersionDisablesUpdates(AppLogger logger, string testDirectory)
+    {
+        static bool HasVisibleUpdateEntry(SettingsView view, SettingsAction checkAction) =>
+            SettingsVisualDescendants(view).OfType<Wpf.Ui.Controls.ToggleSwitch>().Any(control =>
+                control.IsVisible && System.Windows.Automation.AutomationProperties.GetAutomationId(control)
+                    == "startup-update-check")
+            || SettingsVisualDescendants(view).OfType<WpfButton>().Any(button =>
+                button.IsVisible && (button.Command == checkAction
+                    || System.Windows.Automation.AutomationProperties.GetAutomationId(button) == "check-update"));
+
+        static void AssertDebugUpdateUi(MainWindow window, SettingsView view, string expectedVersion, ref int checks)
+        {
+            var sidebar = Named<ShellSidebar>(window, "Sidebar");
+            var updateNav = Named<UIElement>(sidebar, "UpdateNavigationItem");
+            var overlay = Named<UIElement>(window, "UpdateOverlay");
+            var checkAction = SettingsActionFor(window, "update.check");
+            Require(checks == 0, $"调试版本 {expectedVersion} 不得调用更新检查。");
+            Require(!updateNav.IsVisible
+                && !Named<UIElement>(sidebar, "UpdateNavigationBadge").IsVisible
+                && !Named<UIElement>(sidebar, "UpdateNavigationLoading").IsVisible
+                && !Named<UIElement>(sidebar, "UpdateNavigationCornerDot").IsVisible,
+                $"调试版本 {expectedVersion} 侧栏不得显示更新入口或更新提示。");
+            ClickOnboarding(window, "UpdateNavigationItem");
+            Require(!overlay.IsVisible && checks == 0, $"调试版本 {expectedVersion} 不得打开更新弹窗或触发检查。");
+            checkAction.ExecuteAsync().GetAwaiter().GetResult();
+            Require(!overlay.IsVisible && checks == 0, $"调试版本 {expectedVersion} 通过设置动作也不能打开更新弹窗或触发检查。");
+
+            var visibleTexts = SettingsVisualDescendants(view).OfType<TextBlock>()
+                .Where(text => text.IsVisible).Select(text => text.Text).ToArray();
+            Require(visibleTexts.Contains(expectedVersion), $"调试版本 {expectedVersion} 设置页更新分区应显示当前版本。");
+            Require(visibleTexts.Count(text => text == "当前为调试版本，已禁用自动更新功能") == 1,
+                $"调试版本 {expectedVersion} 设置页更新分区应显示调试版本禁用自动更新说明，且不应重复出现在其他分区。");
+            Require(!HasVisibleUpdateEntry(view, checkAction) && !checkAction.CanExecute(null),
+                $"调试版本 {expectedVersion} 设置页不得保留任何发起或配置自动更新检查的入口。");
+        }
+
+        // Debug versions at startup (below 1.0.0 and non-beta/rc prereleases) must never invoke the check or prepare seam.
+        var prepares = 0;
+        foreach (var (name, version) in new[] { ("below-1", "0.9.9"), ("ci-pre", "v1.2.3-ci.4") }) {
+            var checks = 0;
+            RunOnboardingScenario(logger, Path.Combine(testDirectory, $"debug-{name}"), (window, directory) => {
+                ClickOnboarding(window, "SettingsNavigationItem");
+                var view = (SettingsView)window.FindName("SettingsView");
+                AssertDebugUpdateUi(window, view, version, ref checks);
+                window.SetExitInProgress(true);
+                window.SetExitInProgress(false);
+                AssertDebugUpdateUi(window, view, version, ref checks);
+
+                if (name == "below-1") {
+                    foreach (var other in new[] {
+                        "v0.0.1", "v0.9.9-beta.1", "0.1.0-rc.1", "1.0.0-alpha.1", "1.0.0-dev",
+                        "1.0.0-alpha.beta", "1.0.0-beta.ci.1", "DEBUG_VERSION"
+                    }) {
+                        EditInterface(directory, root => root["version"] = other);
+                        InvokeOnboarding(window, "LoadProject");
+                        window.UpdateLayout();
+                        AssertDebugUpdateUi(window, view, other, ref checks);
+                    }
+                }
+            }, beforeLoad: directory => EditInterface(directory, root => root["version"] = version),
+                checkForUpdate: _ => {
+                    checks++;
+                    return Task.FromResult(new EngineCheckResult(version, new EngineUpdate("9.0.0", "notes", "opaque")));
+                },
+                prepareUpdate: (_, _, _) => {
+                    prepares++;
+                    return Task.FromResult("ref");
+                }, checkOnStartup: true);
+        }
+        Require(prepares == 0, "调试版本不得调用更新准备。");
+
+        // Formal, beta and rc versions retain startup check, sidebar badge, update dialog and settings controls.
+        foreach (var (name, version) in new[] {
+            ("release", "1.0.0"), ("beta", "v1.2.3-beta.1"), ("rc", "v2.0.0-rc.1")
+        }) {
+            var checks = 0;
+            RunOnboardingScenario(logger, Path.Combine(testDirectory, $"supported-{name}"), (window, directory) => {
+                var sidebar = Named<ShellSidebar>(window, "Sidebar");
+                var updateNav = Named<UIElement>(sidebar, "UpdateNavigationItem");
+                var badge = Named<UIElement>(sidebar, "UpdateNavigationBadge");
+                PumpUntil(() => checks == 1 && badge.IsVisible,
+                    $"非调试版本 {version} 启动时应检查更新并在侧栏提示新版本。");
+                Require(updateNav.IsVisible, $"非调试版本 {version} 应保留侧栏更新入口。");
+                ClickOnboarding(window, "UpdateNavigationItem");
+                Require(Named<UIElement>(window, "UpdateOverlay").IsVisible, $"非调试版本 {version} 应可打开更新弹窗。");
+                ClickOnboarding(window, "CloseUpdateButton");
+
+                ClickOnboarding(window, "SettingsNavigationItem");
+                var view = (SettingsView)window.FindName("SettingsView");
+                var checkAction = SettingsActionFor(window, "update.check");
+                var visibleTexts = SettingsVisualDescendants(view).OfType<TextBlock>()
+                    .Where(text => text.IsVisible).Select(text => text.Text).ToArray();
+                Require(visibleTexts.Contains(version)
+                    && !visibleTexts.Contains("当前为调试版本，已禁用自动更新功能")
+                    && HasVisibleUpdateEntry(view, checkAction) && checkAction.CanExecute(null),
+                    $"非调试版本 {version} 设置页应保留更新开关和检查按钮，且不显示调试版本提示。");
+
+                if (name == "release") {
+                    foreach (var variant in new[] { "v1.2.3+sha.abc", "1.0.0-beta", "1.0.0-rc" }) {
+                        EditInterface(directory, root => root["version"] = variant);
+                        InvokeOnboarding(window, "LoadProject");
+                        window.UpdateLayout();
+                        Require(updateNav.IsVisible && checkAction.CanExecute(null)
+                            && HasVisibleUpdateEntry(view, checkAction),
+                            $"正式/公测/候选版本 {variant} 应保持自动更新可用。");
+                    }
+                }
+            }, beforeLoad: directory => EditInterface(directory, root => root["version"] = version),
+                checkForUpdate: _ => {
+                    checks++;
+                    return Task.FromResult(new EngineCheckResult(version, new EngineUpdate("9.0.0", "notes", "opaque")));
+                }, checkOnStartup: true);
+        }
+    }
+
     // The list must lead to every section, and scrolling must move the highlight back with the content.
     private static void VerifySettingsNavigation(AppLogger logger, string testDirectory)
     {
