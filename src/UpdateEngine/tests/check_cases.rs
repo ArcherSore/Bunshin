@@ -471,40 +471,59 @@ fn mirrorchyan_primary_backup_failover_and_non_2xx_business_errors()
 }
 
 #[test]
-fn mirrorchyan_new_version_fetches_same_tag_from_github_even_when_mirrorchyan_includes_download_info()
+fn mirrorchyan_download_info_makes_mirrorchyan_the_source_and_any_missing_field_falls_back_to_github()
 {
     let install = Installation::with_rid("v2.9.0", "SampleRid");
     let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
     let tag_url = "https://api.github.com/repos/owner/repo/releases/tags/v2.10.0";
+    let complete = json!({
+        "version_name": "v2.10.0",
+        "release_note": "Mirror酱说明",
+        "url": "https://mirrorchyan.com/download/secret.zip?token=LEAK",
+        "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "filesize": 123
+    });
 
-    // Even when MirrorChyan includes url/sha256/filesize, #230 still downloads from GitHub for the same version.
+    // Link, SHA256 and size all present: Mirror酱 is the source and GitHub is not asked.
     let mut urls = Vec::new();
     let result = execute(&install.request(), |url| {
         urls.push(url.to_owned());
-        if url == primary_url {
-            ok(&json!({"code": 0, "msg": "success", "data": {
-                "version_name": "v2.10.0",
-                "release_note": "Mirror酱说明",
-                "url": "https://mirrorchyan.com/download/secret.zip?token=LEAK",
-                "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-                "filesize": 123
-            }}))
-        } else if url == tag_url {
-            ok(&release("v2.10.0"))
-        } else {
-            panic!("unexpected URL: {url}");
-        }
+        assert_eq!(url, primary_url);
+        ok(&json!({"code": 0, "msg": "success", "data": complete}))
     });
-    assert_eq!(urls, [primary_url, tag_url]);
+    assert_eq!(urls, [primary_url]);
     assert_eq!(result["type"], "result", "{result}");
-    assert_eq!(result["source"], "github");
+    assert_eq!(result["source"], "mirrorchyan");
     assert_eq!(result["update"]["version"], "v2.10.0");
     assert_eq!(result["update"]["notes"], "Mirror酱说明");
-    assert_eq!(result["update"]["releaseUrl"], "https://github.com/owner/repo/releases/tag/v2.10.0");
     let descriptor = result["update"]["descriptor"].as_str().unwrap();
     assert!(!descriptor.is_empty());
-    assert!(!descriptor.contains("mirrorchyan.com"), "descriptor must not carry MirrorChyan download URL");
-    assert!(!descriptor.contains("LEAK"));
+    for forbidden in ["mirrorchyan.com", "LEAK", "secret.zip"] {
+        assert!(!result.to_string().contains(forbidden), "check result must not carry the download link: {result}");
+    }
+
+    // Any missing or unusable field means Mirror酱 cannot provide the download: the same tag comes from GitHub.
+    for (field, value) in [("url", Value::Null), ("sha256", Value::Null), ("filesize", Value::Null),
+        ("url", json!("http://mirrorchyan.com/download/plain.zip")), ("sha256", json!("abc")), ("filesize", json!(0))] {
+        let mut data = complete.clone();
+        data[field] = value.clone();
+        let mut urls = Vec::new();
+        let fallback = execute(&install.request(), |url| {
+            urls.push(url.to_owned());
+            if url == primary_url {
+                ok(&json!({"code": 0, "msg": "success", "data": data}))
+            } else if url == tag_url {
+                ok(&release("v2.10.0"))
+            } else {
+                panic!("unexpected URL: {url}");
+            }
+        });
+        assert_eq!(urls, [primary_url, tag_url], "{field}={value}");
+        assert_eq!(fallback["source"], "github", "{field}={value}: {fallback}");
+        assert_eq!(fallback["update"]["notes"], "Mirror酱说明");
+        assert_eq!(fallback["update"]["releaseUrl"], "https://github.com/owner/repo/releases/tag/v2.10.0");
+        assert!(!fallback.to_string().contains("mirrorchyan.com"), "{fallback}");
+    }
 
     // MirrorChyan non-0 business error with version_name -> fetches GitHub same tag and carries warning.
     let with_warning = execute(&install.request(), |url| {
@@ -827,12 +846,11 @@ fn leak_paths_scrub_raw_curl_errors_and_unknown_business_messages_before_cdk()
 }
 
 #[test]
-fn check_passes_cdk_in_mirrorchyan_query_returns_utc_expiry_and_keeps_github_download()
+fn check_passes_cdk_in_mirrorchyan_query_returns_utc_expiry_and_downloads_from_mirrorchyan()
 {
     let install = Installation::with_rid("v2.9.0", "SampleRid");
     let raw_cdk = "  cdk-alpha+beta=1&2  ";
     let expected_primary = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64&cdk=cdk-alpha%2Bbeta%3D1%262";
-    let tag_url = "https://api.github.com/repos/owner/repo/releases/tags/v2.10.0";
 
     // Blank CDK does not append cdk query parameter and does not emit expiry.
     let mut blank_urls = Vec::new();
@@ -846,28 +864,23 @@ fn check_passes_cdk_in_mirrorchyan_query_returns_utc_expiry_and_keeps_github_dow
     assert!(blank_res.get("cdkExpiresAtUnixUtc").is_none(), "{blank_res}");
     assert!(blank_res.get("cdkExpired").is_none(), "{blank_res}");
 
-    // Valid CDK with MirrorChyan download info: still downloads same version from GitHub and reports UTC expiry.
+    // Valid CDK with MirrorChyan download info: Mirror酱 is the download source and UTC expiry is reported.
     let mut urls = Vec::new();
     let mut logs = Vec::new();
     let with_update = execute_with_log(&install.request_with_cdk("stable", raw_cdk), |url| {
         urls.push(url.to_owned());
-        if url == expected_primary {
-            ok(&json!({"code": 0, "msg": "success", "data": {
-                "version_name": "v2.10.0",
-                "release_note": "Mirror更新说明",
-                "url": "https://mirrorchyan.com/dl/pkg.zip?sig=SIGNED_SECRET",
-                "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-                "filesize": 123,
-                "cdk_expired_time": 1_800_000_000
-            }}))
-        } else if url == tag_url {
-            ok(&release("v2.10.0"))
-        } else {
-            panic!("unexpected URL: {url}");
-        }
+        assert_eq!(url, expected_primary);
+        ok(&json!({"code": 0, "msg": "success", "data": {
+            "version_name": "v2.10.0",
+            "release_note": "Mirror更新说明",
+            "url": "https://mirrorchyan.com/dl/pkg.zip?sig=SIGNED_SECRET",
+            "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "filesize": 123,
+            "cdk_expired_time": 1_800_000_000
+        }}))
     }, &mut |line| logs.push(line.to_owned()));
-    assert_eq!(urls, [expected_primary, tag_url]);
-    assert_eq!(with_update["source"], "github");
+    assert_eq!(urls, [expected_primary]);
+    assert_eq!(with_update["source"], "mirrorchyan");
     assert_eq!(with_update["update"]["version"], "v2.10.0");
     assert_eq!(with_update["cdkExpiresAtUnixUtc"], 1_800_000_000);
     assert!(with_update.get("cdkExpired").is_none());

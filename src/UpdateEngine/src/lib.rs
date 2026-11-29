@@ -2,7 +2,7 @@ mod version;
 mod payload;
 mod files;
 mod download;
-pub use download::{Download, HttpResponse, download, fetch};
+pub use download::{Download, DownloadError, HttpResponse, download, download_within, fetch};
 pub use payload::prepare;
 mod install;
 pub use install::install;
@@ -99,6 +99,47 @@ struct MirrorChyanData
     release_note: Option<String>,
     #[serde(default)]
     cdk_expired_time: Option<i64>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    sha256: Option<String>,
+    #[serde(default)]
+    filesize: Option<u64>,
+}
+
+/// A full package Mirror酱 offers for download. The link expires and carries the CDK, so it never leaves the Engine.
+struct MirrorChyanPackage
+{
+    url: String,
+    size: u64,
+    sha256: String,
+}
+
+impl MirrorChyanData
+{
+    /// Link, SHA256 and size must all be usable; otherwise Mirror酱 cannot provide this download.
+    fn package(&self) -> Option<MirrorChyanPackage>
+    {
+        let url = Url::parse(self.url.as_deref()?.trim()).ok()?;
+        let sha256 = self.sha256.as_deref()?.trim();
+        let size = self.filesize?;
+        if !https_download(&url) || sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_hexdigit())
+            || size == 0 || size > i64::MAX as u64 {
+            return None;
+        }
+        Some(MirrorChyanPackage { url: url.into(), size, sha256: sha256.to_ascii_lowercase() })
+    }
+}
+
+fn https_download(url: &Url) -> bool
+{
+    url.scheme() == "https" && url.host_str().is_some() && url.username().is_empty() && url.password().is_none()
+}
+
+/// The opaque candidate of a Mirror酱 download: prepare fetches a fresh link, so only the version is kept.
+fn mirrorchyan_descriptor(tag: &str) -> String
+{
+    json!({"schema": 1, "source": "mirrorchyan", "tag": tag}).to_string()
 }
 
 const MAX_UNIX_UTC_SECONDS: i64 = 253_402_300_799;
@@ -287,7 +328,7 @@ fn sanitize_log_detail(detail: &str) -> String
 }
 
 fn fetch_mirrorchyan(
-    rid: &str, channel: Channel, cdk: Option<&str>,
+    operation: &str, rid: &str, channel: Channel, cdk: Option<&str>,
     fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>, log: &mut dyn FnMut(&str),
 ) -> Option<MirrorChyanResponse>
 {
@@ -297,27 +338,27 @@ fn fetch_mirrorchyan(
         let http = match fetch_http(&url) {
             Ok(response) => response,
             Err(err) => {
-                log(&format!("check host={host} error={}", sanitize_log_detail(&err)));
+                log(&format!("{operation} host={host} error={}", sanitize_log_detail(&err)));
                 continue;
             }
         };
         if http.body.len() as u64 > MAX_RELEASE_BYTES {
-            log(&format!("check host={host} http={} error=oversized_response", http.status));
+            log(&format!("{operation} host={host} http={} error=oversized_response", http.status));
             continue;
         }
         let parsed: MirrorChyanResponse = match serde_json::from_str(&http.body) {
             Ok(parsed) => parsed,
             Err(_) => {
-                log(&format!("check host={host} http={} error=non_json_response", http.status));
+                log(&format!("{operation} host={host} http={} error=non_json_response", http.status));
                 continue;
             }
         };
         if !(200..300).contains(&http.status) && parsed.code == 0 {
-            log(&format!("check host={host} http={} error=non_2xx_zero_code", http.status));
+            log(&format!("{operation} host={host} http={} error=non_2xx_zero_code", http.status));
             continue;
         }
         let code = parsed.code;
-        log(&format!("check host={host} http={} mirrorchyan_code={code}", http.status));
+        log(&format!("{operation} host={host} http={} mirrorchyan_code={code}", http.status));
         last_response = Some(parsed);
         if code == 0 {
             break;
@@ -466,7 +507,7 @@ fn check_mirrorchyan(
     fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>, log: &mut dyn FnMut(&str),
 ) -> Result<Value, CheckError>
 {
-    let Some(parsed) = fetch_mirrorchyan(rid, channel, cdk, fetch_http, log) else {
+    let Some(parsed) = fetch_mirrorchyan("check", rid, channel, cdk, fetch_http, log) else {
         return fallback_github_check(
             project, current, channel, "request_failed", None, None, CdkStatus::default(), fetch_http, log,
         );
@@ -500,6 +541,14 @@ fn check_mirrorchyan(
     if target <= *current {
         log(&format!("check source=mirrorchyan status=up_to_date target={version_name} mirrorchyan_code={}", parsed.code));
         return Ok(check_result(&project.version, "mirrorchyan", None, warning, cdk_status));
+    }
+    if parsed.code == 0 && parsed.data.as_ref().and_then(MirrorChyanData::package).is_some() {
+        log(&format!("check source=mirrorchyan download=mirrorchyan target={version_name}"));
+        let update = json!({
+            "version": version_name, "notes": release_note.unwrap_or_default(),
+            "descriptor": mirrorchyan_descriptor(version_name)
+        });
+        return Ok(check_result(&project.version, "mirrorchyan", Some(update), warning, cdk_status));
     }
     let Some(repository) = project.github.as_deref().and_then(repository) else {
         log(&format!("check source=mirrorchyan fallback=no_download reason=invalid_github_repository target={version_name}"));
@@ -670,8 +719,7 @@ fn build_update(repository: &str, project_name: &str, release: &Release) -> Resu
         return Err(("invalid_release", "更新包缺少有效的 SHA256 摘要。".to_owned()));
     }
     let download = Url::parse(&asset.browser_download_url).map_err(|_| invalid_release())?;
-    if download.scheme() != "https" || download.host_str().is_none() || !download.username().is_empty()
-        || download.password().is_some() || asset.size == 0 || asset.size > i64::MAX as u64 {
+    if !https_download(&download) || asset.size == 0 || asset.size > i64::MAX as u64 {
         return Err(invalid_release());
     }
     // The caller stores this string verbatim. Its contents belong exclusively to the Engine.

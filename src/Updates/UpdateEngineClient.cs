@@ -12,7 +12,15 @@ public sealed record EngineUpdate(string Version, string Notes, string? Descript
 public sealed record EngineCheckResult(
     string CurrentVersion, EngineUpdate? Update, UpdateSource? Source = null, string? Warning = null,
     string? Diagnostics = null, DateTimeOffset? CdkExpiresAtUtc = null, bool CdkExpired = false);
-public sealed record EngineProgress(string Phase, long Bytes, long Total, double BytesPerSecond);
+// Phase "source" names the download source, the version being downloaded and why an earlier source was left.
+public sealed record EngineProgress(string Phase, long Bytes, long Total, double BytesPerSecond,
+    UpdateSource? Source = null, string? Version = null, string? Notes = null, string? Reason = null);
+// A null Reference means the source reported nothing newer than the installed version.
+public sealed record EnginePrepareResult(string? Reference, string? Version = null, string? Notes = null,
+    UpdateSource? Source = null, string? Reason = null)
+{
+    public bool UpToDate => Reference is null;
+}
 
 public sealed partial class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout = null)
 {
@@ -75,7 +83,7 @@ public sealed partial class UpdateEngineClient(ProcessStartInfo start, TimeSpan?
             OptionalBool(result, "cdkExpired"));
     }
 
-    public async Task<string> PrepareAsync(string installation, string descriptor, UpdateChannel channel,
+    public async Task<EnginePrepareResult> PrepareAsync(string installation, string descriptor, UpdateChannel channel,
         IProgress<EngineProgress> progress, CancellationToken cancellation, string? cdk = null)
     {
         var secret = NormalizeCdk(cdk);
@@ -83,8 +91,23 @@ public sealed partial class UpdateEngineClient(ProcessStartInfo start, TimeSpan?
             protocolVersion = 1, operation = "prepare", installation = Path.GetFullPath(installation),
             descriptor, channel = ChannelValue(channel), cdk = secret
         }, "prepare", progress, secret, cancellation);
-        return RequiredString(result, "reference");
+        return RequiredString(result, "status") switch {
+            "upToDate" => new EnginePrepareResult(null, Source: OptionalSource(result, "source")),
+            "prepared" => new EnginePrepareResult(RequiredString(result, "reference"), RequiredString(result, "version"),
+                OptionalNotes(result), RequiredSource(result), Scrub(OptionalString(result, "reason", true), secret)),
+            _ => throw new InvalidDataException("Update Engine 返回了不完整的消息。")
+        };
     }
+
+    private static string? Scrub(string? text, string? secret) => text is null ? null : ScrubSensitiveText(text, secret);
+
+    private static UpdateSource RequiredSource(JsonElement root) =>
+        OptionalSource(root, "source") ?? throw new InvalidDataException("Update Engine 返回了不完整的消息。");
+
+    // Empty notes are kept: they replace earlier notes with "no notes", while a missing field keeps them.
+    private static string? OptionalNotes(JsonElement root) =>
+        root.TryGetProperty("notes", out var notes) && notes.ValueKind == JsonValueKind.String
+            ? notes.GetString() : OptionalString(root, "notes", allowEmpty: true);
 
     private static string? NormalizeCdk(string? cdk)
     {
@@ -172,10 +195,13 @@ public sealed partial class UpdateEngineClient(ProcessStartInfo start, TimeSpan?
                 }
                 if (type == "progress" && operation == "prepare") {
                     var phase = RequiredString(message, "phase");
-                    progress?.Report(new EngineProgress(phase,
-                        phase == "download" ? message.GetProperty("bytes").GetInt64() : 0,
-                        phase == "download" ? message.GetProperty("total").GetInt64() : 0,
-                        phase == "download" ? message.GetProperty("bytesPerSecond").GetDouble() : 0));
+                    progress?.Report(phase == "source"
+                        ? new EngineProgress(phase, 0, 0, 0, RequiredSource(message), RequiredString(message, "version"),
+                            OptionalNotes(message), Scrub(OptionalString(message, "reason", true), secret))
+                        : new EngineProgress(phase,
+                            phase == "download" ? message.GetProperty("bytes").GetInt64() : 0,
+                            phase == "download" ? message.GetProperty("total").GetInt64() : 0,
+                            phase == "download" ? message.GetProperty("bytesPerSecond").GetDouble() : 0));
                 } else if (type is "result" or "error" or "cancelled") {
                     result = message.Clone();
                 } else {

@@ -11,11 +11,14 @@ namespace Gui.Views;
 public partial class MainWindow
 {
     private readonly Func<UpdateChannel, string?, CancellationToken, Task<EngineCheckResult>> _checkForUpdate;
-    private readonly Func<string, UpdateChannel, IProgress<EngineProgress>, CancellationToken, Task<string>> _prepareUpdate;
+    private readonly Func<string, UpdateChannel, string?, IProgress<EngineProgress>, CancellationToken,
+        Task<EnginePrepareResult>> _prepareUpdate;
     private CancellationTokenSource? _updateCancellation;
     private EngineCheckResult? _updateCheck;
     private string? _preparedReference;
     private bool _preparingUpdate;
+    private UpdateSource? _downloadSource;
+    private string? _downloadReason;
     private bool _updateBusy;
     private IInputElement? _updatePreviousFocus;
     private long _cdkRevision;
@@ -236,14 +239,14 @@ public partial class MainWindow
         return engine.CheckAsync(AppContext.BaseDirectory, channel, cancellation, cdk);
     }
 
-    private static Task<string> PrepareWithEngineAsync(
-        string descriptor, UpdateChannel channel, IProgress<EngineProgress> progress, CancellationToken cancellation)
+    private static Task<EnginePrepareResult> PrepareWithEngineAsync(string descriptor, UpdateChannel channel,
+        string? cdk, IProgress<EngineProgress> progress, CancellationToken cancellation)
     {
         var engine = new UpdateEngineClient(new ProcessStartInfo(
             Path.Combine(AppContext.BaseDirectory, UpdateEngineClient.FileName)) {
             WorkingDirectory = AppContext.BaseDirectory
         });
-        return engine.PrepareAsync(AppContext.BaseDirectory, descriptor, channel, progress, cancellation);
+        return engine.PrepareAsync(AppContext.BaseDirectory, descriptor, channel, progress, cancellation, cdk);
     }
 
     private static string EngineDiagnostics(Exception exception) =>
@@ -329,21 +332,45 @@ public partial class MainWindow
             || _updateCheck?.Update is not { Descriptor: { Length: > 0 } descriptor } update) { return; }
         _updateBusy = _preparingUpdate = true;
         _preparedReference = null;
+        _downloadSource = null;
+        _downloadReason = null;
         _updateCancellation = new CancellationTokenSource();
         _updateOperationStatus = "";
         UpdateDialog.StartProgress(update.Version);
         UpdateUpdaterControls();
         var target = AppLogger.Field("target", update.Version);
+        var cdk = HasMirrorChyanRid && _settings.MirrorChyanCdkValue.Length > 0 ? _settings.MirrorChyanCdkValue : null;
         var cancellation = _updateCancellation.Token;
         var progress = new DownloadProgress(value => {
             if (!_preparingUpdate || _exitInProgress || cancellation != _updateCancellation?.Token) { return; }
-            UpdateDialog.ShowProgress(update.Version, value);
+            if (value.Phase == "source") {
+                ApplyDownloadSource(value.Source, value.Version, value.Notes, value.Reason);
+                UpdateUpdaterControls();
+                UpdateDialog.StartProgress(_updateCheck?.Update?.Version ?? update.Version);
+                return;
+            }
+            UpdateDialog.ShowProgress(_updateCheck?.Update?.Version ?? update.Version, value);
         });
         try {
             using var scope = _logger.Scope($"准备更新{target}");
-            _preparedReference = await _prepareUpdate(
-                descriptor, _settings.SelectedUpdateChannel, progress, cancellation);
-            _logger.Info($"更新已准备好{target}{progress.Downloaded}");
+            var prepared = await _prepareUpdate(
+                descriptor, _settings.SelectedUpdateChannel, cdk, progress, cancellation);
+            var source = AppLogger.Field("source", FormatUpdateSource(prepared.Source))
+                + AppLogger.Field("reason", prepared.Reason is null ? null
+                    : UpdateEngineClient.ScrubSensitiveText(prepared.Reason, cdk));
+            if (prepared.UpToDate) {
+                // The source's latest version is not newer than this one; nothing was downloaded.
+                _logger.Info($"准备更新时已是最新版本{target}{source}");
+                _updateCheck = _updateCheck is null ? null : _updateCheck with { Update = null };
+                _updateCheckState = UpdateCheckState.UpToDate;
+                _settings.CheckUpdate.Status = "当前已是最新版本";
+            } else {
+                // The final version and notes win over source progress that arrived late or not at all.
+                ApplyDownloadSource(prepared.Source, prepared.Version, prepared.Notes, prepared.Reason);
+                _preparedReference = prepared.Reference;
+                _logger.Info($"更新已准备好{AppLogger.Field("target", _updateCheck?.Update?.Version)}{source}"
+                    + progress.Downloaded);
+            }
         } catch (OperationCanceledException) {
             _logger.Info($"准备更新已取消{target}{progress.Downloaded}");
             _updateOperationStatus = "已取消，可重新下载。";
@@ -354,7 +381,19 @@ public partial class MainWindow
             _updateCancellation.Dispose();
             _updateCancellation = null;
             _updateBusy = _preparingUpdate = false;
+            _downloadSource = null;
+            _downloadReason = null;
             UpdateUpdaterControls();
+        }
+    }
+
+    private void ApplyDownloadSource(UpdateSource? source, string? version, string? notes, string? reason)
+    {
+        _downloadSource = source;
+        _downloadReason = reason;
+        if (_updateCheck?.Update is { } update && !string.IsNullOrEmpty(version)) {
+            _updateCheck = _updateCheck with { Update = update with { Version = version, Notes = notes ?? update.Notes } };
+            RefreshUpdateNotes();
         }
     }
 
@@ -496,7 +535,7 @@ public partial class MainWindow
         var currentVersion = _updateCheck?.CurrentVersion ?? _projectPlan?.ProjectVersion ?? "—";
         var canDownload = _updateCheck?.Update?.Descriptor is { Length: > 0 };
         UpdateDialog.Present(state, currentVersion, _updateCheck?.Update?.Version, _settings.CheckUpdate.Status,
-            _updateOperationStatus, _exitInProgress, canDownload, _updateCheck?.Warning);
+            _updateOperationStatus, _exitInProgress, canDownload, _updateCheck?.Warning, _downloadSource, _downloadReason);
         RefreshUpdateNotes();
     }
 

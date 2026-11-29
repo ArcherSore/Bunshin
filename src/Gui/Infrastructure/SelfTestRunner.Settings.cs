@@ -498,7 +498,7 @@ internal static partial class SelfTestRunner
         var prepareCalls = new List<(string Descriptor, UpdateChannel Channel)>();
         var installCalls = new List<string>();
         var check = new TaskCompletionSource<EngineCheckResult>();
-        var prepare = new TaskCompletionSource<string>();
+        var prepare = new TaskCompletionSource<EnginePrepareResult>();
         var install = new TaskCompletionSource();
 
         RunOnboardingScenario(logger, directory, (window, projectDirectory) => {
@@ -563,7 +563,7 @@ internal static partial class SelfTestRunner
             Require(prepareCalls[0] == ("desc-beta", UpdateChannel.Beta) && view.IsEnabled && !combo.IsEnabled,
                 "准备请求必须带上检查结果描述符与当前公测版频道，且下载进行中必须禁用频道下拉框。");
 
-            prepare.SetResult("ref-beta");
+            prepare.SetResult(new EnginePrepareResult("ref-beta"));
             PumpUntil(() => combo.IsEnabled && dialogInstall.Visibility == Visibility.Visible && dialogInstall.IsEnabled,
                 "准备就绪后应恢复频道下拉框并显示安装按钮。");
 
@@ -604,7 +604,7 @@ internal static partial class SelfTestRunner
             Require(combo.IsEnabled, "退出取消后应恢复更新频道下拉框。");
         },
         checkForUpdate: (channel, _, _) => { checkChannels.Add(channel); return check.Task; },
-        prepareUpdate: (descriptor, channel, _, _) => {
+        prepareUpdate: (descriptor, channel, _, _, _) => {
             prepareCalls.Add((descriptor, channel));
             return prepare.Task;
         },
@@ -681,7 +681,7 @@ internal static partial class SelfTestRunner
         var checkCalls = new List<(UpdateChannel Channel, string? Cdk)>();
         var prepareCalls = new List<string>();
         var nextCheck = new TaskCompletionSource<EngineCheckResult>();
-        var nextPrepare = new TaskCompletionSource<string>();
+        var nextPrepare = new TaskCompletionSource<EnginePrepareResult>();
         const string validCdk = "Mirror-CDK-Valid-2026";
 
         RunOnboardingScenario(logger, ridDirectory, (window, projectDirectory) => {
@@ -806,7 +806,7 @@ internal static partial class SelfTestRunner
         }), checkForUpdate: (channel, cdk, _) => {
             checkCalls.Add((channel, cdk));
             return nextCheck.Task;
-        }, prepareUpdate: (descriptor, _, _, _) => {
+        }, prepareUpdate: (descriptor, _, _, _, _) => {
             prepareCalls.Add(descriptor);
             return nextPrepare.Task;
         }, scheduleClock: clock);
@@ -860,7 +860,7 @@ internal static partial class SelfTestRunner
         var checkTasks = new Queue<TaskCompletionSource<EngineCheckResult>>();
         var prepareCalls = new List<string>();
         var installCalls = new List<string>();
-        var prepare = new TaskCompletionSource<string>();
+        var prepare = new TaskCompletionSource<EnginePrepareResult>();
         var install = new TaskCompletionSource();
         var telemetryTransport = new GuiCapturingTransport();
         using var telemetry = new GuiTelemetry(telemetryTransport);
@@ -949,7 +949,7 @@ internal static partial class SelfTestRunner
                 "下载进行中修改 CDK 只保存，不补查，不动当前下载。");
 
             // 5. Prepared update waiting to install: changing CDK saves, does NOT recheck, keeps prepared package installable.
-            prepare.SetResult("prepared-ref-200");
+            prepare.SetResult(new EnginePrepareResult("prepared-ref-200"));
             PumpUntil(() => dialogInstall.Visibility == Visibility.Visible && dialogInstall.IsEnabled,
                 "下载完成后应进入待安装状态。");
             CommitCdk(leakCdk);
@@ -1017,7 +1017,7 @@ internal static partial class SelfTestRunner
                 checkCalls.Add((channel, cdk));
                 return checkTasks.Dequeue().Task;
             },
-            prepareUpdate: (descriptor, _, _, _) => {
+            prepareUpdate: (descriptor, _, _, _, _) => {
                 prepareCalls.Add(descriptor);
                 return prepare.Task;
             },
@@ -1034,7 +1034,7 @@ internal static partial class SelfTestRunner
         var directory = Path.Combine(testDirectory, "update-no-download");
         var check = new TaskCompletionSource<EngineCheckResult>();
         var prepareCalls = new List<string>();
-        var prepare = new TaskCompletionSource<string>();
+        var prepare = new TaskCompletionSource<EnginePrepareResult>();
 
         RunOnboardingScenario(logger, directory, (window, _) => {
             var checkAction = SettingsActionFor(window, "update.check");
@@ -1105,7 +1105,91 @@ internal static partial class SelfTestRunner
             prepare.SetCanceled();
             PumpUntil(() => downloadButton.IsVisible && downloadButton.IsEnabled, "取消下载后应恢复下载按钮。");
         }, checkForUpdate: (_, _, _) => check.Task,
-            prepareUpdate: (descriptor, _, _, _) => { prepareCalls.Add(descriptor); return prepare.Task; });
+            prepareUpdate: (descriptor, _, _, _, _) => { prepareCalls.Add(descriptor); return prepare.Task; });
+    }
+
+    private static void VerifyUpdateDownloadSource(AppLogger logger, string testDirectory)
+    {
+        var prepareCalls = new List<(string Descriptor, string? Cdk)>();
+        var installCalls = new List<string>();
+        IProgress<EngineProgress>? reporter = null;
+        var prepare = new TaskCompletionSource<EnginePrepareResult>();
+        var checkCount = 0;
+        RunOnboardingScenario(logger, Path.Combine(testDirectory, "update-download-source"), (window, _) => {
+            ClickOnboarding(window, "SettingsNavigationItem");
+            var view = (SettingsView)window.FindName("SettingsView");
+            var cdkBox = SettingsVisualDescendants(view).OfType<WpfPasswordBox>()
+                .Single(control => AutomationProperties.GetAutomationId(control) == "mirrorchyan-cdk");
+            cdkBox.Password = "CDK-SOURCE-1234";
+            cdkBox.RaiseEvent(new WpfKeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(cdkBox)!, 0,
+                Key.Enter) { RoutedEvent = UIElement.PreviewKeyDownEvent });
+            PumpUntil(() => checkCount == 1, "填入 CDK 后应自动重查。");
+            var checkAction = SettingsActionFor(window, "update.check");
+            var stateTitle = Named<TextBlock>(window.UpdateDialog, "StateTitle");
+            var versionSummary = Named<TextBlock>(window.UpdateDialog, "VersionSummary");
+            var resultMessage = Named<TextBlock>(window.UpdateDialog, "ResultMessage");
+            var installButton = Named<WpfButton>(window.UpdateDialog, "InstallUpdateButton");
+            var badge = Named<UIElement>(Named<ShellSidebar>(window, "Sidebar"), "UpdateNavigationBadge");
+            void Recheck()
+            {
+                var check = checkAction.ExecuteAsync();
+                PumpUntil(() => check.IsCompleted, "检查应完成。");
+                check.GetAwaiter().GetResult();
+            }
+
+            // Mirror酱 is the source with the current CDK; a newer version found while downloading replaces the shown one.
+            Recheck();
+            ClickOnboarding(window, "DownloadUpdateButton");
+            PumpUntil(() => prepareCalls.Count == 1, "点击下载应调用下载接缝。");
+            Require(prepareCalls[0] == ("opaque-mirror", "CDK-SOURCE-1234"), $"下载应带上描述符与当前 CDK：{prepareCalls[0]}");
+            reporter!.Report(new EngineProgress("source", 0, 0, 0, UpdateSource.MirrorChyan, "2.1.0", "2.1 说明"));
+            reporter.Report(new EngineProgress("download", 1048576, 2097152, 1048576));
+            PumpUntil(() => resultMessage.Text == "通过 Mirror酱 CDN 下载" && stateTitle.Text == "正在下载 2.1.0",
+                $"下载中应显示 Mirror酱 来源与实际版本：{stateTitle.Text} / {resultMessage.Text}");
+            reporter.Report(new EngineProgress("source", 0, 0, 0, UpdateSource.GitHub, "2.1.0", null,
+                "Mirror酱 拒绝了下载请求"));
+            PumpUntil(() => resultMessage.Text == "Mirror酱 拒绝了下载请求\n通过 海外渠道（GitHub）下载",
+                $"换源后应显示回退原因与 GitHub 来源：{resultMessage.Text}");
+            prepare.SetResult(new EnginePrepareResult("ref-2.1.0", "2.1.0", "2.1 说明", UpdateSource.GitHub,
+                "Mirror酱 拒绝了下载请求"));
+            PumpUntil(() => installButton.IsVisible && installButton.IsEnabled, "准备完成后应可安装。");
+            Require(stateTitle.Text == "更新已就绪" && versionSummary.Text == "版本 2.1.0",
+                $"就绪时应显示实际下载的版本：{versionSummary.Text}");
+            ClickOnboarding(window, "InstallUpdateButton");
+            PumpUntil(() => installCalls.Count == 1, "安装应使用准备好的引用。");
+            Require(installCalls[0] == "ref-2.1.0", "安装应使用准备好的引用。");
+
+            // The final result corrects a version whose source progress never arrived.
+            Recheck();
+            prepare = new TaskCompletionSource<EnginePrepareResult>();
+            prepare.SetResult(new EnginePrepareResult("ref-2.2.0", "2.2.0", "2.2 说明", UpdateSource.MirrorChyan));
+            ClickOnboarding(window, "DownloadUpdateButton");
+            PumpUntil(() => installButton.IsVisible && installButton.IsEnabled, "第二次准备完成后应可安装。");
+            Require(versionSummary.Text == "版本 2.2.0", $"终态应校正未收到的版本：{versionSummary.Text}");
+
+            // Mirror酱's latest is not newer than the installed version: the dialog says so and offers no install.
+            Recheck();
+            prepare = new TaskCompletionSource<EnginePrepareResult>();
+            prepare.SetResult(new EnginePrepareResult(null, Source: UpdateSource.MirrorChyan));
+            ClickOnboarding(window, "DownloadUpdateButton");
+            PumpUntil(() => stateTitle.Text == "已是最新版本", $"下载时已是最新应提示：{stateTitle.Text}");
+            Require(installButton.Visibility != Visibility.Visible && !badge.IsVisible
+                && checkAction.Status == "当前已是最新版本", "已是最新时不应提供安装或更新标记。");
+        }, beforeLoad: directory => EditInterface(directory, root => root["mirrorchyan_rid"] = "SampleRid"),
+            checkForUpdate: (_, _, _) => {
+                checkCount++;
+                return Task.FromResult(new EngineCheckResult("1.0.0",
+                    new EngineUpdate("2.0.0", "2.0 说明", "opaque-mirror"), UpdateSource.MirrorChyan));
+            },
+            prepareUpdate: (descriptor, _, cdk, progress, _) => {
+                prepareCalls.Add((descriptor, cdk));
+                reporter = progress;
+                return prepare.Task;
+            },
+            installUpdate: reference => {
+                installCalls.Add(reference);
+                return Task.FromException(new IOException("交接失败"));
+            });
     }
 
     private static void VerifyDebugVersionDisablesUpdates(AppLogger logger, string testDirectory)
@@ -1175,9 +1259,9 @@ internal static partial class SelfTestRunner
                     checks++;
                     return Task.FromResult(new EngineCheckResult(version, new EngineUpdate("9.0.0", "notes", "opaque")));
                 },
-                prepareUpdate: (_, _, _, _) => {
+                prepareUpdate: (_, _, _, _, _) => {
                     prepares++;
-                    return Task.FromResult("ref");
+                    return Task.FromResult(new EnginePrepareResult("ref"));
                 }, checkOnStartup: true);
         }
         Require(prepares == 0, "调试版本不得调用更新准备。");
@@ -1293,7 +1377,7 @@ internal static partial class SelfTestRunner
         }
 
         var check = new TaskCompletionSource<EngineCheckResult>();
-        var prepare = new TaskCompletionSource<string>();
+        var prepare = new TaskCompletionSource<EnginePrepareResult>();
         RunOnboardingScenario(logger, Path.Combine(testDirectory, "update-log-window"), (window, _) => {
             var action = SettingsActionFor(window, "update.check");
             var finished = action.ExecuteAsync();
@@ -1321,14 +1405,14 @@ internal static partial class SelfTestRunner
             Require(Named<TextBlock>(window.UpdateDialog, "UpdateDownloadStatus").Text == "界面文字", "诊断不应出现在下载状态中。");
 
             // Progress<T> posts its callback, so a prepare that ends at once finishes before that callback has run.
-            prepare = new TaskCompletionSource<string>();
+            prepare = new TaskCompletionSource<EnginePrepareResult>();
             prepare.SetException(EngineFailure());
             ClickOnboarding(window, "DownloadUpdateButton");
             Expect("立即失败时也应写出已报告的下载量",
                 "准备更新失败 [target=8.0.0] [downloaded=10/20] [engine=exit=1 code=network_error]");
 
 
-        }, checkForUpdate: (_, _, _) => check.Task, prepareUpdate: (descriptor, _, progress, cancellation) => {
+        }, checkForUpdate: (_, _, _) => check.Task, prepareUpdate: (descriptor, _, _, progress, cancellation) => {
             Require(descriptor == "opaque", "准备更新应使用检查结果的描述符。");
             progress.Report(new EngineProgress("download", 10, 20, 5));
             var current = prepare;

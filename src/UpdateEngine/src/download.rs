@@ -18,13 +18,62 @@ pub struct Download<'a>
     pub url: &'a str,
     pub path: &'a Path,
     pub size: u64,
+    /// Another source can take over: a 4xx answer, 408 and 429 included, ends the attempt without retrying.
+    pub fallback: bool,
     pub cancelled: &'a AtomicBool,
     pub progress: &'a mut dyn FnMut(u64, f64) -> Result<(), String>,
 }
 
-pub fn download(request: Download<'_>) -> Result<(), String>
+/// How a download ended when it did not complete. Messages never contain the URL.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DownloadError
 {
-    run(request, Duration::from_secs(1), Duration::from_secs(3600), Duration::from_secs(15), false)
+    Cancelled,
+    /// The server refused the request with this 4xx status; the cached bytes are kept.
+    Rejected(u16),
+    /// The server would not continue the cached bytes (416, ignored or wrong range); the cache was cleared.
+    ResumeUnsupported(u16),
+    /// Transport, server or local failure once the retry rules ran out.
+    Failed(String),
+}
+
+impl std::fmt::Display for DownloadError
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result
+    {
+        match self {
+            Self::Cancelled => f.write_str("已取消更新准备。"),
+            Self::Rejected(status) => write!(f, "更新下载失败（HTTP {status}）。"),
+            Self::ResumeUnsupported(_) => f.write_str("更新服务器不支持续传，已清除下载缓存，请重新准备。"),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<String> for DownloadError
+{
+    fn from(message: String) -> Self { Self::Failed(message) }
+}
+
+impl From<&str> for DownloadError
+{
+    fn from(message: &str) -> Self { Self::Failed(message.to_owned()) }
+}
+
+pub fn download(request: Download<'_>) -> Result<(), DownloadError>
+{
+    download_within(request, Duration::from_secs(3600))
+}
+
+/// Download within `budget`, retries included, so several sources can share one preparation's time.
+pub fn download_within(request: Download<'_>, budget: Duration) -> Result<(), DownloadError>
+{
+    run(request, Duration::from_secs(1), budget, Duration::from_secs(15), false)
+}
+
+fn stop_if_cancelled(cancelled: &AtomicBool) -> Result<(), DownloadError>
+{
+    if cancelled.load(Ordering::Relaxed) { Err(DownloadError::Cancelled) } else { Ok(()) }
 }
 
 /// Format only libcurl's static error description so URLs and query parameters never enter errors or logs.
@@ -35,7 +84,7 @@ fn curl_error(error: &curl::Error) -> String
 
 fn run(
     mut request: Download<'_>, retry_delay: Duration, budget: Duration, stall: Duration, allow_http: bool,
-) -> Result<(), String>
+) -> Result<(), DownloadError>
 {
     let url = Url::parse(request.url).map_err(|_| "请求地址无效。".to_owned())?;
     if !allowed(&url, allow_http) { return Err("更新下载只允许 HTTPS。".into()); }
@@ -47,12 +96,12 @@ fn run(
     let started = Instant::now();
     let mut retries = 0;
     loop {
-        interrupted(request.cancelled)?;
+        stop_if_cancelled(request.cancelled)?;
         let remaining = budget.checked_sub(started.elapsed()).filter(|d| !d.is_zero())
             .ok_or("更新下载超时，请重试。")?;
         let offset = file.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
         (request.progress)(offset, 0.0)?;
-        interrupted(request.cancelled)?;
+        stop_if_cancelled(request.cancelled)?;
         if offset == request.size { return Ok(()); }
         let target = request.url;
         let mut easy = Easy2::new(Transfer { file: &mut file, request: &mut request, base: &url, offset,
@@ -63,34 +112,38 @@ fn run(
         let status = easy.response_code().map_err(|e| curl_error(&e))?;
         let handler = easy.get_mut();
         handler.file.flush().map_err(|e| e.to_string())?;
-        interrupted(handler.request.cancelled)?;
+        stop_if_cancelled(handler.request.cancelled)?;
         // A server may ignore Range, reject the offset or return another range. Never append its response;
         // stop and clear the cache so the next prepare starts from zero instead of failing the same way.
         if handler.resume_rejected || (offset > 0 && (status == 200 || status == 416
             || result.as_ref().is_err_and(|e| e.is_range_error()))) {
             drop(easy);
             file.set_len(0).map_err(|e| e.to_string())?;
-            return Err("更新服务器不支持续传，已清除下载缓存，请重新准备。".into());
+            return Err(DownloadError::ResumeUnsupported(u16::try_from(status).unwrap_or(0)));
         }
-        if let Some(message) = handler.error.take() { return Err(message); }
+        if let Some(message) = handler.error.take() { return Err(message.into()); }
         let bytes = handler.bytes;
         // Transfer::write already reported the final progress when bytes reached size.
         if result.is_ok() && bytes == handler.request.size { return Ok(()); }
         drop(easy);
-        let transient = matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+        let retried_client_error = matches!(status, 408 | 429) && !request.fallback;
+        let transient = retried_client_error || matches!(status, 500 | 502 | 503 | 504)
             || result.as_ref().is_err_and(|e| e.is_couldnt_resolve_proxy() || e.is_couldnt_resolve_host()
                 || e.is_couldnt_connect() || e.is_ssl_connect_error() || e.is_partial_file()
                 || e.is_operation_timedout() || e.is_send_error() || e.is_recv_error() || e.is_got_nothing())
             || (result.is_ok() && (status == 200 || status == 206) && bytes < request.size);
+        if (400..500).contains(&status) && (!transient || retries == 5) {
+            return Err(DownloadError::Rejected(status as u16));
+        }
         if !transient || retries == 5 {
             return Err(format!("更新下载失败（HTTP {status}）：{}", result.err()
-                .map(|e| curl_error(&e)).unwrap_or_else(|| "更新包长度不符。".into())));
+                .map(|e| curl_error(&e)).unwrap_or_else(|| "更新包长度不符。".into())).into());
         }
         let delay = retry_delay.saturating_mul(1 << retries);
         retries += 1;
         let until = Instant::now() + delay.min(budget.saturating_sub(started.elapsed()));
         while Instant::now() < until {
-            interrupted(request.cancelled)?;
+            stop_if_cancelled(request.cancelled)?;
             std::thread::sleep(Duration::from_millis(50).min(until.saturating_duration_since(Instant::now())));
         }
     }
