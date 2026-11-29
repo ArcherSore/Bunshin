@@ -27,6 +27,38 @@ public partial class SettingsView : System.Windows.Controls.UserControl
 
     internal void FocusDefault() => CloseSettingsButton.Focus();
 
+    // Selects the section holding the input, scrolls the input into view and focuses it.
+    internal void FocusMaskedInput(SettingsMaskedInput model)
+    {
+        UpdateLayout();
+        if (FindMaskedInput(SectionList, model) is not { } box) {
+            return;
+        }
+        var section = Enumerable.Range(0, SectionList.Items.Count)
+            .FirstOrDefault(index => SectionAt(index)?.IsAncestorOf(box) == true, -1);
+        if (section >= 0) {
+            SectionNavigation.SelectedIndex = section;
+            UpdateLayout();
+        }
+        box.BringIntoView();
+        box.Focus();
+    }
+
+    private static WpfPasswordBox? FindMaskedInput(DependencyObject parent, SettingsMaskedInput model)
+    {
+        for (var index = 0; index < System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent); index++) {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(parent, index);
+            if (child is WpfPasswordBox { DataContext: SettingsItemModel { MaskedInput: { } input } } box
+                && ReferenceEquals(input, model)) {
+                return box;
+            }
+            if (FindMaskedInput(child, model) is { } found) {
+                return found;
+            }
+        }
+        return null;
+    }
+
     private void CloseSettings_Click(object sender, RoutedEventArgs e) => DismissRequested?.Invoke(this, EventArgs.Empty);
 
     private void MaskedInput_Loaded(object sender, RoutedEventArgs e)

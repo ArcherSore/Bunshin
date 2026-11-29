@@ -19,7 +19,7 @@ public partial class SoftwareUpdateDialog : System.Windows.Controls.UserControl
     internal void Present(
         UpdateDialogState state, string currentVersion, string? targetVersion, string checkStatus, string operationStatus,
         bool exiting, bool canDownload = true, string? warning = null, UpdateSource? downloadSource = null,
-        string? downloadReason = null)
+        string? downloadReason = null, bool showOtherChannel = false)
     {
         var checking = state == UpdateDialogState.Checking;
         var available = state == UpdateDialogState.Available;
@@ -76,6 +76,8 @@ public partial class SoftwareUpdateDialog : System.Windows.Controls.UserControl
         DialogCheckUpdateButton.Content = state == UpdateDialogState.CheckFailed ? "重试" : "检查更新";
         DialogCheckUpdateButton.IsEnabled = !exiting;
         ReleaseNotesButton.Visibility = VisibleWhen(available);
+        OtherChannelButton.Visibility = VisibleWhen(preparing && showOtherChannel);
+        OtherChannelButton.IsEnabled = !exiting;
         DownloadUpdateButton.Visibility = VisibleWhen(available && canDownload);
         DownloadUpdateButton.IsEnabled = available && canDownload && !exiting;
         LaterUpdateButton.Visibility = VisibleWhen(available || ready || installing);
