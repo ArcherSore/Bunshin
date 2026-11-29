@@ -29,6 +29,19 @@ impl Version
         }
         Some(Self { core, prerelease })
     }
+
+    pub(crate) fn is_stable(&self) -> bool
+    {
+        self.prerelease.is_empty()
+    }
+
+    pub(crate) fn is_beta_or_rc(&self) -> bool
+    {
+        let Some(head) = self.prerelease.first() else { return false; };
+        let lower = head.to_ascii_lowercase();
+        let Some(rest) = lower.strip_prefix("beta").or_else(|| lower.strip_prefix("rc")) else { return false; };
+        (rest.is_empty() || number(rest)) && self.prerelease[1..].iter().all(|part| number(part))
+    }
 }
 
 fn number(value: &str) -> bool

@@ -17,19 +17,20 @@ Rust 1.98.1 MSVC 与 Cargo.lock 固定工具链/依赖，Windows CRT 静态链�
 
 | 操作 | 额外输入 | 输出 |
 | --- | --- | --- |
-| check | 无 | result：currentVersion、update（null 或 version/notes/releaseUrl/descriptor） |
-| prepare | 原样 descriptor | progress、最终 result(reference) 或 cancelled/error |
+| check | 可选 channel（`stable` 或 `beta`，默认 `stable`） | result：currentVersion、update（null 或 version/notes/releaseUrl/descriptor） |
+| prepare | 原样 descriptor、可选 channel（`stable` 或 `beta`，默认 `stable`） | progress、最终 result(reference) 或 cancelled/error |
 | install | 原样 reference、guiPid | 实际安装副本的 ready，或修改前 error |
 
 展示字段与 opaque descriptor/reference 分离，GUI 不解析 opaque 内容、不管理缓存。
+`stable` 频道只查 GitHub `/releases/latest` 最新正式 Release；`beta` 频道分页查 `/releases`（每页 100 条，最多 10 页），在非草稿正式版与 `beta`/`rc` 预发布版中按 SemVer 取最高且带兼容 Windows x64 包的候选（忽略 `alpha`/`ci`/`dev` 等其他预发布版与非 SemVer 标签；最高版缺兼容包时顺延取次高）。所有频道均只升级不降级，版本不高于当前版本时返回 `update: null`。
 releaseUrl 为发布说明页面的展示链接；GUI 可消费没有该字段的 V2 返回，此时在弹窗内查看说明。
 错误统一为 type=error、code、message，退出码 1；成功退出码 0。stdout 不混入诊断，GUI 持续排空 stderr。
 check/install 请求写完关闭 stdin。prepare 保持输入打开；固定取消消息为 protocolVersion=1、operation=cancel。
 prepare 输入断开也取消，保留下载缓存并清理未完成的解压内容；关闭 Drawer 不取消。
 GUI 重启不恢复 prepared reference，再次准备同一候选时复用下载缓存。
 
-单条消息上限 1 MiB，check 的 PI 上限 1 MiB、GitHub 元数据上限 4 MiB。
-check HTTP 最长 30 秒，GUI 等待 45 秒。prepare 下载总预算（含重试）1 小时，连接超时 15 秒，连续 15 秒低于 1 byte/s 时中断重试，
+单条消息上限 1 MiB，check 的 PI 上限 1 MiB、GitHub 元数据单次响应上限 4 MiB。
+check HTTP 总超时最长 30 秒（公测版分页共享该预算），GUI 等待 45 秒。prepare 下载总预算（含重试）1 小时，连接超时 15 秒，连续 15 秒低于 1 byte/s 时中断重试，
 GUI 取消宽限 20 秒。暂时性网络错误最多重试 5 次，等待 1/2/4/8/16 秒；取消不重试。
 实际安装副本等待根入口释放最长 10 秒；ready 后等待 GUI PID 结束最长 30 秒，之后不再依赖 stdout。
 `--install-copy` 是内部转交参数，不是第四种公开操作；安装正常 UI 只显示状态和错误。

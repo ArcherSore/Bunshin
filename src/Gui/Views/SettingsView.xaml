@@ -171,6 +171,7 @@
                 <ComboBox Grid.Column="1" Style="{StaticResource ItemChoice}"
                           ItemsSource="{Binding Choice.Options}"
                           SelectedItem="{Binding Choice.Selected, Mode=TwoWay}"
+                          IsEnabled="{Binding Choice.IsEnabled}"
                           AutomationProperties.AutomationId="{Binding Definition.Id}"
                           AutomationProperties.Name="{Binding Definition.Title}" />
             </Grid>
@@ -265,6 +266,9 @@
                     <Setter Property="Padding" Value="0" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Action.IsVisible}" Value="False">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Choice.IsVisible}" Value="False">
                     <Setter Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Toggle.IsVisible}" Value="False">

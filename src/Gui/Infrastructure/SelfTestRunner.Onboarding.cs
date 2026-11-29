@@ -248,14 +248,15 @@ internal static partial class SelfTestRunner
     }
 
     // Self-tests never start the real update engine: it writes logs/updater.log into the application directory.
-    private static Task<Updates.EngineCheckResult> OfflineUpdateCheck(CancellationToken _)
+    private static Task<Updates.EngineCheckResult> OfflineUpdateCheck(Updates.UpdateChannel _, CancellationToken __)
         => Task.FromException<Updates.EngineCheckResult>(new InvalidOperationException("自检不访问更新引擎。"));
 
     private static void RunOnboardingScenario(AppLogger logger, string directory,
         Action<MainWindow, string> verify, Action<string>? beforeLoad = null, bool recoveryCompleted = false,
-        Func<CancellationToken, Task<Updates.EngineCheckResult>>? checkForUpdate = null,
+        Func<Updates.UpdateChannel, CancellationToken, Task<Updates.EngineCheckResult>>? checkForUpdate = null,
         Func<Task>? requestExit = null, ChildSessionCredentialStore? credentials = null,
-        Func<string, IProgress<Updates.EngineProgress>, CancellationToken, Task<string>>? prepareUpdate = null,
+        Func<string, Updates.UpdateChannel, IProgress<Updates.EngineProgress>, CancellationToken, Task<string>>? prepareUpdate = null,
+        Func<string, Task>? installUpdate = null,
         LaunchCommand? launchCommand = null,
         Func<ProjectPlanModule, Func<MaaFrameworkOptions>, bool, Task>? prepareEnvironment = null,
         TimeProvider? scheduleClock = null, Themes.ThemeService? themeService = null,
@@ -271,7 +272,8 @@ internal static partial class SelfTestRunner
         var coordinator = new WorkerCoordinator(logger, Path.Combine(directory, "tour-state"), "unused.exe",
             $"Gui.Tour.SelfTest.{Guid.NewGuid():N}", usePipeAcl: false);
         var window = new MainWindow(logger, session, coordinator, WindowEnvironment(logger, session, coordinator),
-            requestExit ?? (() => Task.CompletedTask), () => Task.CompletedTask, _ => Task.CompletedTask,
+            requestExit ?? (() => Task.CompletedTask), () => Task.CompletedTask,
+            installUpdate ?? (_ => Task.CompletedTask),
             projectDirectory, checkForUpdate ?? OfflineUpdateCheck, prepareEnvironment: prepareEnvironment, prepareUpdate: prepareUpdate,
             autostart: InertAutostart(), launchCommand: launchCommand, scheduleClock: scheduleClock,
             themeService: themeService);

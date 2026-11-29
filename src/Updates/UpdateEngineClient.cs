@@ -4,6 +4,7 @@ using System.Text.Json;
 
 namespace Updates;
 
+public enum UpdateChannel { Stable, Beta }
 public sealed record EngineUpdate(string Version, string Notes, string Descriptor, string? ReleaseUrl = null);
 public sealed record EngineCheckResult(string CurrentVersion, EngineUpdate? Update);
 public sealed record EngineProgress(string Phase, long Bytes, long Total, double BytesPerSecond);
@@ -20,10 +21,12 @@ public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout
     // What the Engine left behind when an operation failed, for the log only: Message stays what the user is shown.
     public static string? Diagnostics(Exception exception) => exception.Data[DiagnosticsKey] as string;
 
-    public async Task<EngineCheckResult> CheckAsync(string installation, CancellationToken cancellation)
+    public async Task<EngineCheckResult> CheckAsync(
+        string installation, UpdateChannel channel, CancellationToken cancellation)
     {
         var result = await RunAsync(new {
-            protocolVersion = 1, operation = "check", installation = Path.GetFullPath(installation)
+            protocolVersion = 1, operation = "check", installation = Path.GetFullPath(installation),
+            channel = ChannelValue(channel)
         }, "check", null, cancellation);
         var update = result.GetProperty("update");
         return new EngineCheckResult(RequiredString(result, "currentVersion"), update.ValueKind == JsonValueKind.Null
@@ -32,14 +35,21 @@ public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout
                 update.TryGetProperty("releaseUrl", out _) ? RequiredString(update, "releaseUrl") : null));
     }
 
-    public async Task<string> PrepareAsync(string installation, string descriptor,
+    public async Task<string> PrepareAsync(string installation, string descriptor, UpdateChannel channel,
         IProgress<EngineProgress> progress, CancellationToken cancellation)
     {
         var result = await RunAsync(new {
-            protocolVersion = 1, operation = "prepare", installation = Path.GetFullPath(installation), descriptor
+            protocolVersion = 1, operation = "prepare", installation = Path.GetFullPath(installation),
+            descriptor, channel = ChannelValue(channel)
         }, "prepare", progress, cancellation);
         return RequiredString(result, "reference");
     }
+
+    private static string ChannelValue(UpdateChannel channel) => channel switch {
+        UpdateChannel.Stable => "stable",
+        UpdateChannel.Beta => "beta",
+        _ => throw new ArgumentOutOfRangeException(nameof(channel), channel, "不支持的更新频道。")
+    };
 
     public async Task InstallAsync(string installation, string reference, int guiPid, CancellationToken cancellation)
     {

@@ -74,7 +74,7 @@ internal static partial class SelfTestRunner
             Require(sidebar.ActualWidth < 100, "侧栏按钮应收起到图标宽度。");
             Require(Named<UIElement>(sidebar, "UpdateNavigationCornerDot").IsVisible,
                 "收起侧栏后仍应看到新版本标记。");
-        }, checkForUpdate: _ => update.Task, prepareUpdate: (_, _, _) => download.Task, scheduleClock: clock);
+        }, checkForUpdate: (_, _) => update.Task, prepareUpdate: (_, _, _, _) => download.Task, scheduleClock: clock);
 
         RunOnboardingScenario(logger, directory, (window, _) => {
             window.Width = 1180;

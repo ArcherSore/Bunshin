@@ -25,6 +25,7 @@ SettingsDefinition 负责页面定义，SettingsRegistry 将 toggle、choice、a
 | 类型 | 当前 key | 含义 |
 | --- | --- | --- |
 | setting | update.checkOnStartup | 启动时检查更新 |
+| choice | update.channel | 更新频道：正式版（默认）或公测版；保存为 config/update-channel.txt，检查、下载或安装交接进行中禁用，调试版本隐藏 |
 | setting | application.closeToTray | 关闭窗口时隐藏到托盘 |
 | setting | application.autostart | 开机自启动；状态取自系统计划任务，不存配置 |
 | setting | autorun.onManualLaunch | 手动启动时也自动执行所选配置 |

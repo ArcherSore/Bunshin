@@ -105,6 +105,15 @@
           "settingKey": "update.checkOnStartup"
         },
         {
+          "id": "update-channel",
+          "type": "choice",
+          "icon": "Branch20",
+          "joinPrevious": true,
+          "title": "更新频道",
+          "description": "选择接收正式版，或包含 beta、rc 预发布版的公测版。",
+          "choiceKey": "update.channel"
+        },
+        {
           "id": "check-update",
           "type": "action",
           "icon": "ArrowSync20",

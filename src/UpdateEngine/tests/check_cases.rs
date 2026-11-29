@@ -26,6 +26,11 @@ impl Installation
         json!({"protocolVersion": 1, "operation": "check", "installation": self.0}).to_string()
     }
 
+    fn request_channel(&self, channel: &str) -> String
+    {
+        json!({"protocolVersion": 1, "operation": "check", "installation": self.0, "channel": channel}).to_string()
+    }
+
     fn check(&self, release: &Value) -> Value
     {
         execute(&self.request(), |url| {
@@ -45,10 +50,15 @@ impl Drop for Installation
 
 fn release(tag: &str) -> Value
 {
-    json!({"tag_name": tag, "draft": false, "prerelease": false, "body": "新版说明\n第二行", "assets": [
+    release_with(tag, false, false)
+}
+
+fn release_with(tag: &str, draft: bool, prerelease: bool) -> Value
+{
+    json!({"tag_name": tag, "draft": draft, "prerelease": prerelease, "body": "新版说明\n第二行", "assets": [
         {"name": "Sample-linux-x86_64-v2.10.0.zip"},
         {"name": format!("Sample-win-x86_64-{tag}.zip"), "size": 123,
-         "browser_download_url": "https://github.com/owner/repo/releases/download/test/package.zip",
+         "browser_download_url": format!("https://github.com/owner/repo/releases/download/{tag}/package.zip"),
          "digest": "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}
     ]})
 }
@@ -153,4 +163,139 @@ fn transport_failure_and_oversized_results_do_not_produce_a_candidate()
     let mut huge = release("2.0.0");
     huge["body"] = json!("a".repeat(MAX_MESSAGE_BYTES));
     assert_eq!(installation.check(&huge)["code"], "invalid_release");
+}
+
+#[test]
+fn stable_channel_keeps_latest_release_behavior_and_never_downgrades_from_beta()
+{
+    let beta_install = Installation::new("v2.0.0-beta.2");
+    let lower_stable = execute(&beta_install.request_channel("stable"), |url| {
+        assert_eq!(url, "https://api.github.com/repos/owner/repo/releases/latest");
+        Ok(release("v1.9.0").to_string())
+    });
+    assert_eq!(lower_stable["type"], "result", "{lower_stable}");
+    assert!(lower_stable["update"].is_null(), "switching back to stable must not downgrade");
+
+    let higher_stable = execute(&beta_install.request_channel("stable"), |url| {
+        assert_eq!(url, "https://api.github.com/repos/owner/repo/releases/latest");
+        Ok(release("v2.0.0").to_string())
+    });
+    assert_eq!(higher_stable["type"], "result", "{higher_stable}");
+    assert_eq!(higher_stable["update"]["version"], "v2.0.0");
+
+    for invalid in [json!("alpha"), json!(""), json!("Beta"), Value::Null, json!(1)] {
+        let request = json!({
+            "protocolVersion": 1, "operation": "check", "installation": beta_install.0, "channel": invalid
+        }).to_string();
+        let response = execute(&request, |_| panic!("invalid channel must not access network"));
+        assert_eq!(response["code"], "invalid_request", "{invalid}: {response}");
+    }
+}
+
+#[test]
+fn beta_channel_selects_highest_non_draft_stable_beta_or_rc_and_ignores_other_prereleases()
+{
+    let installation = Installation::new("v2.0.0");
+    let releases = json!([
+        release_with("v3.0.0", true, false),
+        release_with("v2.5.0-alpha.1", false, true),
+        release_with("v2.5.0-ci.12", false, true),
+        release_with("v2.5.0-dev.1", false, false),
+        release_with("v2.5.0-beta.ci.1", false, true),
+        release_with("nightly", false, true),
+        release_with("v2.4.0", false, true),
+        release_with("v2.1.0-beta.2", false, true),
+        release_with("v2.1.0-rc.1", false, true),
+        release_with("v2.0.5", false, false)
+    ]);
+    let picked_rc = execute(&installation.request_channel("beta"), |url| {
+        assert_eq!(url, "https://api.github.com/repos/owner/repo/releases?per_page=100&page=1");
+        Ok(releases.to_string())
+    });
+    assert_eq!(picked_rc["type"], "result", "{picked_rc}");
+    assert_eq!(picked_rc["update"]["version"], "v2.1.0-rc.1");
+    assert_eq!(picked_rc["update"]["releaseUrl"], "https://github.com/owner/repo/releases/tag/v2.1.0-rc.1");
+
+    let with_formal = json!([
+        release_with("v2.1.0-rc.1", false, true),
+        release_with("v2.1.0", false, false),
+        release_with("v2.1.0-beta.9", false, true)
+    ]);
+    let picked_formal = execute(&installation.request_channel("beta"), |_| Ok(with_formal.to_string()));
+    assert_eq!(picked_formal["type"], "result", "{picked_formal}");
+    assert_eq!(picked_formal["update"]["version"], "v2.1.0");
+
+    let on_rc = Installation::new("v2.1.0-rc.1");
+    let no_downgrade = execute(&on_rc.request_channel("beta"), |_| {
+        Ok(json!([
+            release_with("v2.1.0-beta.9", false, true),
+            release_with("v2.1.0-rc.1", false, true),
+            release_with("v2.0.9", false, false)
+        ]).to_string())
+    });
+    assert_eq!(no_downgrade["type"], "result", "{no_downgrade}");
+    assert!(no_downgrade["update"].is_null());
+}
+
+#[test]
+fn beta_channel_paginates_and_falls_back_when_highest_release_lacks_compatible_package()
+{
+    let installation = Installation::new("v2.0.0");
+    let mut missing_pkg = release_with("v2.3.0-beta.2", false, true);
+    missing_pkg["assets"] = json!([{"name": "Sample-linux-x86_64-v2.3.0-beta.2.zip"}]);
+    let mut bad_digest = release_with("v2.3.0-beta.1", false, true);
+    bad_digest["assets"][1]["digest"] = json!("sha256:bad");
+    let mut page1 = vec![missing_pkg.clone(), bad_digest];
+    for index in 1..=98 {
+        page1.push(release_with(&format!("v2.4.0-ci.{index}"), false, true));
+    }
+    let mut page2 = vec![release_with("v2.2.0-rc.1", false, true)];
+    for index in 1..=99 {
+        page2.push(release_with(&format!("v1.9.0-beta.{index}"), false, true));
+    }
+    let page3 = vec![release_with("v2.2.0", false, false), release_with("v1.0.0", false, false)];
+
+    let mut urls = Vec::new();
+    let result = execute(&installation.request_channel("beta"), |url| {
+        urls.push(url.to_owned());
+        match urls.len() {
+            1 => Ok(Value::Array(page1.clone()).to_string()),
+            2 => Ok(Value::Array(page2.clone()).to_string()),
+            3 => Ok(Value::Array(page3.clone()).to_string()),
+            _ => panic!("pagination must stop after a partial page: {url}"),
+        }
+    });
+    assert_eq!(result["type"], "result", "{result}");
+    assert_eq!(result["update"]["version"], "v2.2.0");
+    assert_eq!(urls, [
+        "https://api.github.com/repos/owner/repo/releases?per_page=100&page=1",
+        "https://api.github.com/repos/owner/repo/releases?per_page=100&page=2",
+        "https://api.github.com/repos/owner/repo/releases?per_page=100&page=3",
+    ]);
+
+    let only_missing = execute(&installation.request_channel("beta"), |_| {
+        Ok(Value::Array(vec![missing_pkg.clone(), release_with("v2.0.0", false, false)]).to_string())
+    });
+    assert_eq!(only_missing["type"], "result", "{only_missing}");
+    assert!(only_missing["update"].is_null());
+
+    let mut pages_fetched = 0usize;
+    let bounded = execute(&installation.request_channel("beta"), |_| {
+        pages_fetched += 1;
+        assert!(pages_fetched <= 10, "beta pagination must be bounded");
+        let mut page = vec![release_with(&format!("v2.1.0-beta.{pages_fetched}"), false, true)];
+        for index in 1..100 {
+            page.push(release_with(&format!("v1.0.0-ci.{pages_fetched}{index:02}"), false, true));
+        }
+        Ok(Value::Array(page).to_string())
+    });
+    assert_eq!(pages_fetched, 10);
+    assert_eq!(bounded["update"]["version"], "v2.1.0-beta.10");
+
+    let mut calls = 0;
+    let page2_network_error = execute(&installation.request_channel("beta"), |_| {
+        calls += 1;
+        if calls == 1 { Ok(Value::Array(page1.clone()).to_string()) } else { Err("timeout".to_owned()) }
+    });
+    assert_eq!(page2_network_error["code"], "network_error");
 }

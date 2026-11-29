@@ -10,6 +10,7 @@ namespace Gui.Settings;
 internal sealed class ApplicationSettings
 {
     private readonly string _updatePreferencePath;
+    private readonly string _updateChannelPath;
     private readonly string _closePreferencePath;
     private readonly string _appearancePath;
     private readonly string _autoRunConfigurationPath;
@@ -18,6 +19,7 @@ internal sealed class ApplicationSettings
     private readonly AppLogger _logger;
     private readonly RuntimePanelPreferences _runtimePanelPreferences;
     private string? _autoRunConfigurationId;
+    private Updates.UpdateChannel _updateChannel;
 
     internal ApplicationSettings(string applicationDirectory, AppLogger logger,
         Func<Task> checkUpdate, Func<Task> exportDiagnostics, Action replayOnboarding, Func<Task> openAfdian,
@@ -26,6 +28,7 @@ internal sealed class ApplicationSettings
         Action<AppThemeMode>? applyAppearance = null)
     {
         _updatePreferencePath = Path.Combine(applicationDirectory, "config", "update-check.txt");
+        _updateChannelPath = Path.Combine(applicationDirectory, "config", "update-channel.txt");
         _closePreferencePath = Path.Combine(applicationDirectory, "config", "close-to-tray.txt");
         _autoRunConfigurationPath = Path.Combine(applicationDirectory, "config", "autorun-configuration.txt");
         _sidebarConfigurationOrderPath = Path.Combine(applicationDirectory, "config", "sidebar-configuration-order.json");
@@ -64,6 +67,10 @@ internal sealed class ApplicationSettings
         ForceScheduledStart = CreatePersistedToggle(Path.Combine(applicationDirectory, "config", "force-start.txt"),
             "schedule.forceStart", "强制定时启动", false, null);
         CheckOnStartup = new SettingsToggle(SaveUpdatePreference);
+        UpdateChannel = new SettingsChoice("正式版", SaveUpdateChannel);
+        ReadUpdateChannel();
+        UpdateChannel.SetOptions([new("beta", "公测版")],
+            _updateChannel == Updates.UpdateChannel.Beta ? "beta" : null);
         SaveOnError = CreateFrameworkToggle(applicationDirectory, "framework.saveOnError", "save-on-error", true);
         // Annotated images fill a disk quickly and nothing caps them, so each launch starts with them off.
         SaveDraw = new SettingsToggle(value => {
@@ -108,6 +115,7 @@ internal sealed class ApplicationSettings
         };
         Appearance.SetOptions([new("light", "浅色"), new("dark", "深色")], appearanceId);
         Registry.Choices.Add("appearance", Appearance);
+        Registry.Choices.Add("update.channel", UpdateChannel);
         Registry.Toggles.Add("update.checkOnStartup", CheckOnStartup);
         Registry.Toggles.Add("application.closeToTray", CloseToTray);
         Registry.Toggles.Add("application.autostart", Autostart);
@@ -141,6 +149,8 @@ internal sealed class ApplicationSettings
     internal SettingsRegistry Registry { get; } = new();
     internal SettingsPageModel Page { get; }
     internal SettingsToggle CheckOnStartup { get; }
+    internal SettingsChoice UpdateChannel { get; }
+    internal Updates.UpdateChannel SelectedUpdateChannel => _updateChannel;
     internal SettingsToggle CloseToTray { get; }
     internal SettingsToggle Autostart { get; }
     internal SettingsToggle AutoStartDesktop { get; }
@@ -170,6 +180,7 @@ internal sealed class ApplicationSettings
     internal SettingsValue CurrentVersion { get; } = new() { Text = "—" };
 
     internal event Action<SettingsToggle>? FrameworkOptionsChanged;
+    internal event Action<Updates.UpdateChannel>? UpdateChannelChanged;
 
     internal IReadOnlyList<Guid> ReadSidebarConfigurationOrder()
     {
@@ -272,6 +283,7 @@ internal sealed class ApplicationSettings
     internal void ShowUpdateAvailability(bool available)
     {
         CheckOnStartup.IsVisible = available;
+        UpdateChannel.IsVisible = available;
         CheckUpdate.IsVisible = available;
         CurrentVersion.Status = available ? "" : "当前为调试版本，已禁用自动更新功能";
     }
@@ -395,5 +407,42 @@ internal sealed class ApplicationSettings
             CheckUpdate.Status = "无法保存更新设置，请重试。";
             _logger.Warn("保存更新设置失败。", exception);
         }
+    }
+
+    private void ReadUpdateChannel()
+    {
+        try {
+            if (!File.Exists(_updateChannelPath)) {
+                _updateChannel = Updates.UpdateChannel.Stable;
+                return;
+            }
+            var text = File.ReadAllText(_updateChannelPath).Trim();
+            _updateChannel = text switch {
+                "stable" => Updates.UpdateChannel.Stable,
+                "beta" => Updates.UpdateChannel.Beta,
+                _ => throw new InvalidDataException("更新频道设置必须为 stable 或 beta。")
+            };
+        } catch (Exception exception) {
+            _updateChannel = Updates.UpdateChannel.Stable;
+            UpdateChannel.Status = "无法读取设置，已使用默认值。";
+            _logger.Warn("读取更新频道设置失败。", exception);
+        }
+    }
+
+    // Throws when the choice cannot be stored, so that the choice control restores the previous selection.
+    private void SaveUpdateChannel(string? id)
+    {
+        var channel = id == "beta" ? Updates.UpdateChannel.Beta : Updates.UpdateChannel.Stable;
+        var value = channel == Updates.UpdateChannel.Beta ? "beta" : "stable";
+        try {
+            Directory.CreateDirectory(Path.GetDirectoryName(_updateChannelPath)!);
+            File.WriteAllText(_updateChannelPath, value);
+        } catch (Exception exception) {
+            _logger.Warn("保存更新频道设置失败。", exception);
+            throw;
+        }
+        _updateChannel = channel;
+        _logger.Info($"设置已更改{AppLogger.Field("key", "update.channel")}{AppLogger.Field("value", value)}");
+        UpdateChannelChanged?.Invoke(channel);
     }
 }

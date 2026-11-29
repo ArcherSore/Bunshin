@@ -8,8 +8,8 @@ namespace Gui.Views;
 
 public partial class MainWindow
 {
-    private readonly Func<CancellationToken, Task<EngineCheckResult>> _checkForUpdate;
-    private readonly Func<string, IProgress<EngineProgress>, CancellationToken, Task<string>> _prepareUpdate;
+    private readonly Func<UpdateChannel, CancellationToken, Task<EngineCheckResult>> _checkForUpdate;
+    private readonly Func<string, UpdateChannel, IProgress<EngineProgress>, CancellationToken, Task<string>> _prepareUpdate;
     private CancellationTokenSource? _updateCancellation;
     private EngineCheckResult? _updateCheck;
     private string? _preparedReference;
@@ -102,6 +102,7 @@ public partial class MainWindow
         UpdateDialog.DownloadUpdateButton.Click += DownloadUpdate_Click;
         UpdateDialog.CancelDownloadButton.Click += CancelDownload_Click;
         UpdateDialog.InstallUpdateButton.Click += InstallUpdate_Click;
+        _settings.UpdateChannelChanged += OnUpdateChannelChanged;
 
         _settings.CurrentVersion.Text = _projectPlan?.ProjectVersion ?? "—";
         var debugVersion = IsDebugProjectVersion;
@@ -151,7 +152,7 @@ public partial class MainWindow
         _settings.CheckUpdate.Status = "正在检查更新…";
         try {
             using var scope = _logger.Scope("检查更新");
-            var result = await _checkForUpdate(_updateCancellation.Token);
+            var result = await _checkForUpdate(_settings.SelectedUpdateChannel, _updateCancellation.Token);
             _logger.Info($"检查更新完成{AppLogger.Field("current", result.CurrentVersion)}"
                 + AppLogger.Field("target", result.Update?.Version));
             if (_exitInProgress) {
@@ -183,23 +184,23 @@ public partial class MainWindow
         }
     }
 
-    private static Task<EngineCheckResult> CheckWithEngineAsync(CancellationToken cancellation)
+    private static Task<EngineCheckResult> CheckWithEngineAsync(UpdateChannel channel, CancellationToken cancellation)
     {
         var executable = Path.Combine(AppContext.BaseDirectory, UpdateEngineClient.FileName);
         var engine = new UpdateEngineClient(new ProcessStartInfo(executable) {
             WorkingDirectory = AppContext.BaseDirectory
         });
-        return engine.CheckAsync(AppContext.BaseDirectory, cancellation);
+        return engine.CheckAsync(AppContext.BaseDirectory, channel, cancellation);
     }
 
     private static Task<string> PrepareWithEngineAsync(
-        string descriptor, IProgress<EngineProgress> progress, CancellationToken cancellation)
+        string descriptor, UpdateChannel channel, IProgress<EngineProgress> progress, CancellationToken cancellation)
     {
         var engine = new UpdateEngineClient(new ProcessStartInfo(
             Path.Combine(AppContext.BaseDirectory, UpdateEngineClient.FileName)) {
             WorkingDirectory = AppContext.BaseDirectory
         });
-        return engine.PrepareAsync(AppContext.BaseDirectory, descriptor, progress, cancellation);
+        return engine.PrepareAsync(AppContext.BaseDirectory, descriptor, channel, progress, cancellation);
     }
 
     private static string EngineDiagnostics(Exception exception) =>
@@ -290,7 +291,8 @@ public partial class MainWindow
         });
         try {
             using var scope = _logger.Scope($"准备更新{target}");
-            _preparedReference = await _prepareUpdate(update.Descriptor, progress, cancellation);
+            _preparedReference = await _prepareUpdate(
+                update.Descriptor, _settings.SelectedUpdateChannel, progress, cancellation);
             _logger.Info($"更新已准备好{target}{progress.Downloaded}");
         } catch (OperationCanceledException) {
             _logger.Info($"准备更新已取消{target}{progress.Downloaded}");
@@ -327,11 +329,23 @@ public partial class MainWindow
 
     private void CancelDownload_Click(object sender, RoutedEventArgs e) => _updateCancellation?.Cancel();
 
+    private void OnUpdateChannelChanged(UpdateChannel _)
+    {
+        _updateCheck = null;
+        _preparedReference = null;
+        _updateCheckState = UpdateCheckState.Idle;
+        _updateOperationStatus = "";
+        _settings.CheckUpdate.Status = "";
+        _settings.CurrentVersion.Text = _projectPlan?.ProjectVersion ?? "—";
+        UpdateUpdaterControls();
+    }
+
     private void UpdateUpdaterControls()
     {
         var debugVersion = IsDebugProjectVersion;
         _settings.ShowUpdateAvailability(!debugVersion);
         _settings.CheckUpdate.IsEnabled = !debugVersion && !_updateBusy && !_exitInProgress;
+        _settings.UpdateChannel.IsEnabled = !debugVersion && !_updateBusy && !_exitInProgress;
         Sidebar.ShowUpdateEntry(!debugVersion);
         var checking = !debugVersion && _updateCheckState == UpdateCheckState.Checking;
         var available = !debugVersion && _updateCheckState == UpdateCheckState.UpdateAvailable;
