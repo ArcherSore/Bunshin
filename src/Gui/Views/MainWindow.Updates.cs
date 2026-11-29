@@ -154,7 +154,12 @@ public partial class MainWindow
             using var scope = _logger.Scope("检查更新");
             var result = await _checkForUpdate(_settings.SelectedUpdateChannel, _updateCancellation.Token);
             _logger.Info($"检查更新完成{AppLogger.Field("current", result.CurrentVersion)}"
-                + AppLogger.Field("target", result.Update?.Version));
+                + AppLogger.Field("target", result.Update?.Version)
+                + AppLogger.Field("source", FormatUpdateSource(result.Source))
+                + AppLogger.Field("download", result.Update is null ? null
+                    : result.Update.Descriptor is { Length: > 0 } ? "available" : "unavailable")
+                + AppLogger.Field("warning", result.Warning)
+                + AppLogger.Field("engine", result.Diagnostics));
             if (_exitInProgress) {
                 _updateCheckState = UpdateCheckState.Idle;
                 return;
@@ -163,7 +168,9 @@ public partial class MainWindow
             _settings.CurrentVersion.Text = result.CurrentVersion;
             _updateCheckState = result.Update is null
                 ? UpdateCheckState.UpToDate : UpdateCheckState.UpdateAvailable;
-            _settings.CheckUpdate.Status = result.Update is null ? "当前已是最新版本" : "发现新版本，可查看更新。";
+            _settings.CheckUpdate.Status = result.Update is null ? "当前已是最新版本"
+                : result.Update.Descriptor is { Length: > 0 } ? "发现新版本，可查看更新。"
+                : $"发现新版本，{SoftwareUpdateDialog.NoDownloadLinkMessage}";
             RefreshUpdateNotes();
         } catch (OperationCanceledException) when (_exitInProgress) {
             // Exiting cancels this optional operation; it does not alter the runtime shutdown path.
@@ -205,6 +212,12 @@ public partial class MainWindow
 
     private static string EngineDiagnostics(Exception exception) =>
         AppLogger.Field("engine", UpdateEngineClient.Diagnostics(exception));
+
+    private static string? FormatUpdateSource(UpdateSource? source) => source switch {
+        UpdateSource.GitHub => "github",
+        UpdateSource.MirrorChyan => "mirrorchyan",
+        _ => null
+    };
 
     private void RefreshUpdateNotes()
     {
@@ -276,7 +289,8 @@ public partial class MainWindow
 
     private async void DownloadUpdate_Click(object sender, RoutedEventArgs e)
     {
-        if (IsDebugProjectVersion || _updateBusy || _exitInProgress || _updateCheck?.Update is not EngineUpdate update) { return; }
+        if (IsDebugProjectVersion || _updateBusy || _exitInProgress
+            || _updateCheck?.Update is not { Descriptor: { Length: > 0 } descriptor } update) { return; }
         _updateBusy = _preparingUpdate = true;
         _preparedReference = null;
         _updateCancellation = new CancellationTokenSource();
@@ -292,7 +306,7 @@ public partial class MainWindow
         try {
             using var scope = _logger.Scope($"准备更新{target}");
             _preparedReference = await _prepareUpdate(
-                update.Descriptor, _settings.SelectedUpdateChannel, progress, cancellation);
+                descriptor, _settings.SelectedUpdateChannel, progress, cancellation);
             _logger.Info($"更新已准备好{target}{progress.Downloaded}");
         } catch (OperationCanceledException) {
             _logger.Info($"准备更新已取消{target}{progress.Downloaded}");
@@ -363,8 +377,9 @@ public partial class MainWindow
             _ => UpdateDialogState.Idle
         };
         var currentVersion = _updateCheck?.CurrentVersion ?? _projectPlan?.ProjectVersion ?? "—";
+        var canDownload = _updateCheck?.Update?.Descriptor is { Length: > 0 };
         UpdateDialog.Present(state, currentVersion, _updateCheck?.Update?.Version, _settings.CheckUpdate.Status,
-            _updateOperationStatus, _exitInProgress);
+            _updateOperationStatus, _exitInProgress, canDownload, _updateCheck?.Warning);
         RefreshUpdateNotes();
     }
 

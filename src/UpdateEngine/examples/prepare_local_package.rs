@@ -1,6 +1,6 @@
 //! Release acceptance harness: production check/prepare rules with only HTTP replaced by a local ZIP.
 //! This example is never shipped or exposed as an Engine operation.
-use update_engine::{execute, prepare};
+use update_engine::{HttpResponse, execute, prepare};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -28,10 +28,13 @@ fn main()
     let project = interface["name"].as_str().expect("interface.json has no project name");
     let digest = format!("sha256:{:x}", hash.finalize());
     let candidate = execute(&json!({"protocolVersion":1,"operation":"check","installation":root}).to_string(),
-        |_| Ok(json!({"tag_name":tag,"draft":false,"prerelease":false,"body":"Local release acceptance",
-            "assets":[{"name":format!("{project}-win-x86_64-{tag}.zip"),"size":size,
-                "browser_download_url":"https://example.invalid/acceptance.zip",
-                "digest":digest}]}).to_string()));
+        |_| Ok(HttpResponse {
+            status: 200,
+            body: json!({"tag_name":tag,"draft":false,"prerelease":false,"body":"Local release acceptance",
+                "assets":[{"name":format!("{project}-win-x86_64-{tag}.zip"),"size":size,
+                    "browser_download_url":"https://example.invalid/acceptance.zip",
+                    "digest":digest}]}).to_string()
+        }));
     let descriptor = candidate["update"]["descriptor"].as_str().expect("check did not select local candidate");
     let result = prepare(&json!({"protocolVersion":1,"operation":"prepare","installation":root,
         "descriptor":descriptor}).to_string(), |download| {
