@@ -197,7 +197,7 @@
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Margin" Value="24,0,0,0" />
             <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="Width" Value="280" />
+            <Setter Property="Width" Value="200" />
             <Setter Property="Height" Value="{StaticResource Height.OptionEditor}" />
             <Setter Property="MinHeight" Value="0" />
             <Setter Property="MinWidth" Value="0" />
