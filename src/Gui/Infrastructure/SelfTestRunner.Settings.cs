@@ -845,6 +845,18 @@ internal static partial class SelfTestRunner
                 window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
                 window.UpdateLayout();
                 SaveScreenshot(window, Path.Combine(screenshots, $"cdk-settings-{suffix}.png"));
+                window.Activate();
+                if (cdkBox.Focus() && cdkBox.IsKeyboardFocusWithin) {
+                    window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                    SaveScreenshot(window, Path.Combine(screenshots, $"cdk-settings-focused-{suffix}.png"));
+                    view.CloseSettingsButton.Focus();
+                }
+                // The empty box shows whether the placeholder fits; the typed value is restored without committing.
+                var password = cdkBox.Password;
+                cdkBox.Password = "";
+                window.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                SaveScreenshot(window, Path.Combine(screenshots, $"cdk-settings-empty-{suffix}.png"));
+                cdkBox.Password = password;
             }
         } finally {
             themes.Apply(AppThemeMode.Light);
