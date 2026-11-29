@@ -656,37 +656,55 @@ fn mirrorchyan_unavailable_falls_back_to_github_and_fails_only_when_both_fail()
     assert_eq!(from_transport["update"]["version"], "v2.10.0");
     assert!(from_transport.get("warning").is_none());
 
-    // (b) 8001 RESOURCE_NOT_FOUND (HTTP 404, even if data.version_name were present) -> falls back to GitHub check.
-    for reply_8001 in [
-        http(404, &json!({"code": 8001, "msg": "RESOURCE_NOT_FOUND"})),
-        http(404, &json!({"code": 8001, "msg": "RESOURCE_NOT_FOUND", "data": {"version_name": "v2.9.0"}})),
+    // (b) 8001 RESOURCE_NOT_FOUND (HTTP 404, even if data.version_name were present) -> falls back to GitHub check
+    //     and preserves the Mirror酱 warning for both update-available and up-to-date GitHub results.
+    for (reply_8001, gh_version, expect_update) in [
+        (http(404, &json!({"code": 8001, "msg": "RESOURCE_NOT_FOUND"})), "v2.10.0", true),
+        (http(404, &json!({"code": 8001, "msg": "RESOURCE_NOT_FOUND", "data": {"version_name": "v2.9.0"}})), "v2.10.0", true),
+        (http(404, &json!({"code": 8001, "msg": "RESOURCE_NOT_FOUND"})), "v2.9.0", false),
     ] {
         let mut urls = Vec::new();
         let res = execute(&install.request(), |url| {
             urls.push(url.to_owned());
-            if url == latest_url { ok(&release("v2.10.0")) } else { reply_8001.clone() }
+            if url == latest_url { ok(&release(gh_version)) } else { reply_8001.clone() }
         });
         assert_eq!(urls, [primary_url, backup_url, latest_url]);
         assert_eq!(res["source"], "github");
-        assert_eq!(res["update"]["version"], "v2.10.0");
-        assert!(res.get("warning").is_none());
+        if expect_update {
+            assert_eq!(res["update"]["version"], gh_version);
+        } else {
+            assert!(res["update"].is_null(), "{res}");
+        }
+        assert_eq!(res["warning"], "当前系统/架构暂无可用资源", "{res}");
     }
 
-    // (c) Error without version_name (1001, 1, -1, 7002) -> falls back to GitHub; CDK error preserves warning.
-    for (code, expect_warning) in [(1001, false), (1, false), (-5, false), (7002, true)] {
-        let res = execute(&install.request(), |url| {
-            if url == latest_url {
-                ok(&release("v2.10.0"))
-            } else {
-                http(400, &json!({"code": code, "msg": "ERR"}))
-            }
-        });
-        assert_eq!(res["source"], "github", "code={code}: {res}");
-        assert_eq!(res["update"]["version"], "v2.10.0", "code={code}: {res}");
-        assert_eq!(res.get("warning").is_some(), expect_warning, "code={code}: {res}");
+    // (c) Business error without a valid version_name (missing or unparseable) -> falls back to GitHub and preserves
+    //     the mapped Mirror酱 warning for all non-zero error codes.
+    let fallback_error_cases: &[(i64, &str, &str)] = &[
+        (1001, "INVALID_PARAMS", "参数不正确，请检查配置"),
+        (8002, "INVALID_OS", "系统参数错误"),
+        (8003, "INVALID_ARCH", "架构参数错误"),
+        (8004, "INVALID_CHANNEL", "更新通道参数错误"),
+        (1, "UNDIVIDED", "服务异常，请稍后重试"),
+        (-5, "INTERNAL", "服务器错误，请联系技术支持"),
+        (7002, "KEY_INVALID", "CDK 错误，请检查输入是否正确"),
+        (9999, "RATE_LIMITED", "未知错误 (9999): RATE_LIMITED"),
+    ];
+    for &(code, msg, expected_warning) in fallback_error_cases {
+        for body in [
+            json!({"code": code, "msg": msg}),
+            json!({"code": code, "msg": msg, "data": {"version_name": "not-semver"}}),
+        ] {
+            let res = execute(&install.request(), |url| {
+                if url == latest_url { ok(&release("v2.10.0")) } else { http(400, &body) }
+            });
+            assert_eq!(res["source"], "github", "code={code} body={body}: {res}");
+            assert_eq!(res["update"]["version"], "v2.10.0", "code={code} body={body}: {res}");
+            assert_eq!(res["warning"], expected_warning, "code={code} body={body}: {res}");
+        }
     }
 
-    // (d) Unparseable or missing version_name -> falls back to GitHub check (also verify beta channel).
+    // (d) Unparseable or missing version_name with code=0 -> falls back to GitHub check without warning (also verify beta channel).
     let releases_page1 = "https://api.github.com/repos/owner/repo/releases?per_page=100&page=1";
     for bad_body in [
         json!({"code": 0, "msg": "success", "data": {"version_name": "not-semver"}}),
@@ -703,6 +721,7 @@ fn mirrorchyan_unavailable_falls_back_to_github_and_fails_only_when_both_fail()
         });
         assert_eq!(res["source"], "github", "{bad_body}: {res}");
         assert_eq!(res["update"]["version"], "v2.10.0-beta.1", "{bad_body}: {res}");
+        assert!(res.get("warning").is_none(), "{bad_body}: {res}");
     }
 
     // Both MirrorChyan and GitHub fail -> check fails with error.

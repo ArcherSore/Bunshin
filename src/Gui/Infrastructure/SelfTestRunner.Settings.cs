@@ -254,6 +254,22 @@ internal static partial class SelfTestRunner
                     && changes.Count == 1,
                     "CDK 保存失败必须恢复原值、提示错误且不得触发变更通知。");
             }
+            Require(Create().MirrorChyanCdkValue == secretCdk,
+                "CDK 保存失败提示已恢复后，重启应仍能读回原 CDK。");
+
+            // Replacing CDK when write fails after open (byte-range lock without delete sharing) must not truncate old file.
+            using (var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
+                locked.Lock(0, 65536);
+                Require(!settings.MirrorChyanCdk.Commit("Another-CDK-Write-Fail")
+                    && settings.MirrorChyanCdkValue == secretCdk
+                    && !string.IsNullOrEmpty(settings.MirrorChyanCdk.Status)
+                    && changes.Count == 1,
+                    "替换 CDK 写盘失败必须恢复原值、提示错误且不得触发变更通知。");
+            }
+            Require(Create().MirrorChyanCdkValue == secretCdk,
+                "替换 CDK 写盘失败提示已恢复后，重启必须仍能解密原 CDK。");
+            Require(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.tmp").Length == 0,
+                "替换 CDK 写盘失败后不得遗留临时文件。");
 
             // Clearing deletes the file and deduplicates subsequent empty commits.
             Require(settings.MirrorChyanCdk.Commit("   ")
@@ -760,6 +776,31 @@ internal static partial class SelfTestRunner
             CheckExpiryDisplay(TimeSpan.FromSeconds(45), "CDK 还有 45 秒过期", "Brush.Warning.Foreground");
             CheckExpiryDisplay(TimeSpan.FromSeconds(-1), "CDK 已过期，请续费后重试", "Brush.Error.Foreground");
 
+            // Crossing the 1-day threshold while settings stays open must switch from green days to orange hours,
+            // and continue through minutes, seconds, and expired on the controllable clock.
+            CheckExpiryDisplay(TimeSpan.FromHours(24) + TimeSpan.FromMinutes(1), "CDK 还有 1 天过期", "Brush.Success.Foreground");
+            ClickOnboarding(window, "CloseUpdateButton");
+            clock.Advance(TimeSpan.FromMinutes(2));
+            DrainDispatcher();
+            Require(FindExpiryText(view) is { IsVisible: true, Text: "CDK 还有 23 小时过期" },
+                $"剩余 24 小时 1 分钟后经过 2 分钟应跨过一天阈值显示小时，实际为「{FindExpiryText(view)?.Text}」。");
+            RequireThemeBrush(FindExpiryText(view)!.Foreground, System.Windows.Application.Current.Resources,
+                "Brush.Warning.Foreground", "跨过一天阈值后的到期时间");
+            clock.Advance(TimeSpan.FromHours(23));
+            DrainDispatcher();
+            Require(FindExpiryText(view) is { IsVisible: true, Text: "CDK 还有 59 分钟过期" },
+                $"跨过一小时阈值应显示分钟，实际为「{FindExpiryText(view)?.Text}」。");
+            clock.Advance(TimeSpan.FromMinutes(58));
+            DrainDispatcher();
+            Require(FindExpiryText(view) is { IsVisible: true, Text: "CDK 还有 60 秒过期" },
+                $"不足两分钟应显示秒，实际为「{FindExpiryText(view)?.Text}」。");
+            clock.Advance(TimeSpan.FromSeconds(60));
+            DrainDispatcher();
+            Require(FindExpiryText(view) is { IsVisible: true, Text: "CDK 已过期，请续费后重试" },
+                $"倒计时归零应切换为已过期，实际为「{FindExpiryText(view)?.Text}」。");
+            RequireThemeBrush(FindExpiryText(view)!.Foreground, System.Windows.Application.Current.Resources,
+                "Brush.Error.Foreground", "倒计时归零后的到期时间");
+
             // 7001 without timestamp shows expired (red) AND warning on both update-available (GitHub download works) and up-to-date.
             var dialogMessage = Named<TextBlock>(window.UpdateDialog, "ResultMessage");
             var dialogDownload = Named<WpfButton>(window.UpdateDialog, "DownloadUpdateButton");
@@ -999,6 +1040,32 @@ internal static partial class SelfTestRunner
                     $"界面错误信息泄漏了 `{forbidden}`：{checkAction.Status} / {dialogMessage.Text}");
             }
 
+            var linkAttempts = 0;
+            // Closing update dialog reveals the settings page; clicking subscription link triggers a Windows-like
+            // Process.Start failure containing the full query URL, which must NOT reach prompt UI, logs, or ZIP.
+            ClickOnboarding(window, "CloseUpdateButton");
+            var linkButton = SettingsVisualDescendants(view).OfType<WpfButton>()
+                .Single(control => AutomationProperties.GetAutomationId(control) == "mirrorchyan-cdk-link");
+            var promptOverlay = Named<UIElement>(window, "PromptOverlay");
+            var promptMessage = Named<TextBlock>(window.PromptDialog, "MessageText");
+            var promptDetails = Named<System.Windows.Controls.TextBox>(window.PromptDialog, "DetailsText");
+            var promptAction = Named<WpfButton>(window.PromptDialog, "ActionButton");
+            for (var attempt = 0; attempt < 2; attempt++) {
+                linkButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                PumpUntil(() => promptOverlay.Visibility == Visibility.Visible, "打开订阅链接失败应弹出错误提示。");
+                linkAttempts++;
+                foreach (var forbidden in new[] { "source=bunshin_settings", "?source=" }) {
+                    Require(!promptMessage.Text.Contains(forbidden, StringComparison.OrdinalIgnoreCase)
+                        && !promptDetails.Text.Contains(forbidden, StringComparison.OrdinalIgnoreCase),
+                        $"打开订阅链接失败提示泄漏了 `{forbidden}`：{promptMessage.Text} / {promptDetails.Text}");
+                }
+                Require(promptMessage.Text.Contains("请检查默认浏览器设置。", StringComparison.Ordinal),
+                    $"打开订阅链接失败仍应给出原因与处理指引：{promptMessage.Text}");
+                promptAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                PumpUntil(() => promptOverlay.Visibility != Visibility.Visible, "关闭错误提示后应隐藏弹窗。");
+            }
+            Require(linkAttempts == 2, "应完成两次链接启动失败验证。");
+
             // Export diagnostic ZIP (with a clean updater.log alongside Bunshin log) and verify zero leakage.
             Directory.CreateDirectory(Path.Combine(projectDirectory, "logs"));
             File.WriteAllText(Path.Combine(projectDirectory, "logs", "updater.log"),
@@ -1011,7 +1078,7 @@ internal static partial class SelfTestRunner
                 foreach (var entry in archive.Entries) {
                     using var reader = new StreamReader(entry.Open());
                     var content = reader.ReadToEnd();
-                    foreach (var forbidden in new[] { leakCdk, oldCdk, newCdk, signedToken, "sig=" }) {
+                    foreach (var forbidden in new[] { leakCdk, oldCdk, newCdk, signedToken, "sig=", "source=bunshin_settings", "?source=" }) {
                         Require(!content.Contains(forbidden, StringComparison.OrdinalIgnoreCase),
                             $"诊断包条目 {entry.FullName} 泄漏了 `{forbidden}`。");
                     }
@@ -1024,7 +1091,6 @@ internal static partial class SelfTestRunner
                 "遥测上报内容不得包含 CDK。");
 
             // 7. Clearing CDK while idle deletes the file and triggers a single recheck with null CDK.
-            ClickOnboarding(window, "CloseUpdateButton");
             var clearCheck = new TaskCompletionSource<EngineCheckResult>();
             checkTasks.Enqueue(clearCheck);
             CommitCdk("");
@@ -1047,7 +1113,20 @@ internal static partial class SelfTestRunner
                 return install.Task;
             },
             scheduleClock: clock,
-            telemetry: telemetry);
+            telemetry: telemetry,
+            openExternalLink: CreateFailingLinkOpener());
+    }
+
+    private static Action<Uri> CreateFailingLinkOpener()
+    {
+        var count = 0;
+        return uri => {
+            if (count++ == 0) {
+                throw new System.ComponentModel.Win32Exception(1155,
+                    $"An error occurred trying to start process '{uri.AbsoluteUri}' with working directory 'C:\\app'. No application is associated with the specified file for this operation.");
+            }
+            throw new InvalidOperationException($"启动链接失败：{uri.AbsoluteUri}");
+        };
     }
 
     private static void VerifyUpdateWithoutDownloadPackage(AppLogger logger, string testDirectory)

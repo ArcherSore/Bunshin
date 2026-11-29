@@ -488,8 +488,10 @@ internal sealed class ApplicationSettings
     }
 
     // Throws when the file cannot be updated so the masked input restores the previous committed value.
+    // Writes through a sibling temp file so a failed replacement never truncates or corrupts the saved CDK.
     private void PersistMirrorChyanCdk(string value)
     {
+        var temporary = $"{_mirrorChyanCdkPath}.{Guid.NewGuid():N}.tmp";
         try {
             if (value.Length == 0) {
                 if (File.Exists(_mirrorChyanCdkPath)) {
@@ -497,10 +499,22 @@ internal sealed class ApplicationSettings
                 }
                 return;
             }
+            var protectedValue = CurrentUserDataProtection.Protect(value);
             Directory.CreateDirectory(Path.GetDirectoryName(_mirrorChyanCdkPath)!);
-            File.WriteAllText(_mirrorChyanCdkPath, CurrentUserDataProtection.Protect(value));
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                stream.Write(System.Text.Encoding.UTF8.GetBytes(protectedValue));
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, _mirrorChyanCdkPath, overwrite: true);
         } catch (Exception exception) {
             _logger.Warn("保存 Mirror酱 CDK 失败。", exception);
+            try {
+                if (File.Exists(temporary)) {
+                    File.Delete(temporary);
+                }
+            } catch (Exception cleanupError) when (cleanupError is IOException or UnauthorizedAccessException) {
+                _logger.Warn("删除 Mirror酱 CDK 临时文件失败。", cleanupError);
+            }
             throw;
         }
     }
