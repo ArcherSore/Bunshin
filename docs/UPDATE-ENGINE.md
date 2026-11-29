@@ -17,18 +17,18 @@ Rust 1.98.1 MSVC 与 Cargo.lock 固定工具链/依赖，Windows CRT 静态链�
 
 | 操作 | 额外输入 | 输出 |
 | --- | --- | --- |
-| check | 可选 channel（`stable` 或 `beta`，默认 `stable`） | result：currentVersion、source（`mirrorchyan` 或 `github`）、update（null 或 version/notes/可选 releaseUrl/可选 descriptor）、可选 warning |
-| prepare | 原样 descriptor、可选 channel（`stable` 或 `beta`，默认 `stable`） | progress、最终 result(reference) 或 cancelled/error |
+| check | 可选 channel（`stable` 或 `beta`，默认 `stable`）、可选 cdk（仅经标准输入传递，空白视为未提供） | result：currentVersion、source（`mirrorchyan` 或 `github`）、update（null 或 version/notes/可选 releaseUrl/可选 descriptor）、可选 warning、可选 cdkExpiresAtUnixUtc（正整数 UTC Unix 秒）、可选 cdkExpired（布尔，7001 时为 `true`） |
+| prepare | 原样 descriptor、可选 channel（`stable` 或 `beta`，默认 `stable`）、可选 cdk（仅经标准输入传递） | progress、最终 result(reference) 或 cancelled/error |
 | install | 原样 reference、guiPid | 实际安装副本的 ready，或修改前 error |
 
 展示字段与 opaque descriptor/reference 分离，GUI 不解析 opaque 内容、不管理缓存。
-`update` 省略 `descriptor`（或为 `null`）是合法结果，表示已发现新版本但当前无可用下载包；`warning` 可与“有更新”或“已是最新”同时出现。
-项目 `interface.json` 未声明（或空白）`mirrorchyan_rid` 时不访问 Mirror酱，直接校验 `github` 仓库并按频道查 GitHub；声明了 `mirrorchyan_rid`（`mirrorchyan_multiplatform` 布尔值接受但不改变请求）时，先访问 Mirror酱，仅在需要 GitHub 取包或回退时校验 `github` 仓库：
-- 请求 `https://mirrorchyan.com/api/resources/{rid}/latest`，携带 `user_agent=Bunshin`、`channel`、`os=windows`、`arch=amd64`，不带 `current_version`。主域名请求失败（网络错误、超时、非 JSON）或返回非 0 业务码时试 `mirrorchyan.net`；HTTP 非 2xx 响应也读取 JSON 业务错误码和版本信息；备用域名请求失败时保留主域名的业务响应。
-- 按 SemVer 版本号比较判断是否有更新：Mirror酱 回答已是最新时直接采信（`source: "mirrorchyan"`、`update: null`），不再查 GitHub；有新版本时到 GitHub `/releases/tags/{tag}` 取同一版本的完整包（即使 Mirror酱 返回了下载信息，当前下载仍走 GitHub）；GitHub 标签不存在（404）或缺少兼容包时改用 GitHub 自己的检查结果；GitHub 连不上或无有效仓库时仍返回新版本且不带 `descriptor`；Mirror酱 不可用（请求失败、8001、错误且无版本号、版本号无法解析）时走 GitHub 检查，两者都失败才算检查失败。
+`update` 省略 `descriptor`（或为 `null`）是合法结果，表示已发现新版本但当前无可用下载包；`warning`、`cdkExpiresAtUnixUtc`、`cdkExpired` 均可与“有更新”或“已是最新”同时出现，7001 即使未返回时间戳也会设置 `cdkExpired: true`。
+项目 `interface.json` 未声明（或空白）`mirrorchyan_rid` 时不访问 Mirror酱，直接校验 `github` 仓库并按频道查 GitHub（不向 GitHub 发送 `cdk`）；声明了 `mirrorchyan_rid`（`mirrorchyan_multiplatform` 布尔值接受但不改变请求）时，先访问 Mirror酱，仅在需要 GitHub 取包或回退时校验 `github` 仓库：
+- 请求 `https://mirrorchyan.com/api/resources/{rid}/latest`，携带 `user_agent=Bunshin`、`channel`、`os=windows`、`arch=amd64`，仅在提供非空 `cdk` 时附加 `cdk` 查询参数，不带 `current_version`。主域名请求失败（网络错误、超时、非 JSON）或返回非 0 业务码时试 `mirrorchyan.net`；HTTP 非 2xx 响应也读取 JSON 业务错误码和版本信息；备用域名请求失败时保留主域名的业务响应。
+- 按 SemVer 版本号比较判断是否有更新：Mirror酱 回答已是最新时直接采信（`source: "mirrorchyan"`、`update: null`），不再查 GitHub；有新版本时到 GitHub `/releases/tags/{tag}` 取同一版本的完整包（即使 Mirror酱 返回了下载信息，当前下载仍走 GitHub）；GitHub 标签不存在（404）或缺少兼容包时改用 GitHub 自己的检查结果；GitHub 连不上或无有效仓库时仍返回新版本且不带 `descriptor`；Mirror酱 不可用（请求失败、8001、错误且无版本号、版本号无法解析）时走 GitHub 检查，两者都失败才算检查失败；CDK 错误（7001–7005）在回退 GitHub 时仍保留 `warning` 与到期信息。
 GitHub 检查：`stable` 频道查 `/releases/latest` 最新正式 Release；`beta` 频道分页查 `/releases`（每页 100 条，最多 10 页），在非草稿正式版与 `beta`/`rc` 预发布版中按 SemVer 取最高且带兼容 Windows x64 包的候选（忽略 `alpha`/`ci`/`dev` 等其他预发布版与非 SemVer 标签；最高版缺兼容包时顺延取次高）。所有频道均只升级不降级，版本不高于当前版本时返回 `update: null`。
 releaseUrl 为发布说明页面的展示链接；GUI 可消费没有该字段的 V2 返回，此时在弹窗内查看说明。
-错误统一为 type=error、code、message，退出码 1；成功退出码 0。stdout 不混入诊断，GUI 持续排空 stderr；`logs/updater.log` 与 stderr 记录来源、回退原因和错误码，错误文本、日志与 stderr 均不输出带参数的请求地址或下载链接。
+错误统一为 type=error、code、message，退出码 1；成功退出码 0。stdout 不混入诊断，GUI 持续排空 stderr；`logs/updater.log` 与 stderr 只记录来源、阶段、错误码和受控脱敏原因（不写入响应 `message` 或原始 curl 文本），未知业务码的响应原文在回显 CDK、带参数 URL 或敏感字段时丢弃原文，错误文本、stdout、stderr 与日志均不输出 CDK、带参数的请求地址或下载链接。
 check/install 请求写完关闭 stdin。prepare 保持输入打开；固定取消消息为 protocolVersion=1、operation=cancel。
 prepare 输入断开也取消，保留下载缓存并清理未完成的解压内容；关闭 Drawer 不取消。
 GUI 重启不恢复 prepared reference，再次准备同一候选时复用下载缓存。

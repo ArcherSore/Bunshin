@@ -66,7 +66,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         AppLogger logger,
         ChildSessionManager sessionManager, WorkerCoordinator workerCoordinator, RuntimeEnvironment environment,
         Func<Task> requestExitAsync, Func<Task> endEnvironmentAsync, Func<string, Task> installUpdateAsync,
-        string? applicationDirectory = null, Func<UpdateChannel, CancellationToken, Task<EngineCheckResult>>? checkForUpdate = null,
+        string? applicationDirectory = null, Func<UpdateChannel, string?, CancellationToken, Task<EngineCheckResult>>? checkForUpdate = null,
         Func<ProjectPlanModule, Func<MaaFrameworkOptions>, bool, Task>? prepareEnvironment = null,
         Func<string, UpdateChannel, IProgress<EngineProgress>, CancellationToken, Task<string>>? prepareUpdate = null,
         AutostartTask? autostart = null, LaunchCommand? launchCommand = null,
@@ -293,6 +293,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             RemoveModalWindowHook();
             _runTimer.Stop();
             _scheduleTimer.Stop();
+            _cdkExpiryTimer.Stop();
             _forcedStartTimer.Stop();
             _forcedStartCountdown?.TrySetResult(false);
             _updateCancellation?.Cancel();

@@ -128,12 +128,86 @@ internal sealed class SettingsAction(Func<Task> execute) : SettingsObservable, I
     internal Task ExecuteAsync() => IsEnabled ? execute() : Task.CompletedTask;
 }
 
+internal enum SettingsValueTone { Muted, Success, Warning, Error }
+
 internal sealed class SettingsValue : SettingsObservable
 {
     private string _text = "";
     private string _status = "";
+    private bool _isVisible = true;
+    private SettingsValueTone _tone = SettingsValueTone.Muted;
+
     public string Text { get => _text; set => Set(ref _text, value); }
     public string Status { get => _status; set => Set(ref _status, value); }
+    public bool IsVisible { get => _isVisible; set => Set(ref _isVisible, value); }
+    public SettingsValueTone Tone { get => _tone; set => Set(ref _tone, value); }
+}
+
+internal sealed class SettingsMaskedInput(
+    Action<string> persist, Action<Uri> openLink, Action<string>? committed = null) : SettingsObservable
+{
+    private string _value = "";
+    private bool _isEnabled = true;
+    private bool _isVisible = true;
+    private string _status = "";
+    private string _noteLinkText = "";
+    private string _noteAfterLink = "";
+
+    public string Value => _value;
+    public bool IsEnabled { get => _isEnabled; set => Set(ref _isEnabled, value); }
+    public bool IsVisible { get => _isVisible; set => Set(ref _isVisible, value); }
+    public string Status { get => _status; set => Set(ref _status, value); }
+    public string NoteLinkText => _noteLinkText;
+    public string NoteAfterLink => _noteAfterLink;
+    public string Note => $"{_noteLinkText}{_noteAfterLink}";
+
+    internal void Initialize(string value) => Set(ref _value, value, nameof(Value));
+
+    internal void SetExplanation(string linkText, string afterLink)
+    {
+        if (_noteLinkText == linkText && _noteAfterLink == afterLink) {
+            return;
+        }
+        _noteLinkText = linkText;
+        _noteAfterLink = afterLink;
+        Raise(nameof(NoteLinkText));
+        Raise(nameof(NoteAfterLink));
+        Raise(nameof(Note));
+    }
+
+    internal bool Commit(string? rawValue)
+    {
+        var next = rawValue?.Trim() ?? "";
+        if (!IsEnabled) {
+            Raise(nameof(Value));
+            return false;
+        }
+        // Enter followed by blur submits the same value twice; skip unchanged values.
+        if (string.Equals(next, _value, StringComparison.Ordinal)) {
+            return false;
+        }
+        var previous = _value;
+        try {
+            persist(next);
+            _value = next;
+            Status = "";
+            Raise(nameof(Value));
+        } catch (Exception) {
+            _value = previous;
+            Status = "无法保存设置，已恢复原值，请重试。";
+            Raise(nameof(Value));
+            return false;
+        }
+        committed?.Invoke(next);
+        return true;
+    }
+
+    internal void OpenLink(string? url)
+    {
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http") {
+            openLink(uri);
+        }
+    }
 }
 
 internal sealed class ProjectAboutSettings : SettingsObservable
@@ -154,6 +228,7 @@ internal sealed class SettingsRegistry
     internal Dictionary<string, SettingsChoice> Choices { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, SettingsAction> Actions { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, SettingsValue> Values { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, SettingsMaskedInput> MaskedInputs { get; } = new(StringComparer.Ordinal);
 
     internal SettingsPageModel Bind(SettingsDefinition definition)
     {
@@ -169,6 +244,7 @@ internal sealed class SettingsRegistry
             Value: item.ValueKey is null ? null : Resolve(Values, item.ValueKey, item.Id)),
         SettingsItemKind.About => new(item, About: About,
             Value: item.ValueKey is null ? null : Resolve(Values, item.ValueKey, item.Id)),
+        SettingsItemKind.MaskedInput => new(item, MaskedInput: Resolve(MaskedInputs, item.InputKey!, item.Id)),
         _ => throw new InvalidDataException($"未知 Settings item type：{item.Type}。")
     };
 
@@ -196,4 +272,4 @@ internal sealed record SettingsSectionModel(
 
 internal sealed record SettingsItemModel(SettingsItemDefinition Definition,
     SettingsToggle? Toggle = null, SettingsAction? Action = null, SettingsValue? Value = null,
-    ProjectAboutSettings? About = null, SettingsChoice? Choice = null);
+    ProjectAboutSettings? About = null, SettingsChoice? Choice = null, SettingsMaskedInput? MaskedInput = null);

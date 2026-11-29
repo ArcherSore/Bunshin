@@ -1,14 +1,16 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Threading;
 using Gui.Infrastructure;
+using Gui.Settings;
 using Updates;
 
 namespace Gui.Views;
 
 public partial class MainWindow
 {
-    private readonly Func<UpdateChannel, CancellationToken, Task<EngineCheckResult>> _checkForUpdate;
+    private readonly Func<UpdateChannel, string?, CancellationToken, Task<EngineCheckResult>> _checkForUpdate;
     private readonly Func<string, UpdateChannel, IProgress<EngineProgress>, CancellationToken, Task<string>> _prepareUpdate;
     private CancellationTokenSource? _updateCancellation;
     private EngineCheckResult? _updateCheck;
@@ -16,6 +18,10 @@ public partial class MainWindow
     private bool _preparingUpdate;
     private bool _updateBusy;
     private IInputElement? _updatePreviousFocus;
+    private long _cdkRevision;
+    private DateTimeOffset? _cdkExpiresAtUtc;
+    private bool _cdkExpired;
+    private readonly DispatcherTimer _cdkExpiryTimer = new() { Interval = TimeSpan.FromSeconds(1) };
 
     private UpdateCheckState _updateCheckState;
     private string? _renderedUpdateNotes;
@@ -28,6 +34,7 @@ public partial class MainWindow
     }
 
     private bool IsDebugProjectVersion => IsDebugVersion(_projectPlan?.ProjectVersion);
+    private bool HasMirrorChyanRid => _projectPlan?.HasMirrorChyanRid == true;
 
     // Local check aligned with UpdateEngine's SemVer rules: below 1.0.0, prerelease outside beta/rc, or non-SemVer
     // placeholders like DEBUG_VERSION are treated as debug versions. Missing/empty versions are left to Update Engine.
@@ -103,6 +110,9 @@ public partial class MainWindow
         UpdateDialog.CancelDownloadButton.Click += CancelDownload_Click;
         UpdateDialog.InstallUpdateButton.Click += InstallUpdate_Click;
         _settings.UpdateChannelChanged += OnUpdateChannelChanged;
+        _settings.MirrorChyanCdkChanged += OnMirrorChyanCdkChanged;
+        _cdkExpiryTimer.Tick += (_, _) => RefreshCdkExpiryDisplay();
+        RegisterCdkTelemetryRedaction(_settings.MirrorChyanCdkValue);
 
         _settings.CurrentVersion.Text = _projectPlan?.ProjectVersion ?? "—";
         var debugVersion = IsDebugProjectVersion;
@@ -150,22 +160,39 @@ public partial class MainWindow
         RefreshUpdateNotes();
         UpdateUpdaterControls();
         _settings.CheckUpdate.Status = "正在检查更新…";
+        var hasRid = HasMirrorChyanRid;
+        var cdk = hasRid && _settings.MirrorChyanCdkValue.Length > 0 ? _settings.MirrorChyanCdkValue : null;
+        var checkCdkRevision = _cdkRevision;
         try {
             using var scope = _logger.Scope("检查更新");
-            var result = await _checkForUpdate(_settings.SelectedUpdateChannel, _updateCancellation.Token);
+            var result = await _checkForUpdate(_settings.SelectedUpdateChannel, cdk, _updateCancellation.Token);
+            var scrubbedWarning = result.Warning is null
+                ? null : UpdateEngineClient.ScrubSensitiveText(result.Warning, cdk);
+            var scrubbedDiagnostics = result.Diagnostics is null
+                ? null : UpdateEngineClient.ScrubSensitiveText(result.Diagnostics, cdk);
             _logger.Info($"检查更新完成{AppLogger.Field("current", result.CurrentVersion)}"
                 + AppLogger.Field("target", result.Update?.Version)
                 + AppLogger.Field("source", FormatUpdateSource(result.Source))
                 + AppLogger.Field("download", result.Update is null ? null
                     : result.Update.Descriptor is { Length: > 0 } ? "available" : "unavailable")
-                + AppLogger.Field("warning", result.Warning)
-                + AppLogger.Field("engine", result.Diagnostics));
+                + AppLogger.Field("warning", scrubbedWarning)
+                + AppLogger.Field("engine", scrubbedDiagnostics));
             if (_exitInProgress) {
                 _updateCheckState = UpdateCheckState.Idle;
                 return;
             }
-            _updateCheck = result;
+            var cdkMatchesCurrent = checkCdkRevision == _cdkRevision;
+            _updateCheck = result with {
+                Warning = cdkMatchesCurrent ? scrubbedWarning : null,
+                Diagnostics = scrubbedDiagnostics
+            };
             _settings.CurrentVersion.Text = result.CurrentVersion;
+            if (cdkMatchesCurrent) {
+                _cdkExpiresAtUtc = HasMirrorChyanRid ? result.CdkExpiresAtUtc : null;
+                _cdkExpired = HasMirrorChyanRid && result.CdkExpired;
+                _settings.MirrorChyanCdk.Status = HasMirrorChyanRid ? (scrubbedWarning ?? "") : "";
+                RefreshCdkExpiryDisplay();
+            }
             _updateCheckState = result.Update is null
                 ? UpdateCheckState.UpToDate : UpdateCheckState.UpdateAvailable;
             _settings.CheckUpdate.Status = result.Update is null ? "当前已是最新版本"
@@ -177,11 +204,19 @@ public partial class MainWindow
             _logger.Debug("退出时取消了检查更新。");
             _updateCheckState = UpdateCheckState.Idle;
         } catch (Exception exception) {
-            _logger.Warn($"检查更新失败{EngineDiagnostics(exception)}", exception);
+            var scrubbedMessage = UpdateEngineClient.ScrubSensitiveText(exception.Message, cdk);
+            var scrubbedDiagnostics = UpdateEngineClient.Diagnostics(exception) is { } diagnostics
+                ? UpdateEngineClient.ScrubSensitiveText(diagnostics, cdk) : null;
+            if (!string.Equals(scrubbedMessage, exception.Message, StringComparison.Ordinal)) {
+                _logger.Warn($"检查更新失败{AppLogger.Field("engine", scrubbedDiagnostics)}"
+                    + $" ({exception.GetType().Name}: {scrubbedMessage})");
+            } else {
+                _logger.Warn($"检查更新失败{AppLogger.Field("engine", scrubbedDiagnostics)}", exception);
+            }
             _updateCheckState = UpdateCheckState.CheckFailed;
             if (!_exitInProgress) {
                 _settings.CheckUpdate.Status = exception is IOException or InvalidDataException
-                    ? exception.Message : "检查更新失败，请确认 Update Engine 可运行后重试。";
+                    ? scrubbedMessage : "检查更新失败，请确认 Update Engine 可运行后重试。";
             }
         } finally {
             _updateCancellation.Dispose();
@@ -191,13 +226,14 @@ public partial class MainWindow
         }
     }
 
-    private static Task<EngineCheckResult> CheckWithEngineAsync(UpdateChannel channel, CancellationToken cancellation)
+    private static Task<EngineCheckResult> CheckWithEngineAsync(
+        UpdateChannel channel, string? cdk, CancellationToken cancellation)
     {
         var executable = Path.Combine(AppContext.BaseDirectory, UpdateEngineClient.FileName);
         var engine = new UpdateEngineClient(new ProcessStartInfo(executable) {
             WorkingDirectory = AppContext.BaseDirectory
         });
-        return engine.CheckAsync(AppContext.BaseDirectory, channel, cancellation);
+        return engine.CheckAsync(AppContext.BaseDirectory, channel, cancellation, cdk);
     }
 
     private static Task<string> PrepareWithEngineAsync(
@@ -354,12 +390,93 @@ public partial class MainWindow
         UpdateUpdaterControls();
     }
 
+    private void OnMirrorChyanCdkChanged(string cdk)
+    {
+        _cdkRevision++;
+        RegisterCdkTelemetryRedaction(cdk);
+        ClearCdkExpiry();
+        _settings.MirrorChyanCdk.Status = "";
+        // Recheck once only when idle; active checks, downloads and prepared packages are left untouched.
+        if (!IsDebugProjectVersion && HasMirrorChyanRid && !_updateBusy && !_preparingUpdate
+            && _preparedReference is null && !_exitInProgress) {
+            _ = CheckUpdateAsync();
+        }
+    }
+
+    private void RegisterCdkTelemetryRedaction(string? cdk)
+    {
+        if (string.IsNullOrWhiteSpace(cdk)) {
+            return;
+        }
+        var encoded = Uri.EscapeDataString(cdk);
+        _telemetry.Register(string.Equals(encoded, cdk, StringComparison.Ordinal) ? [cdk] : [cdk, encoded]);
+    }
+
+    private void ClearCdkExpiry()
+    {
+        _cdkExpiresAtUtc = null;
+        _cdkExpired = false;
+        RefreshCdkExpiryDisplay();
+    }
+
+    // Matches MFAAvalonia's UpdateCdkExpireDisplay rules (days / hours / >=2m minutes / <2m seconds / expired).
+    internal static (bool Visible, string Text, SettingsValueTone Tone, bool RunCountdown) FormatCdkExpiry(
+        DateTimeOffset? expiresAtUtc, bool expired, DateTimeOffset nowUtc)
+    {
+        if (expired) {
+            return (true, "CDK 已过期，请续费后重试", SettingsValueTone.Error, false);
+        }
+        if (expiresAtUtc is null) {
+            return (false, "", SettingsValueTone.Muted, false);
+        }
+        var remaining = (long)Math.Floor((expiresAtUtc.Value - nowUtc).TotalSeconds);
+        if (remaining <= 0) {
+            return (true, "CDK 已过期，请续费后重试", SettingsValueTone.Error, false);
+        }
+        if (remaining >= 86400) {
+            return (true, $"CDK 还有 {remaining / 86400} 天过期", SettingsValueTone.Success, false);
+        }
+        if (remaining >= 3600) {
+            return (true, $"CDK 还有 {remaining / 3600} 小时过期", SettingsValueTone.Warning, true);
+        }
+        if (remaining >= 120) {
+            return (true, $"CDK 还有 {remaining / 60} 分钟过期", SettingsValueTone.Warning, true);
+        }
+        return (true, $"CDK 还有 {remaining} 秒过期", SettingsValueTone.Warning, true);
+    }
+
+    private void RefreshCdkExpiryDisplay()
+    {
+        if (IsDebugProjectVersion || !HasMirrorChyanRid) {
+            _settings.MirrorChyanCdkExpiry.IsVisible = false;
+            _settings.MirrorChyanCdkExpiry.Text = "";
+            _settings.MirrorChyanCdkExpiry.Tone = SettingsValueTone.Muted;
+            _cdkExpiryTimer.Stop();
+            return;
+        }
+        var (visible, text, tone, runCountdown) = FormatCdkExpiry(_cdkExpiresAtUtc, _cdkExpired, _scheduleClock.GetUtcNow());
+        _settings.MirrorChyanCdkExpiry.Text = text;
+        _settings.MirrorChyanCdkExpiry.Tone = tone;
+        _settings.MirrorChyanCdkExpiry.IsVisible = visible;
+        if (runCountdown && !_allowClose) {
+            if (!_cdkExpiryTimer.IsEnabled) {
+                _cdkExpiryTimer.Start();
+            }
+        } else {
+            _cdkExpiryTimer.Stop();
+        }
+    }
+
     private void UpdateUpdaterControls()
     {
         var debugVersion = IsDebugProjectVersion;
-        _settings.ShowUpdateAvailability(!debugVersion);
+        var hasMirrorChyanRid = HasMirrorChyanRid;
+        var projectName = _projectPlan?.About.Name ?? _projectPlan?.ProjectName;
+        _settings.ShowUpdateAvailability(!debugVersion, hasMirrorChyanRid, projectName);
+        _settings.MirrorChyanCdk.IsEnabled = !debugVersion && hasMirrorChyanRid && !_exitInProgress;
         _settings.CheckUpdate.IsEnabled = !debugVersion && !_updateBusy && !_exitInProgress;
         _settings.UpdateChannel.IsEnabled = !debugVersion && !_updateBusy && !_exitInProgress;
+        RefreshCdkExpiryDisplay();
         Sidebar.ShowUpdateEntry(!debugVersion);
         var checking = !debugVersion && _updateCheckState == UpdateCheckState.Checking;
         var available = !debugVersion && _updateCheckState == UpdateCheckState.UpdateAvailable;

@@ -54,6 +54,13 @@ impl Installation
         json!({"protocolVersion": 1, "operation": "check", "installation": self.0, "channel": channel}).to_string()
     }
 
+    fn request_with_cdk(&self, channel: &str, cdk: &str) -> String
+    {
+        json!({
+            "protocolVersion": 1, "operation": "check", "installation": self.0, "channel": channel, "cdk": cdk
+        }).to_string()
+    }
+
     fn check(&self, release: &Value) -> Value
     {
         execute(&self.request(), |url| {
@@ -763,4 +770,215 @@ fn check_logs_source_fallback_reason_and_error_code_without_query_urls()
     assert!(joined.contains("reason=github_unreachable"), "{joined}");
     assert!(joined.contains("source=mirrorchyan"), "{joined}");
     assert_no_query_url(&logs, &res);
+}
+
+#[test]
+fn leak_paths_scrub_raw_curl_errors_and_unknown_business_messages_before_cdk()
+{
+    let install = Installation::with_rid("v2.9.0", "SampleRid");
+    let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
+    let backup_url = "https://mirrorchyan.net/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
+    let tag_url = "https://api.github.com/repos/owner/repo/releases/tags/v2.10.0";
+    let secret_cdk = "SECRET_CDK_LEAK_42";
+    let signed_token = "SIGNED_TOKEN_LEAK_99";
+
+    let assert_clean = |logs: &[String], response: &Value| {
+        let serialized = response.to_string();
+        for forbidden in [secret_cdk, signed_token, "https://cdn.example", "sig=", "token="] {
+            assert!(!serialized.contains(forbidden), "response leaked `{forbidden}`: {serialized}");
+            for line in logs {
+                assert!(!line.contains(forbidden), "log leaked `{forbidden}`: {line}");
+            }
+        }
+    };
+
+    // 1. Raw curl/transport error echoing CDK (without :// or ?) + unknown code echoing CDK without URL syntax.
+    let mut logs = Vec::new();
+    let res = execute_with_log(&install.request(), |url| match url {
+        u if u == primary_url => Err(format!("curl(28): Operation timed out for key {secret_cdk}")),
+        u if u == backup_url => http(403, &json!({
+            "code": 9999,
+            "msg": format!("rejected cdk {secret_cdk}"),
+            "data": {"version_name": "v2.10.0"}
+        })),
+        u if u == tag_url => Err(format!("connect failed for cdn.example/pkg.zip?sig={signed_token}")),
+        _ => panic!("unexpected URL: {url}"),
+    }, &mut |line| logs.push(line.to_owned()));
+    assert_clean(&logs, &res);
+    assert_eq!(res["warning"], "未知错误 (9999)", "{res}");
+    assert!(logs.iter().any(|line| line.contains("error=curl(28)")), "{logs:?}");
+    assert!(logs.iter().all(|line| !line.contains("Operation timed out")), "{logs:?}");
+
+    // 2. Raw non-curl error echoing CDK or signed URL (no :// and no ?).
+    let mut logs = Vec::new();
+    let res2 = execute_with_log(&install.request(), |url| match url {
+        u if u == primary_url => Err(format!("proxy rejected token {secret_cdk}")),
+        u if u == backup_url => http(403, &json!({
+            "code": 9999,
+            "msg": format!("download failed token={signed_token}"),
+            "data": {"version_name": "v2.10.0"}
+        })),
+        u if u == tag_url => ok(&release("v2.10.0")),
+        _ => panic!("unexpected URL: {url}"),
+    }, &mut |line| logs.push(line.to_owned()));
+    assert_clean(&logs, &res2);
+    assert_eq!(res2["warning"], "未知错误 (9999)", "{res2}");
+    assert!(logs.iter().any(|line| line.contains("error=transport_error")), "{logs:?}");
+}
+
+#[test]
+fn check_passes_cdk_in_mirrorchyan_query_returns_utc_expiry_and_keeps_github_download()
+{
+    let install = Installation::with_rid("v2.9.0", "SampleRid");
+    let raw_cdk = "  cdk-alpha+beta=1&2  ";
+    let expected_primary = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64&cdk=cdk-alpha%2Bbeta%3D1%262";
+    let tag_url = "https://api.github.com/repos/owner/repo/releases/tags/v2.10.0";
+
+    // Blank CDK does not append cdk query parameter and does not emit expiry.
+    let mut blank_urls = Vec::new();
+    let blank_res = execute(&install.request_with_cdk("stable", "   "), |url| {
+        blank_urls.push(url.to_owned());
+        ok(&json!({"code": 0, "msg": "success", "data": {"version_name": "v2.9.0", "cdk_expired_time": 1_800_000_000}}))
+    });
+    assert_eq!(blank_urls, [
+        "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64"
+    ]);
+    assert!(blank_res.get("cdkExpiresAtUnixUtc").is_none(), "{blank_res}");
+    assert!(blank_res.get("cdkExpired").is_none(), "{blank_res}");
+
+    // Valid CDK with MirrorChyan download info: still downloads same version from GitHub and reports UTC expiry.
+    let mut urls = Vec::new();
+    let mut logs = Vec::new();
+    let with_update = execute_with_log(&install.request_with_cdk("stable", raw_cdk), |url| {
+        urls.push(url.to_owned());
+        if url == expected_primary {
+            ok(&json!({"code": 0, "msg": "success", "data": {
+                "version_name": "v2.10.0",
+                "release_note": "Mirror更新说明",
+                "url": "https://mirrorchyan.com/dl/pkg.zip?sig=SIGNED_SECRET",
+                "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                "filesize": 123,
+                "cdk_expired_time": 1_800_000_000
+            }}))
+        } else if url == tag_url {
+            ok(&release("v2.10.0"))
+        } else {
+            panic!("unexpected URL: {url}");
+        }
+    }, &mut |line| logs.push(line.to_owned()));
+    assert_eq!(urls, [expected_primary, tag_url]);
+    assert_eq!(with_update["source"], "github");
+    assert_eq!(with_update["update"]["version"], "v2.10.0");
+    assert_eq!(with_update["cdkExpiresAtUnixUtc"], 1_800_000_000);
+    assert!(with_update.get("cdkExpired").is_none());
+    let serialized = with_update.to_string();
+    for forbidden in ["cdk-alpha", "SIGNED_SECRET", "mirrorchyan.com/dl"] {
+        assert!(!serialized.contains(forbidden), "{serialized}");
+        assert!(logs.iter().all(|line| !line.contains(forbidden)), "{logs:?}");
+    }
+
+    // Up-to-date with valid CDK still reports UTC expiry; non-positive expiry is omitted.
+    let up_to_date = execute(&install.request_with_cdk("stable", "valid-cdk"), |url| {
+        assert!(url.ends_with("&cdk=valid-cdk"), "{url}");
+        ok(&json!({"code": 0, "msg": "success", "data": {"version_name": "v2.9.0", "cdk_expired_time": 1_800_003_600}}))
+    });
+    assert_eq!(up_to_date["source"], "mirrorchyan");
+    assert!(up_to_date["update"].is_null());
+    assert_eq!(up_to_date["cdkExpiresAtUnixUtc"], 1_800_003_600);
+
+    let zero_expiry = execute(&install.request_with_cdk("stable", "valid-cdk"), |_| {
+        ok(&json!({"code": 0, "msg": "success", "data": {"version_name": "v2.9.0", "cdk_expired_time": 0}}))
+    });
+    assert!(zero_expiry.get("cdkExpiresAtUnixUtc").is_none(), "{zero_expiry}");
+
+    // Without mirrorchyan_rid, CDK is never sent to GitHub.
+    let github_only = Installation::new("v2.9.0");
+    let gh_res = execute(&github_only.request_with_cdk("stable", "secret-unused-cdk"), |url| {
+        assert_eq!(url, "https://api.github.com/repos/owner/repo/releases/latest");
+        assert!(!url.contains("secret-unused-cdk"));
+        ok(&release("v2.10.0"))
+    });
+    assert_eq!(gh_res["source"], "github");
+    assert_eq!(gh_res["update"]["version"], "v2.10.0");
+}
+
+#[test]
+fn mirrorchyan_error_codes_and_7001_expiry_work_for_update_available_and_up_to_date()
+{
+    let install = Installation::with_rid("v2.9.0", "SampleRid");
+    let cdk = "MySecretCdk-987654";
+    let primary_url = format!(
+        "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64&cdk={cdk}"
+    );
+    let backup_url = format!(
+        "https://mirrorchyan.net/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64&cdk={cdk}"
+    );
+    let tag_url = "https://api.github.com/repos/owner/repo/releases/tags/v2.10.0";
+    let latest_url = "https://api.github.com/repos/owner/repo/releases/latest";
+
+    let cases: &[(i64, &str, &str)] = &[
+        (1001, "INVALID_PARAMS", "参数不正确，请检查配置"),
+        (7001, "KEY_EXPIRED", "CDK 已过期，请续费或更换 CDK"),
+        (7002, "KEY_INVALID", "CDK 错误，请检查输入是否正确"),
+        (7003, "RESOURCE_QUOTA_EXHAUSTED", "CDK 今日下载次数已达上限"),
+        (7004, "KEY_MISMATCHED", "CDK 类型与资源不匹配"),
+        (7005, "KEY_BLOCKED", "CDK 已被封禁，请联系客服"),
+        (8002, "INVALID_OS", "系统参数错误"),
+        (8003, "INVALID_ARCH", "架构参数错误"),
+        (8004, "INVALID_CHANNEL", "更新通道参数错误"),
+        (1, "UNDIVIDED", "服务异常，请稍后重试"),
+        (-1, "INTERNAL", "服务器错误，请联系技术支持"),
+        (9999, "RATE_LIMITED", "未知错误 (9999): RATE_LIMITED"),
+    ];
+
+    for &(code, msg, expected_warning) in cases {
+        // (a) Update available -> downloads from GitHub + displays warning; 7001 without timestamp sets cdkExpired.
+        let with_update = execute(&install.request_with_cdk("stable", cdk), |url| match url {
+            u if u == primary_url => http(403, &json!({"code": code, "msg": msg, "data": {"version_name": "v2.10.0"}})),
+            u if u == backup_url => Err("backup offline".to_owned()),
+            u if u == tag_url => ok(&release("v2.10.0")),
+            _ => panic!("unexpected URL: {url}"),
+        });
+        assert_eq!(with_update["source"], "github", "code={code}: {with_update}");
+        assert_eq!(with_update["update"]["version"], "v2.10.0", "code={code}");
+        assert!(with_update["update"]["descriptor"].as_str().is_some(), "code={code}: GitHub download must stay available");
+        assert_eq!(with_update["warning"], expected_warning, "code={code}: {with_update}");
+        assert_eq!(with_update["cdkExpired"].as_bool().unwrap_or(false), code == 7001, "code={code}");
+
+        // (b) Up-to-date -> still displays warning; 7001 without timestamp sets cdkExpired.
+        let up_to_date = execute(&install.request_with_cdk("stable", cdk), |url| match url {
+            u if u == primary_url => http(403, &json!({"code": code, "msg": msg, "data": {"version_name": "v2.9.0"}})),
+            u if u == backup_url => Err("backup offline".to_owned()),
+            _ => panic!("unexpected URL: {url}"),
+        });
+        assert_eq!(up_to_date["source"], "mirrorchyan", "code={code}: {up_to_date}");
+        assert!(up_to_date["update"].is_null(), "code={code}");
+        assert_eq!(up_to_date["warning"], expected_warning, "code={code}: {up_to_date}");
+        assert_eq!(up_to_date["cdkExpired"].as_bool().unwrap_or(false), code == 7001, "code={code}");
+    }
+
+    // 7001 without version_name falls back to GitHub check and STILL reports warning + cdkExpired=true.
+    let expired_fallback = execute(&install.request_with_cdk("stable", cdk), |url| match url {
+        u if u == primary_url || u == backup_url => http(403, &json!({"code": 7001, "msg": "KEY_EXPIRED"})),
+        u if u == latest_url => ok(&release("v2.10.0")),
+        _ => panic!("unexpected URL: {url}"),
+    });
+    assert_eq!(expired_fallback["source"], "github");
+    assert_eq!(expired_fallback["update"]["version"], "v2.10.0");
+    assert_eq!(expired_fallback["warning"], "CDK 已过期，请续费或更换 CDK");
+    assert_eq!(expired_fallback["cdkExpired"], true);
+
+    // Unknown error code echoing the submitted CDK (raw or segment) must scrub msg and never leak CDK.
+    let echoed = execute(&install.request_with_cdk("stable", cdk), |url| match url {
+        u if u == primary_url => http(403, &json!({
+            "code": 9999,
+            "msg": format!("failed for {cdk}"),
+            "data": {"version_name": "v2.9.0"}
+        })),
+        u if u == backup_url => Err("backup offline".to_owned()),
+        _ => panic!("unexpected URL: {url}"),
+    });
+    assert_eq!(echoed["warning"], "未知错误 (9999)", "{echoed}");
+    assert!(!echoed.to_string().contains(cdk));
+    assert!(!echoed.to_string().contains("987654"));
 }
