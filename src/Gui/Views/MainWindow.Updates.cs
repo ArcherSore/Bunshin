@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Input;
-using System.Windows.Threading;
 using Gui.Infrastructure;
 using Gui.Settings;
 using Updates;
@@ -24,7 +23,7 @@ public partial class MainWindow
     private long _cdkRevision;
     private DateTimeOffset? _cdkExpiresAtUtc;
     private bool _cdkExpired;
-    private readonly DispatcherTimer _cdkExpiryTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private ITimer? _cdkExpiryTimer;
     private readonly SlowDownloadMonitor _slowDownload;
     // The running download attempt was started without a CDK, so it comes from GitHub.
     private bool _downloadingWithoutCdk;
@@ -124,7 +123,6 @@ public partial class MainWindow
         UpdateDialog.OtherChannelButton.Click += OtherChannel_Click;
         _settings.UpdateChannelChanged += OnUpdateChannelChanged;
         _settings.MirrorChyanCdkChanged += OnMirrorChyanCdkChanged;
-        _cdkExpiryTimer.Tick += (_, _) => RefreshCdkExpiryDisplay();
         RegisterCdkTelemetryRedaction(_settings.MirrorChyanCdkValue);
 
         _settings.CurrentVersion.Text = _projectPlan?.ProjectVersion ?? "—";
@@ -560,8 +558,9 @@ public partial class MainWindow
         ClearCdkExpiry();
         _settings.MirrorChyanCdk.Status = "";
         // MXU: entering a CDK during a GitHub download stops it and re-checks, so Mirror酱 can take over.
+        // Skip once the download is already cancelling so a manual cancel cannot be revived before the engine exits.
         if (_downloadingWithoutCdk && cdk.Length > 0 && HasMirrorChyanRid && !_exitInProgress
-            && _updateCancellation is { } download) {
+            && _updateCancellation is { IsCancellationRequested: false } download) {
             _sourceSwitchRequested = true;
             download.Cancel();
             UpdateUpdaterControls();
@@ -591,29 +590,42 @@ public partial class MainWindow
     }
 
     // Matches MFAAvalonia's UpdateCdkExpireDisplay rules (days / hours / >=2m minutes / <2m seconds / expired).
-    internal static (bool Visible, string Text, SettingsValueTone Tone, bool RunCountdown) FormatCdkExpiry(
+    internal static (bool Visible, string Text, SettingsValueTone Tone, TimeSpan? NextRefresh) FormatCdkExpiry(
         DateTimeOffset? expiresAtUtc, bool expired, DateTimeOffset nowUtc)
     {
         if (expired) {
-            return (true, "CDK 已过期，请续费后重试", SettingsValueTone.Error, false);
+            return (true, "CDK 已过期，请续费后重试", SettingsValueTone.Error, null);
         }
         if (expiresAtUtc is null) {
-            return (false, "", SettingsValueTone.Muted, false);
+            return (false, "", SettingsValueTone.Muted, null);
         }
-        var remaining = (long)Math.Floor((expiresAtUtc.Value - nowUtc).TotalSeconds);
+        var delta = expiresAtUtc.Value - nowUtc;
+        var remaining = (long)Math.Floor(delta.TotalSeconds);
         if (remaining <= 0) {
-            return (true, "CDK 已过期，请续费后重试", SettingsValueTone.Error, false);
+            return (true, "CDK 已过期，请续费后重试", SettingsValueTone.Error, null);
+        }
+        // Re-check at the next displayed unit boundary, capped at 1 minute so clock/sleep jumps stay accurate.
+        static TimeSpan NextRefreshAfter(TimeSpan delta, long boundarySeconds)
+        {
+            var untilBoundary = delta - TimeSpan.FromSeconds(boundarySeconds) + TimeSpan.FromMilliseconds(1);
+            if (untilBoundary < TimeSpan.FromMilliseconds(1)) {
+                untilBoundary = TimeSpan.FromMilliseconds(1);
+            }
+            return untilBoundary > TimeSpan.FromMinutes(1) ? TimeSpan.FromMinutes(1) : untilBoundary;
         }
         if (remaining >= 86400) {
-            return (true, $"CDK 还有 {remaining / 86400} 天过期", SettingsValueTone.Success, false);
+            var days = remaining / 86400;
+            return (true, $"CDK 还有 {days} 天过期", SettingsValueTone.Success, NextRefreshAfter(delta, days * 86400));
         }
         if (remaining >= 3600) {
-            return (true, $"CDK 还有 {remaining / 3600} 小时过期", SettingsValueTone.Warning, true);
+            var hours = remaining / 3600;
+            return (true, $"CDK 还有 {hours} 小时过期", SettingsValueTone.Warning, NextRefreshAfter(delta, hours * 3600));
         }
         if (remaining >= 120) {
-            return (true, $"CDK 还有 {remaining / 60} 分钟过期", SettingsValueTone.Warning, true);
+            var minutes = remaining / 60;
+            return (true, $"CDK 还有 {minutes} 分钟过期", SettingsValueTone.Warning, NextRefreshAfter(delta, minutes * 60));
         }
-        return (true, $"CDK 还有 {remaining} 秒过期", SettingsValueTone.Warning, true);
+        return (true, $"CDK 还有 {remaining} 秒过期", SettingsValueTone.Warning, NextRefreshAfter(delta, remaining));
     }
 
     private void RefreshCdkExpiryDisplay()
@@ -622,19 +634,24 @@ public partial class MainWindow
             _settings.MirrorChyanCdkExpiry.IsVisible = false;
             _settings.MirrorChyanCdkExpiry.Text = "";
             _settings.MirrorChyanCdkExpiry.Tone = SettingsValueTone.Muted;
-            _cdkExpiryTimer.Stop();
+            _cdkExpiryTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             return;
         }
-        var (visible, text, tone, runCountdown) = FormatCdkExpiry(_cdkExpiresAtUtc, _cdkExpired, _scheduleClock.GetUtcNow());
+        var (visible, text, tone, nextRefresh) = FormatCdkExpiry(_cdkExpiresAtUtc, _cdkExpired, _scheduleClock.GetUtcNow());
         _settings.MirrorChyanCdkExpiry.Text = text;
         _settings.MirrorChyanCdkExpiry.Tone = tone;
         _settings.MirrorChyanCdkExpiry.IsVisible = visible;
-        if (runCountdown && !_allowClose) {
-            if (!_cdkExpiryTimer.IsEnabled) {
-                _cdkExpiryTimer.Start();
-            }
+        if (nextRefresh is { } delay && !_allowClose) {
+            _cdkExpiryTimer ??= _scheduleClock.CreateTimer(
+                _ => _ = Dispatcher.InvokeAsync(() => {
+                    if (!_allowClose) {
+                        RefreshCdkExpiryDisplay();
+                    }
+                }),
+                null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            _cdkExpiryTimer.Change(delay, Timeout.InfiniteTimeSpan);
         } else {
-            _cdkExpiryTimer.Stop();
+            _cdkExpiryTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         }
     }
 

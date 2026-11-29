@@ -296,6 +296,53 @@ internal static partial class SelfTestRunner
             ClickOnboarding(window, "CancelDownloadButton");
             RequireStoppedByUser("重查中手动取消");
             Require(prepares.Count == 7, "重查中手动取消后不得继续下载。");
+
+            // 5. Manual cancel during a GitHub download wins even if the user closes the dialog and enters a CDK
+            //    before the old engine process finishes exiting: no re-check and no new download may start.
+            NextCheck().SetResult(GitHubUpdate());
+            CommitCdkInput(cdkBox, "");
+            PumpUntil(() => checkCdks.Count == 11 && checkAction.IsEnabled, "空闲时清空 CDK 应重查一次。");
+            ClickOnboarding(window, "CloseUpdateButton");
+            github = StartGitHubDownload();
+            var checkCountBeforeCancel = checkCdks.Count;
+            var prepareCountBeforeCancel = prepares.Count;
+            ClickOnboarding(window, "UpdateNavigationItem");
+            ClickOnboarding(window, "CancelDownloadButton");
+            Require(github.Cancellation.IsCancellationRequested, "手动取消应取消正在运行的 GitHub 下载。");
+            ClickOnboarding(window, "CloseUpdateButton");
+            // Keep a check result ready so a buggy source-switch revival actually runs and triggers a new download.
+            NextCheck().SetResult(new EngineCheckResult("1.0.0", new EngineUpdate("2.1.0", "2.1 说明", "mirror-2.1"),
+                UpdateSource.MirrorChyan));
+            CommitCdkInput(cdkBox, "LATE-CDK-5555");
+            github.Result.SetCanceled();
+            DrainDispatcher();
+            RequireStoppedByUser("手动取消后旧进程退出前填入 CDK");
+            Require(checkCdks.Count == checkCountBeforeCancel && prepares.Count == prepareCountBeforeCancel,
+                $"手动取消优先，旧进程退出后不得自动重查或续办下载：checks={checkCdks.Count}/{checkCountBeforeCancel} prepares={prepares.Count}/{prepareCountBeforeCancel}");
+            checks.Clear();
+
+            // 6. Entering CDK -> manual cancel -> editing CDK again before the old engine exits must still stay cancelled.
+            NextCheck().SetResult(GitHubUpdate());
+            CommitCdkInput(cdkBox, "");
+            PumpUntil(() => checkCdks.Count == checkCountBeforeCancel + 1 && checkAction.IsEnabled, "空闲时清空 CDK 应重查一次。");
+            ClickOnboarding(window, "CloseUpdateButton");
+            github = StartGitHubDownload();
+            var checkCountCase6 = checkCdks.Count;
+            var prepareCountCase6 = prepares.Count;
+            CommitCdkInput(cdkBox, "EARLY-CDK-6666");
+            PumpUntil(() => github.Cancellation.IsCancellationRequested, "下载中填入 CDK 应停止当前下载。");
+            ClickOnboarding(window, "UpdateNavigationItem");
+            ClickOnboarding(window, "CancelDownloadButton");
+            ClickOnboarding(window, "CloseUpdateButton");
+            NextCheck().SetResult(new EngineCheckResult("1.0.0", new EngineUpdate("2.1.0", "2.1 说明", "mirror-2.1"),
+                UpdateSource.MirrorChyan));
+            CommitCdkInput(cdkBox, "LATE-CDK-7777");
+            github.Result.SetCanceled();
+            DrainDispatcher();
+            RequireStoppedByUser("换源途中手动取消后再改 CDK");
+            Require(checkCdks.Count == checkCountCase6 && prepares.Count == prepareCountCase6,
+                $"换源途中手动取消后再改 CDK 仍不得自动重查或续办下载：checks={checkCdks.Count}/{checkCountCase6} prepares={prepares.Count}/{prepareCountCase6}");
+            checks.Clear();
         }, beforeLoad: directory => EditInterface(directory, root => root["mirrorchyan_rid"] = "SampleRid"),
             checkForUpdate: (_, cdk, cancellation) => {
                 checkCdks.Add(cdk);

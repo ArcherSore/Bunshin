@@ -479,11 +479,6 @@ fn mirrorchyan_no_download_update(version_name: &str, release_note: Option<&str>
     })
 }
 
-fn is_cdk_error(code: i64) -> bool
-{
-    matches!(code, 7001..=7005)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn fallback_github_check(
     project: &Project, current: &Version, channel: Channel, reason: &str, mirrorchyan_code: Option<i64>,
@@ -512,31 +507,27 @@ fn check_mirrorchyan(
             project, current, channel, "request_failed", None, None, CdkStatus::default(), fetch_http, log,
         );
     };
+    let warning = (parsed.code != 0).then(|| mirrorchyan_error_message(parsed.code, parsed.msg.as_deref(), cdk));
+    let cdk_status = CdkStatus::from_response(&parsed, cdk);
     if parsed.code == 8001 {
         return fallback_github_check(
-            project, current, channel, "resource_not_found", Some(parsed.code), None, CdkStatus::default(),
+            project, current, channel, "resource_not_found", Some(parsed.code), warning, cdk_status,
             fetch_http, log,
         );
     }
-    let cdk_status = CdkStatus::from_response(&parsed, cdk);
     let version_name = parsed.data.as_ref().and_then(|d| d.version_name.as_deref())
         .map(str::trim).filter(|s| !s.is_empty());
     let Some(version_name) = version_name else {
         let reason = if parsed.code != 0 { "error_without_version" } else { "unparseable_version" };
-        let warning = is_cdk_error(parsed.code)
-            .then(|| mirrorchyan_error_message(parsed.code, parsed.msg.as_deref(), cdk));
         return fallback_github_check(
             project, current, channel, reason, Some(parsed.code), warning, cdk_status, fetch_http, log,
         );
     };
     let Some(target) = Version::parse(version_name) else {
-        let warning = is_cdk_error(parsed.code)
-            .then(|| mirrorchyan_error_message(parsed.code, parsed.msg.as_deref(), cdk));
         return fallback_github_check(
             project, current, channel, "unparseable_version", Some(parsed.code), warning, cdk_status, fetch_http, log,
         );
     };
-    let warning = (parsed.code != 0).then(|| mirrorchyan_error_message(parsed.code, parsed.msg.as_deref(), cdk));
     let release_note = parsed.data.as_ref().and_then(|d| d.release_note.as_deref());
     if target <= *current {
         log(&format!("check source=mirrorchyan status=up_to_date target={version_name} mirrorchyan_code={}", parsed.code));

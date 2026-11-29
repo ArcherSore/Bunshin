@@ -261,7 +261,7 @@ internal static partial class SelfTestRunner
         LaunchCommand? launchCommand = null,
         Func<ProjectPlanModule, Func<MaaFrameworkOptions>, bool, Task>? prepareEnvironment = null,
         TimeProvider? scheduleClock = null, Themes.ThemeService? themeService = null,
-        bool checkOnStartup = false, GuiTelemetry? telemetry = null)
+        bool checkOnStartup = false, GuiTelemetry? telemetry = null, Action<Uri>? openExternalLink = null)
     {
         var projectDirectory = CreateProjectFixture(directory);
         beforeLoad?.Invoke(projectDirectory);
@@ -277,7 +277,7 @@ internal static partial class SelfTestRunner
             installUpdate ?? (_ => Task.CompletedTask),
             projectDirectory, checkForUpdate ?? OfflineUpdateCheck, prepareEnvironment: prepareEnvironment, prepareUpdate: prepareUpdate,
             autostart: InertAutostart(), launchCommand: launchCommand, telemetry: telemetry, scheduleClock: scheduleClock,
-            themeService: themeService);
+            themeService: themeService, openExternalLink: openExternalLink);
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var loaded = typeof(MainWindow).GetMethod("MainWindow_Loaded", flags)!;
         window.Loaded -= (RoutedEventHandler)loaded.CreateDelegate(typeof(RoutedEventHandler), window);
