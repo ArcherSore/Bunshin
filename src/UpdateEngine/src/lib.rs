@@ -56,6 +56,8 @@ struct Request
     installation: String,
     #[serde(default)]
     channel: Channel,
+    #[serde(default)]
+    cdk: Option<String>,
 }
 
 /// The Release asset that carries a project's Windows x64 package.
@@ -95,6 +97,28 @@ struct MirrorChyanData
     version_name: Option<String>,
     #[serde(default)]
     release_note: Option<String>,
+    #[serde(default)]
+    cdk_expired_time: Option<i64>,
+}
+
+const MAX_UNIX_UTC_SECONDS: i64 = 253_402_300_799;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct CdkStatus
+{
+    expires_at_unix_utc: Option<i64>,
+    expired: bool,
+}
+
+impl CdkStatus
+{
+    fn from_response(parsed: &MirrorChyanResponse, cdk: Option<&str>) -> Self
+    {
+        let expires_at_unix_utc = cdk
+            .and_then(|_| parsed.data.as_ref().and_then(|data| data.cdk_expired_time))
+            .filter(|&seconds| seconds > 0 && seconds <= MAX_UNIX_UTC_SECONDS);
+        Self { expires_at_unix_utc, expired: parsed.code == 7001 }
+    }
 }
 
 #[derive(Deserialize)]
@@ -167,20 +191,23 @@ fn check(
     let project: Project = serde_json::from_str(source.trim_start_matches('\u{feff}'))
         .map_err(|_| invalid_source())?;
     let current = Version::parse(&project.version).ok_or_else(invalid_source)?;
+    let cdk = request.cdk.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let rid = match project.mirrorchyan_rid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(value) => Some(valid_rid(value).ok_or_else(invalid_source)?),
         None => None,
     };
     if let Some(rid) = rid {
-        return check_mirrorchyan(&project, rid, &current, request.channel, &mut fetch_http, log);
+        return check_mirrorchyan(&project, rid, &current, request.channel, cdk, &mut fetch_http, log);
     }
     let repository = project.github.as_deref().and_then(repository).ok_or_else(invalid_source)?;
     let update = check_github(&repository, &project.name, &current, request.channel, &mut fetch_http, log)?;
     log(&format!("check source=github target={}", update_version_label(update.as_ref())));
-    Ok(check_result(&project.version, "github", update, None))
+    Ok(check_result(&project.version, "github", update, None, CdkStatus::default()))
 }
 
-fn check_result(current_version: &str, source: &str, update: Option<Value>, warning: Option<String>) -> Value
+fn check_result(
+    current_version: &str, source: &str, update: Option<Value>, warning: Option<String>, cdk_status: CdkStatus,
+) -> Value
 {
     let mut object = serde_json::Map::new();
     object.insert("protocolVersion".to_owned(), json!(1));
@@ -191,6 +218,12 @@ fn check_result(current_version: &str, source: &str, update: Option<Value>, warn
     object.insert("update".to_owned(), update.unwrap_or(Value::Null));
     if let Some(warning) = warning.filter(|text| !text.is_empty()) {
         object.insert("warning".to_owned(), json!(warning));
+    }
+    if let Some(seconds) = cdk_status.expires_at_unix_utc {
+        object.insert("cdkExpiresAtUnixUtc".to_owned(), json!(seconds));
+    }
+    if cdk_status.expired {
+        object.insert("cdkExpired".to_owned(), json!(true));
     }
     Value::Object(object)
 }
@@ -209,36 +242,58 @@ fn valid_rid(value: &str) -> Option<&str>
     Some(value)
 }
 
-fn mirrorchyan_url(host: &str, rid: &str, channel: Channel) -> String
+fn mirrorchyan_url(host: &str, rid: &str, channel: Channel, cdk: Option<&str>) -> String
 {
     let mut url = Url::parse(&format!("https://{host}/api/resources")).expect("valid static MirrorChyan URL");
     url.path_segments_mut().expect("hierarchical URL").extend([rid, "latest"]);
-    url.query_pairs_mut()
-        .append_pair("user_agent", MIRRORCHYAN_USER_AGENT)
-        .append_pair("channel", channel.as_str())
-        .append_pair("os", MIRRORCHYAN_OS)
-        .append_pair("arch", MIRRORCHYAN_ARCH);
+    {
+        let mut query = url.query_pairs_mut();
+        query
+            .append_pair("user_agent", MIRRORCHYAN_USER_AGENT)
+            .append_pair("channel", channel.as_str())
+            .append_pair("os", MIRRORCHYAN_OS)
+            .append_pair("arch", MIRRORCHYAN_ARCH);
+        if let Some(value) = cdk {
+            query.append_pair("cdk", value);
+        }
+    }
     url.into()
 }
 
-fn sanitize_log_detail(detail: &str) -> &str
+fn sanitize_log_detail(detail: &str) -> String
 {
     let trimmed = detail.trim();
-    if trimmed.is_empty() || trimmed.contains("://") || trimmed.contains('?')
-        || trimmed.contains('\r') || trimmed.contains('\n') {
-        return "transport_error";
+    if let Some(rest) = trimmed.strip_prefix("curl(")
+        && let Some(end) = rest.find(')')
+        && !rest[..end].is_empty()
+        && rest[..end].bytes().all(|b| b.is_ascii_digit()) {
+        return format!("curl({})", &rest[..end]);
     }
-    trimmed
+    if let Some(code) = trimmed.strip_prefix("http=")
+        && !code.is_empty()
+        && code.bytes().all(|b| b.is_ascii_digit()) {
+        return format!("http={code}");
+    }
+    match trimmed {
+        "oversized_response" => "oversized_response".to_owned(),
+        "non_json_response" => "non_json_response".to_owned(),
+        "check timeout exceeded" | "timeout" => "timeout".to_owned(),
+        _ if trimmed.contains("HTTPS") => "https_required".to_owned(),
+        _ if trimmed.contains("大小限制") => "oversized_response".to_owned(),
+        _ if trimmed.contains("UTF-8") => "invalid_utf8".to_owned(),
+        _ if trimmed.contains("请求地址无效") => "invalid_url".to_owned(),
+        _ => "transport_error".to_owned(),
+    }
 }
 
 fn fetch_mirrorchyan(
-    rid: &str, channel: Channel,
+    rid: &str, channel: Channel, cdk: Option<&str>,
     fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>, log: &mut dyn FnMut(&str),
 ) -> Option<MirrorChyanResponse>
 {
     let mut last_response: Option<MirrorChyanResponse> = None;
     for host in MIRRORCHYAN_HOSTS {
-        let url = mirrorchyan_url(host, rid, channel);
+        let url = mirrorchyan_url(host, rid, channel, cdk);
         let http = match fetch_http(&url) {
             Ok(response) => response,
             Err(err) => {
@@ -271,16 +326,41 @@ fn fetch_mirrorchyan(
     last_response
 }
 
-fn sanitize_server_msg(msg: &str) -> Option<String>
+fn sanitize_server_msg(msg: &str, cdk: Option<&str>) -> Option<String>
 {
     let trimmed = msg.trim();
-    if trimmed.is_empty() || trimmed.contains("://") || trimmed.contains('?') {
+    if trimmed.is_empty() || trimmed.len() > 80 || trimmed.chars().any(char::is_control) {
         return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for forbidden in ["://", "?", "&", "=", "/", "\\", "http:", "https:"] {
+        if lower.contains(forbidden) {
+            return None;
+        }
+    }
+    for keyword in ["cdk", "token", "secret", "sig", "sign", "signature", "password", "bearer", "authorization"] {
+        if lower.contains(keyword) {
+            return None;
+        }
+    }
+    if let Some(secret) = cdk.map(str::trim).filter(|s| !s.is_empty()) {
+        if lower.contains(&secret.to_ascii_lowercase()) {
+            return None;
+        }
+        let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+        if !encoded.is_empty() && lower.contains(&encoded.to_ascii_lowercase()) {
+            return None;
+        }
+        for segment in secret.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if segment.len() >= 4 && lower.contains(&segment.to_ascii_lowercase()) {
+                return None;
+            }
+        }
     }
     Some(trimmed.to_owned())
 }
 
-fn mirrorchyan_error_message(code: i64, msg: Option<&str>) -> String
+fn mirrorchyan_error_message(code: i64, msg: Option<&str>, cdk: Option<&str>) -> String
 {
     match code {
         1001 => "参数不正确，请检查配置".to_owned(),
@@ -295,7 +375,7 @@ fn mirrorchyan_error_message(code: i64, msg: Option<&str>) -> String
         8004 => "更新通道参数错误".to_owned(),
         1 => "服务异常，请稍后重试".to_owned(),
         c if c < 0 => "服务器错误，请联系技术支持".to_owned(),
-        other => match msg.and_then(sanitize_server_msg) {
+        other => match msg.and_then(|value| sanitize_server_msg(value, cdk)) {
             Some(detail) => format!("未知错误 ({other}): {detail}"),
             None => format!("未知错误 ({other})"),
         },
@@ -366,7 +446,7 @@ fn is_cdk_error(code: i64) -> bool
 #[allow(clippy::too_many_arguments)]
 fn fallback_github_check(
     project: &Project, current: &Version, channel: Channel, reason: &str, mirrorchyan_code: Option<i64>,
-    warning: Option<String>, fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>,
+    warning: Option<String>, cdk_status: CdkStatus, fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>,
     log: &mut dyn FnMut(&str),
 ) -> Result<Value, CheckError>
 {
@@ -378,47 +458,54 @@ fn fallback_github_check(
         .ok_or_else(|| ("invalid_source", "Project Interface 未提供有效的更新来源。".to_owned()))?;
     let update = check_github(&repository, &project.name, current, channel, fetch_http, log)?;
     log(&format!("check source=github target={}", update_version_label(update.as_ref())));
-    Ok(check_result(&project.version, "github", update, warning))
+    Ok(check_result(&project.version, "github", update, warning, cdk_status))
 }
 
 fn check_mirrorchyan(
-    project: &Project, rid: &str, current: &Version, channel: Channel,
+    project: &Project, rid: &str, current: &Version, channel: Channel, cdk: Option<&str>,
     fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>, log: &mut dyn FnMut(&str),
 ) -> Result<Value, CheckError>
 {
-    let Some(parsed) = fetch_mirrorchyan(rid, channel, fetch_http, log) else {
-        return fallback_github_check(project, current, channel, "request_failed", None, None, fetch_http, log);
+    let Some(parsed) = fetch_mirrorchyan(rid, channel, cdk, fetch_http, log) else {
+        return fallback_github_check(
+            project, current, channel, "request_failed", None, None, CdkStatus::default(), fetch_http, log,
+        );
     };
     if parsed.code == 8001 {
         return fallback_github_check(
-            project, current, channel, "resource_not_found", Some(parsed.code), None, fetch_http, log,
+            project, current, channel, "resource_not_found", Some(parsed.code), None, CdkStatus::default(),
+            fetch_http, log,
         );
     }
+    let cdk_status = CdkStatus::from_response(&parsed, cdk);
     let version_name = parsed.data.as_ref().and_then(|d| d.version_name.as_deref())
         .map(str::trim).filter(|s| !s.is_empty());
     let Some(version_name) = version_name else {
         let reason = if parsed.code != 0 { "error_without_version" } else { "unparseable_version" };
-        let warning = is_cdk_error(parsed.code).then(|| mirrorchyan_error_message(parsed.code, parsed.msg.as_deref()));
+        let warning = is_cdk_error(parsed.code)
+            .then(|| mirrorchyan_error_message(parsed.code, parsed.msg.as_deref(), cdk));
         return fallback_github_check(
-            project, current, channel, reason, Some(parsed.code), warning, fetch_http, log,
+            project, current, channel, reason, Some(parsed.code), warning, cdk_status, fetch_http, log,
         );
     };
     let Some(target) = Version::parse(version_name) else {
-        let warning = is_cdk_error(parsed.code).then(|| mirrorchyan_error_message(parsed.code, parsed.msg.as_deref()));
+        let warning = is_cdk_error(parsed.code)
+            .then(|| mirrorchyan_error_message(parsed.code, parsed.msg.as_deref(), cdk));
         return fallback_github_check(
-            project, current, channel, "unparseable_version", Some(parsed.code), warning, fetch_http, log,
+            project, current, channel, "unparseable_version", Some(parsed.code), warning, cdk_status, fetch_http, log,
         );
     };
-    let warning = (parsed.code != 0).then(|| mirrorchyan_error_message(parsed.code, parsed.msg.as_deref()));
+    let warning = (parsed.code != 0).then(|| mirrorchyan_error_message(parsed.code, parsed.msg.as_deref(), cdk));
     let release_note = parsed.data.as_ref().and_then(|d| d.release_note.as_deref());
     if target <= *current {
         log(&format!("check source=mirrorchyan status=up_to_date target={version_name} mirrorchyan_code={}", parsed.code));
-        return Ok(check_result(&project.version, "mirrorchyan", None, warning));
+        return Ok(check_result(&project.version, "mirrorchyan", None, warning, cdk_status));
     }
     let Some(repository) = project.github.as_deref().and_then(repository) else {
         log(&format!("check source=mirrorchyan fallback=no_download reason=invalid_github_repository target={version_name}"));
         return Ok(check_result(
-            &project.version, "mirrorchyan", Some(mirrorchyan_no_download_update(version_name, release_note)), warning,
+            &project.version, "mirrorchyan", Some(mirrorchyan_no_download_update(version_name, release_note)),
+            warning, cdk_status,
         ));
     };
     match fetch_github_same_tag(&repository, &project.name, version_name, &target, fetch_http) {
@@ -428,23 +515,24 @@ fn check_mirrorchyan(
             }
             log(&format!("check source=github reason=mirrorchyan_version_github_package target={version_name} mirrorchyan_code={}",
                 parsed.code));
-            Ok(check_result(&project.version, "github", Some(update), warning))
+            Ok(check_result(&project.version, "github", Some(update), warning, cdk_status))
         }
         TagLookup::TagNotFound => {
             log(&format!("check fallback=github reason=github_tag_not_found http=404 target={version_name}"));
             fallback_github_after_missing_tag(project, &repository, current, channel, version_name, release_note,
-                warning, fetch_http, log)
+                warning, cdk_status, fetch_http, log)
         }
         TagLookup::MissingPackage => {
             log(&format!("check fallback=github reason=missing_compatible_package target={version_name}"));
             fallback_github_after_missing_tag(project, &repository, current, channel, version_name, release_note,
-                warning, fetch_http, log)
+                warning, cdk_status, fetch_http, log)
         }
         TagLookup::Unreachable(detail) => {
             log(&format!("check source=mirrorchyan fallback=no_download reason=github_unreachable detail={} target={version_name}",
                 sanitize_log_detail(&detail)));
             Ok(check_result(
-                &project.version, "mirrorchyan", Some(mirrorchyan_no_download_update(version_name, release_note)), warning,
+                &project.version, "mirrorchyan", Some(mirrorchyan_no_download_update(version_name, release_note)),
+                warning, cdk_status,
             ))
         }
     }
@@ -453,19 +541,20 @@ fn check_mirrorchyan(
 #[allow(clippy::too_many_arguments)]
 fn fallback_github_after_missing_tag(
     project: &Project, repository: &str, current: &Version, channel: Channel,
-    version_name: &str, release_note: Option<&str>, warning: Option<String>,
+    version_name: &str, release_note: Option<&str>, warning: Option<String>, cdk_status: CdkStatus,
     fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>, log: &mut dyn FnMut(&str),
 ) -> Result<Value, CheckError>
 {
     match check_github(repository, &project.name, current, channel, fetch_http, log) {
         Ok(update) => {
             log(&format!("check source=github target={}", update_version_label(update.as_ref())));
-            Ok(check_result(&project.version, "github", update, warning))
+            Ok(check_result(&project.version, "github", update, warning, cdk_status))
         }
         Err(("network_error", _)) => {
             log(&format!("check source=mirrorchyan fallback=no_download reason=github_unreachable target={version_name}"));
             Ok(check_result(
-                &project.version, "mirrorchyan", Some(mirrorchyan_no_download_update(version_name, release_note)), warning,
+                &project.version, "mirrorchyan", Some(mirrorchyan_no_download_update(version_name, release_note)),
+                warning, cdk_status,
             ))
         }
         Err(err) => Err(err),

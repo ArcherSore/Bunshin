@@ -19,6 +19,8 @@ struct Request
     descriptor: String,
     #[serde(default)]
     channel: Channel,
+    #[serde(default)]
+    cdk: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -54,15 +56,17 @@ fn run(
 ) -> Result<Value, String>
 {
     if request.len() > MAX_MESSAGE_BYTES { return Err("更新命令过大。".into()); }
-    let request: Request = serde_json::from_str(request).map_err(|e| e.to_string())?;
-    let _ = request.channel;
+    let request: Request = serde_json::from_str(request).map_err(|_| "无效准备命令。".to_owned())?;
+    let _ = (request.channel, request.cdk);
     if request.protocol_version != 1 || request.operation != "prepare" { return Err("无效准备命令。".into()); }
-    let descriptor: Descriptor = serde_json::from_str(&request.descriptor).map_err(|e| e.to_string())?;
+    let descriptor: Descriptor = serde_json::from_str(&request.descriptor)
+        .map_err(|_| "更新候选失效，请重新检查。".to_owned())?;
     let root = Path::new(&request.installation);
     files::installation(root)?;
     let project: Project = serde_json::from_str(fs::read_to_string(root.join("interface.json"))
         .map_err(|e| e.to_string())?.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
-    let url = url::Url::parse(&descriptor.download_url).map_err(|e| e.to_string())?;
+    let url = url::Url::parse(&descriptor.download_url)
+        .map_err(|_| "更新候选失效，请重新检查。".to_owned())?;
     let target = Version::parse(&descriptor.tag).ok_or("候选版本无效。")?;
     if descriptor.schema != 1
         || project.github.as_deref().and_then(repository).as_deref() != Some(&descriptor.repository)

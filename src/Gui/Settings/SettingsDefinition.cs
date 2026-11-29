@@ -6,7 +6,7 @@ namespace Gui.Settings;
 
 internal enum SettingsItemKind
 {
-    Toggle, Choice, Action, Info, About
+    Toggle, Choice, Action, Info, About, MaskedInput
 }
 
 internal sealed record SettingsDefinition
@@ -62,6 +62,18 @@ internal sealed record SettingsDefinition
                             throw new InvalidDataException($"Settings info {item.Id} 缺少展示内容。");
                         }
                         break;
+                    case SettingsItemKind.MaskedInput:
+                        Require(item.Title, $"{item.Id}.title");
+                        Require(item.InputKey, $"{item.Id}.inputKey");
+                        if (item.LinkText is not null || item.LinkUrl is not null) {
+                            Require(item.LinkText, $"{item.Id}.linkText");
+                            Require(item.LinkUrl, $"{item.Id}.linkUrl");
+                            if (!Uri.TryCreate(item.LinkUrl, UriKind.Absolute, out var uri)
+                                || uri.Scheme is not ("https" or "http")) {
+                                throw new InvalidDataException($"Settings maskedInput {item.Id} 的 linkUrl 无效。");
+                            }
+                        }
+                        break;
                 }
                 if (item.Type != SettingsItemKind.About && item.Icon is null) {
                     throw new InvalidDataException($"Settings Definition 缺少 {item.Id}.icon。");
@@ -70,7 +82,10 @@ internal sealed record SettingsDefinition
                     || item.Type != SettingsItemKind.Choice && item.ChoiceKey is not null
                     || item.Type != SettingsItemKind.Action
                         && (item.ActionId is not null || item.ButtonText is not null)
-                    || item.Type is not (SettingsItemKind.Info or SettingsItemKind.About) && item.ValueKey is not null) {
+                    || item.Type is not (SettingsItemKind.Info or SettingsItemKind.About) && item.ValueKey is not null
+                    || item.Type != SettingsItemKind.MaskedInput
+                        && (item.InputKey is not null || item.Placeholder is not null
+                            || item.LinkText is not null || item.LinkUrl is not null)) {
                     throw new InvalidDataException($"Settings item {item.Id} 包含不属于 {item.Type} 的绑定字段。");
                 }
             }
@@ -119,4 +134,8 @@ internal sealed record SettingsItemDefinition
     public string? ActionId { get; init; }
     public string? ButtonText { get; init; }
     public string? ValueKey { get; init; }
+    public string? InputKey { get; init; }
+    public string? Placeholder { get; init; }
+    public string? LinkText { get; init; }
+    public string? LinkUrl { get; init; }
 }

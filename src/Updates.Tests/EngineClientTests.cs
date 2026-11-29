@@ -145,6 +145,76 @@ internal static class EngineClientTests
                 throw new Exception($"Invalid MirrorChyan check field accepted: {mode}");
             } catch (InvalidDataException) { }
         }
+        await VerifyCdkProtocolAsync();
+    }
+
+    private static async Task VerifyCdkProtocolAsync()
+    {
+        const string secretCdk = "Secret-CDK+1=2&3";
+        const string signedToken = "SignedToken_999";
+
+        // CDK passes exclusively via stdin (trimmed), never via CLI args; UTC expiry is parsed cleanly.
+        var withCdk = await new UpdateEngineClient(FixtureStart("check-cdk"))
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None, $"  {secretCdk}  ");
+        if (withCdk.CdkExpiresAtUtc != DateTimeOffset.FromUnixTimeSeconds(1_800_000_000) || withCdk.CdkExpired) {
+            throw new Exception($"CDK UTC expiry was not preserved: {withCdk}");
+        }
+
+        // Blank CDK is omitted from stdin JSON.
+        var blankCdk = await new UpdateEngineClient(FixtureStart("check-no-cdk"))
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None, "   ");
+        if (blankCdk.CdkExpiresAtUtc is not null || blankCdk.CdkExpired) {
+            throw new Exception($"Blank CDK should have no expiry: {blankCdk}");
+        }
+
+        // 7001 cdkExpired=true works without a timestamp.
+        var expiredOnly = await new UpdateEngineClient(FixtureStart("cdk-expired-only"))
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None, secretCdk);
+        if (!expiredOnly.CdkExpired || expiredOnly.CdkExpiresAtUtc is not null) {
+            throw new Exception($"cdkExpired=true without timestamp was not preserved: {expiredOnly}");
+        }
+
+        // Prepare also forwards optional CDK only on stdin.
+        var prepareRef = await new UpdateEngineClient(FixtureStart("prepare-cdk"))
+            .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Stable,
+                new CaptureProgress([]), CancellationToken.None, secretCdk);
+        if (prepareRef != "opaque:prepared") {
+            throw new Exception($"Prepare with CDK failed: {prepareRef}");
+        }
+
+        // Invalid expiry fields are rejected.
+        foreach (var mode in new[] { "bad-expiry-zero", "bad-expiry-type", "bad-expiry-range", "bad-expired-flag" }) {
+            try {
+                await new UpdateEngineClient(FixtureStart(mode))
+                    .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None, secretCdk);
+                throw new Exception($"Invalid CDK expiry field accepted: {mode}");
+            } catch (InvalidDataException) { }
+        }
+
+        // Defense in depth: leaked CDK or signed URL in engine stderr, warning or error message is scrubbed.
+        var leakyResult = await new UpdateEngineClient(FixtureStart("leaky-result"))
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None, secretCdk);
+        foreach (var text in new[] { leakyResult.Warning ?? "", leakyResult.Diagnostics ?? "" }) {
+            foreach (var forbidden in new[] { secretCdk, Uri.EscapeDataString(secretCdk), signedToken, "sig=" }) {
+                if (text.Contains(forbidden, StringComparison.OrdinalIgnoreCase)) {
+                    throw new Exception($"Check result leaked `{forbidden}`: {text}");
+                }
+            }
+        }
+        try {
+            await new UpdateEngineClient(FixtureStart("leaky-error"))
+                .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None, secretCdk);
+            throw new Exception("Leaky error accepted.");
+        } catch (IOException exception) {
+            var diagnostics = UpdateEngineClient.Diagnostics(exception) ?? "";
+            foreach (var text in new[] { exception.Message, diagnostics }) {
+                foreach (var forbidden in new[] { secretCdk, Uri.EscapeDataString(secretCdk), signedToken, "sig=" }) {
+                    if (text.Contains(forbidden, StringComparison.OrdinalIgnoreCase)) {
+                        throw new Exception($"Check error leaked `{forbidden}`: {text}");
+                    }
+                }
+            }
+        }
     }
 
     private static async Task VerifyDiagnosticsAsync()
@@ -221,12 +291,20 @@ internal static class EngineClientTests
             if (mode == "ready") { await Task.Delay(200); }
             return;
         }
-        if (mode is "prepare" or "prepare-beta" or "cancel") {
+        if (mode is "prepare" or "prepare-beta" or "prepare-cdk" or "cancel") {
             var expectedChannel = mode == "prepare-beta" ? "beta" : "stable";
             if (request.RootElement.GetProperty("descriptor").GetString() != "opaque:do-not-parse"
                 || request.RootElement.GetProperty("channel").GetString() != expectedChannel) {
                 Environment.ExitCode = 2;
                 return;
+            }
+            if (mode == "prepare-cdk") {
+                if (!request.RootElement.TryGetProperty("cdk", out var cdkProp)
+                    || cdkProp.GetString() != "Secret-CDK+1=2&3"
+                    || Environment.GetCommandLineArgs().Any(arg => arg.Contains("Secret-CDK", StringComparison.Ordinal))) {
+                    Environment.ExitCode = 2;
+                    return;
+                }
             }
             Console.WriteLine("""
                 {"protocolVersion":1,"type":"progress","phase":"download","bytes":10,"total":20,"bytesPerSecond":5}
@@ -315,6 +393,75 @@ internal static class EngineClientTests
             Console.WriteLine("""
                 {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","warning":123,"update":null}
                 """);
+            return;
+        }
+        if (mode == "check-cdk") {
+            if (!request.RootElement.TryGetProperty("cdk", out var cdkProp)
+                || cdkProp.GetString() != "Secret-CDK+1=2&3"
+                || Environment.GetCommandLineArgs().Any(arg => arg.Contains("Secret-CDK", StringComparison.Ordinal))) {
+                Environment.ExitCode = 2;
+                return;
+            }
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","cdkExpiresAtUnixUtc":1800000000,"update":null}
+                """);
+            return;
+        }
+        if (mode == "check-no-cdk") {
+            if (request.RootElement.TryGetProperty("cdk", out _)) {
+                Environment.ExitCode = 2;
+                return;
+            }
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"github","update":null}
+                """);
+            return;
+        }
+        if (mode == "cdk-expired-only") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","warning":"CDK 已过期，请续费或更换 CDK","cdkExpired":true,"update":null}
+                """);
+            return;
+        }
+        if (mode == "bad-expiry-zero") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","cdkExpiresAtUnixUtc":0,"update":null}
+                """);
+            return;
+        }
+        if (mode == "bad-expiry-type") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","cdkExpiresAtUnixUtc":"1800000000","update":null}
+                """);
+            return;
+        }
+        if (mode == "bad-expiry-range") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","cdkExpiresAtUnixUtc":999999999999999,"update":null}
+                """);
+            return;
+        }
+        if (mode == "bad-expired-flag") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","cdkExpired":"true","update":null}
+                """);
+            return;
+        }
+        if (mode == "leaky-result") {
+            await Console.Error.WriteLineAsync("curl failed https://cdn.example/pkg.zip?sig=SignedToken_999&cdk=Secret-CDK%2B1%3D2%263");
+            await Console.Error.FlushAsync();
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","warning":"未知错误 (9999): Secret-CDK+1=2&3 https://cdn.example/pkg.zip?sig=SignedToken_999","update":null}
+                """);
+            return;
+        }
+        if (mode == "leaky-error") {
+            await Console.Error.WriteLineAsync("raw error Secret-CDK+1=2&3 https://cdn.example/pkg.zip?sig=SignedToken_999");
+            await Console.Error.FlushAsync();
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"error","code":"network_error","message":"failed Secret-CDK+1=2&3 https://cdn.example/pkg.zip?sig=SignedToken_999"}
+                """);
+            Environment.ExitCode = 1;
             return;
         }
         var expectedCheckChannel = mode == "check-beta" ? "beta" : "stable";

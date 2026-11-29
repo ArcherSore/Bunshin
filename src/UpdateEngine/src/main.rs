@@ -57,8 +57,8 @@ fn main()
             for entry in &check_trace {
                 let _ = writeln!(file, "{time} {operation} trace: {entry}");
             }
-            let _ = writeln!(file, "{time} {operation}: type={} source={} code={} message={} current={} target={}",
-                response["type"], response["source"], response["code"], response["message"],
+            let _ = writeln!(file, "{time} {operation}: type={} source={} code={} current={} target={}",
+                response["type"], response["source"], response["code"],
                 response["currentVersion"], response["update"]["version"]);
         }
     }

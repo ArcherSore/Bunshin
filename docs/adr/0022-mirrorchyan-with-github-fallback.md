@@ -23,3 +23,7 @@
 ## 依据
 
 用户直接拍板（2026-11-29）：其余细节优先照 MXU，MXU 没有的（到期时间显示）照 MFAAvalonia。做法调研自 [MXU](https://github.com/MaaXYZ/MXU) 的 `src/services/updateService.ts`、`src/components/settings/UpdateSection.tsx`，[MFAAvalonia](https://github.com/MaaXYZ/MFAAvalonia) 的 `MFAAvalonia/Helper/VersionChecker.cs`，以及 [Mirror酱 官方文档](https://github.com/MirrorChyan/docs)。
+
+## 更新
+
+- 2026-11-29：修改 CDK 后立即清掉旧到期时间，仅在空闲时自动重查一次；检查或下载进行中、或已有下好待安装的包时只保存、不补查，也不动当前下载和已准备好的包（待 #233 实现“GitHub 下载中由未填变为填入 CDK”换源这一唯一例外）。

@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -78,7 +76,7 @@ internal static class ExplicitOptionIntent
                     $"ExplicitOptions.{option.Name}.Inputs.{property.Name} 必须是 string。 ");
             }
             var value = property.Value.GetString()!;
-            if ((definition.Password ? Unprotect(value) : value) is { } read) {
+            if ((definition.Password ? CurrentUserDataProtection.Unprotect(value) : value) is { } read) {
                 result.Add(property.Name, read);
             }
         }
@@ -136,25 +134,9 @@ internal static class ExplicitOptionIntent
     {
         var inputs = new JsonObject();
         foreach (var (name, value) in values.OrderBy(pair => pair.Key, StringComparer.Ordinal)) {
-            inputs[name] = option.IsPassword(name) ? Protect(value) : value;
+            inputs[name] = option.IsPassword(name) ? CurrentUserDataProtection.Protect(value) : value;
         }
         return ToElement(new JsonObject { ["Inputs"] = inputs });
-    }
-
-    // Passwords stay DPAPI-encrypted for the current Windows user in the configuration, also in memory, and are
-    // decrypted only when read. A value that cannot be decrypted, e.g. a configuration copied from another user, reads
-    // as never entered: a required password then blocks Start like an unfilled field, but every input stays editable.
-    private static string Protect(string value) => value.Length == 0 ? value : Convert.ToBase64String(
-        ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser));
-
-    private static string? Unprotect(string value)
-    {
-        try {
-            return value.Length == 0 ? value : Encoding.UTF8.GetString(
-                ProtectedData.Unprotect(Convert.FromBase64String(value), null, DataProtectionScope.CurrentUser));
-        } catch (Exception exception) when (exception is FormatException or CryptographicException) {
-            return null;
-        }
     }
 
     internal static JsonElement CreateSelectedCase(string selectedCase) =>

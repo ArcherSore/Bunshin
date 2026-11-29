@@ -27,6 +27,17 @@ fn prepare_validates_payload_and_preserves_installation()
     assert_eq!(std::fs::read_to_string(root.join("config/user")).unwrap(), "keep");
     assert!(!root.join("config/default").exists());
     assert!(!root.join("cache/updater/download.zip").exists());
+    // Optional cdk on stdin is accepted without changing GitHub package preparation.
+    let bytes2 = package(&[]);
+    let descriptor2 = json!({"schema":1,"repository":"test/product","tag":"v2.0.0",
+        "name":"Sample-win-x86_64-v2.0.0.zip","downloadUrl":"https://example.com/package.zip",
+        "size":bytes2.len(),"sha256":format!("{:x}",Sha256::digest(&bytes2))}).to_string();
+    let request_with_cdk = json!({"protocolVersion":1,"operation":"prepare","installation":root,
+        "descriptor":descriptor2,"cdk":"SECRET_PREPARE_CDK"}).to_string();
+    let result_with_cdk = prepare(&request_with_cdk, |_| Ok(Box::new(Cursor::new(bytes2))),
+        &AtomicBool::new(false), &mut |_| Ok(()));
+    assert_eq!(result_with_cdk["type"], "result", "{result_with_cdk}");
+    assert!(!result_with_cdk.to_string().contains("SECRET_PREPARE_CDK"));
     std::fs::remove_dir_all(root).unwrap();
 }
 
