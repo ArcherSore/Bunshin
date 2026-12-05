@@ -182,7 +182,20 @@ internal static partial class SelfTestRunner
             Drag(b, At(late, 0.5));
             Drag(c, At(early, 0.5));
             Require(Members(early).SequenceEqual([a, c]) && Members(late).SequenceEqual([b])
-                && Display().SequenceEqual([early, a, c, late, b]), "拖到组标题上应移入该组末尾，没有未分组配置时不显示未分组标题。");
+                && Display().SequenceEqual([early, a, c, late, b, Guid.Empty]),
+                "拖到组标题上应移入该组末尾；有组时即使没有未分组配置也显示未分组标题。");
+            var caption = list.Rows.Children.OfType<System.Windows.Controls.TextBlock>().Single();
+            double CaptionAt(double fraction) =>
+                caption.TranslatePoint(new System.Windows.Point(0, caption.ActualHeight * fraction), list.DragFeedback).Y;
+            Drag(c, At(b, 0.75));
+            Require(Members(early).SequenceEqual([a]) && Members(late).SequenceEqual([b, c]),
+                "拖到最后一个成员的下半应排到该组末尾，而不是移出组。");
+            Drag(c, CaptionAt(0.5));
+            Require(Members(early).SequenceEqual([a]) && Members(late).SequenceEqual([b])
+                && Display().SequenceEqual([early, a, late, b, Guid.Empty, c]),
+                "所有配置都在组里时，拖到未分组标题上应移出组。");
+            Drag(c, At(early, 0.5));
+            Require(Members(early).SequenceEqual([a, c]), "拖回组标题应放回该组末尾。");
             Drag(c, At(a, 0.25));
             Require(Members(early).SequenceEqual([c, a]), "拖到成员上半应排到它前面。");
             Drag(a, At(b, 0.25));
