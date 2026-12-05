@@ -133,6 +133,101 @@ internal static partial class SelfTestRunner
         ClickConfigurationButton(header.ToggleButton);
     }
 
+    // The window is never shown, so the list is laid out by hand and positions are read in the list's own coordinates.
+    private static void VerifySidebarGroupArrangement(AppLogger logger, string testDirectory, string projectDirectory)
+    {
+        var project = ProjectPlanModule.Open(projectDirectory, Path.Combine(testDirectory, "sidebar-arrange.json"));
+        var preferences = Path.Combine(testDirectory, "sidebar-arrange-preferences");
+        var a = project.ActiveConfigurationId;
+        var b = project.CreateConfiguration();
+        var c = project.CreateConfiguration();
+        var early = project.CreateConfigurationGroup();
+        var late = project.CreateConfigurationGroup();
+        project.ActivateConfiguration(a);
+        Guid[] expected = [];
+        WithPlanWindow(logger, testDirectory, project, (window, _) => {
+            InvokeEditor(window, "RenderTaskPlan");
+            window.Sidebar.IsCollapsed = false;
+            var list = window.Sidebar.ConfigurationList;
+            Guid[] Display()
+            {
+                // Without a presentation source a change doesn't mark the ancestors, so they are marked by hand.
+                for (System.Windows.DependencyObject? node = list.Rows; node is not null && node != list.Parent;
+                    node = System.Windows.Media.VisualTreeHelper.GetParent(node)) {
+                    (node as System.Windows.UIElement)?.InvalidateMeasure();
+                }
+                list.Measure(new System.Windows.Size(256, 4000));
+                list.Arrange(new System.Windows.Rect(0, 0, 256, 4000));
+                return [.. list.Rows.Children.OfType<System.Windows.FrameworkElement>().Select(element => element switch {
+                    Views.ConfigurationSidebarRow row => row.Id,
+                    Views.ConfigurationGroupHeader header => header.Id,
+                    _ => Guid.Empty
+                })];
+            }
+            System.Windows.FrameworkElement Item(Guid id)
+            {
+                Display();
+                return list.Rows.Children.OfType<System.Windows.FrameworkElement>().Single(element =>
+                    element is Views.ConfigurationSidebarRow row && row.Id == id
+                    || element is Views.ConfigurationGroupHeader header && header.Id == id);
+            }
+            // A fraction of an item's height, 0 at its top edge and 1 at its bottom edge.
+            double At(Guid id, double fraction) => Item(id).TranslatePoint(
+                new System.Windows.Point(0, Item(id).ActualHeight * fraction), list.DragFeedback).Y;
+            Guid[] Members(Guid group) => [.. project.ConfigurationGroups.Single(g => g.Id == group).MemberIds];
+            void Drag(Guid id, double y, bool group = false) => list.DropAt(id, group, y);
+
+            Require(Display().SequenceEqual([early, late, Guid.Empty, a, b, c]), "组在前，未分组配置在后。");
+            Drag(a, At(early, 0.5));
+            Drag(b, At(late, 0.5));
+            Drag(c, At(early, 0.5));
+            Require(Members(early).SequenceEqual([a, c]) && Members(late).SequenceEqual([b])
+                && Display().SequenceEqual([early, a, c, late, b]), "拖到组标题上应移入该组末尾，没有未分组配置时不显示未分组标题。");
+            Drag(c, At(a, 0.25));
+            Require(Members(early).SequenceEqual([c, a]), "拖到成员上半应排到它前面。");
+            Drag(a, At(b, 0.25));
+            Require(Members(early).SequenceEqual([c]) && Members(late).SequenceEqual([a, b]), "应能把成员拖到另一组的指定位置。");
+            Drag(a, At(b, 0.75));
+            Require(Members(late).SequenceEqual([b, a]), "拖到组内最后成员的下半应留在该组末尾。");
+            Drag(b, At(a, 1) + 40);
+            Require(Members(late).SequenceEqual([a]) && project.ConfigurationGroups.All(g => !g.MemberIds.Contains(b))
+                && Display().SequenceEqual([early, c, late, a, Guid.Empty, b]), "拖到列表最下方应移出到未分组末尾。");
+            Drag(c, At(b, 0.25));
+            Require(Members(early).Length == 0 && Display().SequenceEqual([early, late, a, Guid.Empty, c, b]),
+                "拖到未分组配置上半应移出组并排在它前面。");
+            Drag(late, At(early, 0.25), group: true);
+            Require(project.ConfigurationGroups.Select(g => g.Id).SequenceEqual([late, early])
+                && Display().SequenceEqual([late, a, early, Guid.Empty, c, b]), "拖动组标题应调整组的顺序。");
+
+            ClickConfigurationButton(((Views.ConfigurationGroupHeader)Item(late)).AddButton);
+            var created = project.ActiveConfigurationId;
+            Require(Members(late).SequenceEqual([a, created]) && Display().SequenceEqual([late, a, created, early, Guid.Empty, c, b]),
+                "组标题的 + 应在该组末尾新建并选中配置。");
+            var menu = ConfigurationRows(window).Single(row => row.Id == a).MenuButton;
+            ClickConfigurationButton(menu);
+            InvokeConfigurationMenuItem(menu.ContextMenu!.Items.OfType<MenuItem>()
+                .Single(item => item.Name == "DuplicateConfigurationMenuItem"));
+            menu.ContextMenu!.IsOpen = false;
+            var copy = project.ActiveConfigurationId;
+            Require(Members(late).SequenceEqual([a, copy, created]) && Display().SequenceEqual([late, a, copy, created, early, Guid.Empty, c, b]),
+                "组内配置的副本应紧跟原配置显示在同一组。");
+
+            window.SetPendingOperation(PendingOperation.PreparingEnvironment);
+            Require(!((Views.ConfigurationGroupHeader)Item(late)).AddButton.IsEnabled, "准备环境时不可在组内新建配置。");
+            window.SetPendingOperation(PendingOperation.None);
+            expected = Display();
+        }, applicationDirectory: preferences);
+        WithPlanWindow(logger, testDirectory, project, (window, _) => {
+            InvokeEditor(window, "RenderTaskPlan");
+            var list = window.Sidebar.ConfigurationList;
+            Require(list.Rows.Children.OfType<System.Windows.FrameworkElement>().Select(element => element switch {
+                Views.ConfigurationSidebarRow row => row.Id,
+                Views.ConfigurationGroupHeader header => header.Id,
+                _ => Guid.Empty
+            }).SequenceEqual(expected), "重开窗口应保持组、成员和未分组的顺序。");
+        }, applicationDirectory: preferences);
+    }
+
     private static void VerifyConfigurationGroupFallback(string testDirectory, string projectDirectory)
     {
         var member = Guid.NewGuid();
@@ -211,5 +306,46 @@ internal static partial class SelfTestRunner
         project = Open();
         Require(project.Configurations.Single().Id == first && project.ConfigurationGroups.Single().Id == morning
             && project.ConfigurationGroups[0].MemberIds.Count == 0, "删除最后一个成员配置应保留空组。");
+    }
+
+    private static void VerifyConfigurationGroupOrdering(string testDirectory, string projectDirectory)
+    {
+        var path = Path.Combine(testDirectory, "group-ordering.json");
+        ProjectPlanModule Open() => ProjectPlanModule.Open(projectDirectory, path);
+        var project = Open();
+        var a = project.ActiveConfigurationId;
+        var b = project.CreateConfiguration();
+        var c = project.CreateConfiguration();
+        var morning = project.CreateConfigurationGroup();
+        var evening = project.CreateConfigurationGroup();
+        foreach (var id in new[] { a, b, c }) {
+            project.MoveConfigurationToGroup(id, morning);
+        }
+        project.MoveConfigurationToGroup(c, morning, 0);
+        project.MoveConfigurationToGroup(c, morning, 1);
+        project.MoveConfigurationToGroup(a, evening, 0);
+        project.MoveConfigurationToGroup(b, evening, 0);
+        project = Open();
+        Require(project.ConfigurationGroups[0].MemberIds.SequenceEqual([c])
+            && project.ConfigurationGroups[1].MemberIds.SequenceEqual([b, a]),
+            "拖入组的指定位置、组内重排和跨组移动后，重开应保持成员顺序。");
+
+        project.MoveConfigurationGroup(evening, 0);
+        project = Open();
+        Require(project.ConfigurationGroups.Select(g => g.Id).SequenceEqual([evening, morning])
+            && project.ConfigurationGroups[0].MemberIds.SequenceEqual([b, a]), "重排组后，重开应保持组的顺序和成员。");
+
+        var inGroup = project.CreateConfiguration(evening);
+        Require(project.ConfigurationGroups[0].MemberIds.SequenceEqual([b, a, inGroup])
+            && project.ActiveConfigurationId == inGroup, "在组内新建配置应追加到该组末尾并选中。");
+
+        var copy = project.DuplicateConfiguration(b);
+        project = Open();
+        Require(project.ConfigurationGroups[0].MemberIds.SequenceEqual([b, copy, a, inGroup])
+            && project.Configurations.Single(item => item.Id == copy).Name == "配置 2 副本",
+            "组内配置的副本应紧跟原配置并属于同一组。");
+        var loose = project.CreateConfiguration();
+        var looseCopy = project.DuplicateConfiguration(loose);
+        Require(project.ConfigurationGroups.All(g => !g.MemberIds.Contains(looseCopy)), "未分组配置的副本仍是未分组。");
     }
 }

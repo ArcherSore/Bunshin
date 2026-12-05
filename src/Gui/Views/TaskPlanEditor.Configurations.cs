@@ -26,9 +26,10 @@ public sealed partial class TaskPlanEditor
             && Keyboard.FocusedElement is WpfTextBox { Tag: OptionInputTag tag } editor
             && _invalidInputDrafts.TryGetValue(tag.Key, out var draft) && draft.Text == GetInputText(editor));
 
-    internal bool CreateEmptyConfiguration() => ChangeConfiguration(() => {
-        var id = Project!.CreateConfiguration();
-        _logger.Info($"已新建配置{AppLogger.Field("name", ConfigurationName(id))}");
+    internal bool CreateEmptyConfiguration(Guid? groupId = null) => ChangeConfiguration(() => {
+        var id = Project!.CreateConfiguration(groupId);
+        _logger.Info($"已新建配置{AppLogger.Field("name", ConfigurationName(id))}"
+            + (groupId is { } group ? AppLogger.Field("group", ConfigurationGroupName(group)) : ""));
     });
 
     internal bool CreatePresetConfiguration(string name) => ChangeConfiguration(() => {
@@ -64,10 +65,16 @@ public sealed partial class TaskPlanEditor
         _logger.Info($"已删除配置组{AppLogger.Field("name", name)}");
     }, groupsOnly: true);
 
-    internal bool MoveConfigurationToGroup(Guid id, Guid? groupId) => ChangeConfiguration(() => {
-        Project!.MoveConfigurationToGroup(id, groupId);
+    internal bool MoveConfigurationToGroup(Guid id, Guid? groupId, int? position = null) => ChangeConfiguration(() => {
+        Project!.MoveConfigurationToGroup(id, groupId, position);
         _logger.Info($"已移动配置{AppLogger.Field("name", ConfigurationName(id))}"
             + AppLogger.Field("to", groupId is { } group ? ConfigurationGroupName(group) : "未分组"));
+    }, groupsOnly: true);
+
+    internal bool MoveConfigurationGroup(Guid id, int position) => ChangeConfiguration(() => {
+        Project!.MoveConfigurationGroup(id, position);
+        _logger.Info($"已调整配置组顺序{AppLogger.Field("name", ConfigurationGroupName(id))}"
+            + AppLogger.Field("position", position + 1));
     }, groupsOnly: true);
 
     private string ConfigurationGroupName(Guid id) => Project!.ConfigurationGroups.Single(g => g.Id == id).Name;
