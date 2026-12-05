@@ -139,7 +139,8 @@ internal static partial class SelfTestRunner
             f.Window.RequestGroupStop();
             Require(f.Window.CurrentGroupRun is null, "准备中点停止整组应立即结束整组。");
             releaseStopped.SetResult();
-            PumpUntil(() => f.Window.CurrentGroupRun is null, "准备中停止后整组应结束。");
+            var gateReleased = f.Runtime.RunExclusiveAsync(() => Task.CompletedTask);
+            PumpUntil(() => gateReleased.IsCompleted, "准备续跑结束后应释放运行环境。");
             logger.EntryWritten -= Record;
             Require(plans.Count == 1 && f.Prepared.SequenceEqual([f.A, f.C]) && f.Activity.Contains("整组「日常组」已停止"),
                 "准备中停止整组不应提交 C。");
