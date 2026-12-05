@@ -115,37 +115,47 @@ internal static partial class SelfTestRunner
         {
             var third = project.CreateConfiguration();
             project.AddItem(PlanItemKind.MaaTask, project.Tasks[0].Name);
-            foreach (var id in new[] { daily, third }) {
+            foreach (var (id, days) in new[] { (daily, new[] { DayOfWeek.Wednesday, DayOfWeek.Thursday }),
+                (third, [DayOfWeek.Wednesday]) }) {
                 var afternoon = project.AddSchedulePolicy(id, "午后");
-                project.UpdateSchedulePolicy(id, afternoon with { Days = [DayOfWeek.Wednesday], Times = [new(15, 0)] });
+                project.UpdateSchedulePolicy(id, afternoon with { Days = days, Times = [new(15, 0)] });
             }
             var group = project.CreateConfigurationGroup(member);
             project.RenameConfigurationGroup(group, "小号");
             project.ActivateConfiguration(daily);
             Call(window, "RefreshSidebarSchedule");
-            var header = window.Sidebar.ConfigurationList.Rows.Children.OfType<ConfigurationGroupHeader>().Single();
-            using (var source = new System.Windows.Interop.HwndSource(new("schedule-group"))) {
-                header.ToggleButton.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
-                    source, 0, System.Windows.Input.Key.Apps) { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent });
+            void ChooseGroupMenuItem(string name)
+            {
+                var header = window.Sidebar.ConfigurationList.Rows.Children.OfType<ConfigurationGroupHeader>().Single();
+                using (var source = new System.Windows.Interop.HwndSource(new("schedule-group"))) {
+                    header.ToggleButton.RaiseEvent(new System.Windows.Input.KeyEventArgs(
+                        System.Windows.Input.Keyboard.PrimaryDevice, source, 0, System.Windows.Input.Key.Apps) {
+                        RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent
+                    });
+                }
+                var groupMenu = header.ToggleButton.ContextMenu!;
+                InvokeConfigurationMenuItem(groupMenu.Items.OfType<System.Windows.Controls.MenuItem>()
+                    .Single(item => item.Name == name));
+                groupMenu.IsOpen = false;
             }
-            var groupMenu = header.ToggleButton.ContextMenu!;
-            InvokeConfigurationMenuItem(groupMenu.Items.OfType<System.Windows.Controls.MenuItem>()
-                .Single(item => item.Name == "ScheduleConfigurationGroupMenuItem"));
-            groupMenu.IsOpen = false;
+            ChooseGroupMenuItem("ScheduleConfigurationGroupMenuItem");
             Require(view.IsVisible && view.ConfigurationName.Text == "小号", "组右键「设置定时」应打开定时页并选中该组。");
 
             Call(view, "Timeline_EmptyClicked", DayOfWeek.Wednesday, new TimeOnly(15, 0));
             var groupPolicy = project.GetSchedulePolicies(group).Single();
             Require(Named<System.Windows.Controls.TextBlock>(window.Sidebar, "ScheduleNextRunText").Text == "今天 15:00"
                 && view.NextRunDetail.Text.Contains("小号"), "侧边栏「定时」项和页首的下次运行应包含组的定时。");
+            groupPolicy = groupPolicy with { Days = [DayOfWeek.Wednesday, DayOfWeek.Thursday] };
+            project.UpdateSchedulePolicy(group, groupPolicy);
+            view.Refresh();
             var preview = (SchedulePreview)Field(view, "_preview")!;
             string Name(Guid id) => project.Configurations.Single(c => c.Id == id).Name;
             Require(preview.Issues(preview.Target(group)!, groupPolicy).Select(issue => issue.Text)
-                    .SequenceEqual([$"周三 15:00 同时到点的「{Name(daily)}」「{Name(third)}」将跳过。"]),
-                "同一时间点被跳过的配置应合成一条提示，组按标题位置排在未分组配置前。");
+                    .SequenceEqual([$"周三、四 15:00 同时到点的「{Name(daily)}」「{Name(third)}」将跳过。"]),
+                "同一时间点被跳过的配置应合成一条提示（即使各自的星期不同），组按标题位置排在未分组配置前。");
             var dailyPolicy = project.GetSchedulePolicies(daily).Single(p => p.Name == "午后");
             Require(preview.Issues(preview.Target(daily)!, dailyPolicy)
-                    .Any(issue => issue.Text == "周三 15:00 与「小号」同时到点，本配置将跳过。"),
+                    .Any(issue => issue.Text == "周三、四 15:00 与「小号」同时到点，本配置将跳过。"),
                 "被跳过的配置应说明与哪个组同时到点。");
             Require(view.Timeline.Pins.Where(pin => pin.TargetId == group).All(pin => pin.Role != TimelinePinRole.Other)
                 && view.Timeline.Pins.Where(pin => pin.TargetId != group).All(pin => pin.Role == TimelinePinRole.Other),
@@ -171,8 +181,18 @@ internal static partial class SelfTestRunner
             view.Refresh();
             preview = (SchedulePreview)Field(view, "_preview")!;
             Require(preview.NextRun is { Winner.Id: var winner } && winner == daily
-                && preview.ListState(group).Outcome == ScheduleOutcome.Invalid,
-                "没有成员可运行的组不获准，同一时刻由后面的配置运行。");
+                && preview.ListState(group).Outcome == ScheduleOutcome.Invalid
+                && preview.Issues(preview.Target(group)!, groupPolicy) is var groupIssues
+                && groupIssues.Any(issue => issue.Error) && groupIssues.All(issue => !issue.Text.Contains("将跳过")),
+                "没有成员可运行的组不获准，同一时刻由后面的配置运行；组只提示无法运行，不再说将跳过。");
+
+            ChooseGroupMenuItem("DeleteConfigurationGroupMenuItem");
+            Require(project.ConfigurationGroups.Count == 0 && view.ConfigurationName.Text != "小号",
+                "在定时页选中的组被删除后，定时页应立即改选其他对象。");
+            picker.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Require(picker.ContextMenu.Items.OfType<System.Windows.Controls.MenuItem>().All(item => !Equals(item.Header, "小号")),
+                "删除组后下拉不应再列出该组。");
+            picker.ContextMenu.IsOpen = false;
         }
 
         static IReadOnlyList<SchedulePolicy> Policies(ProjectPlanModule project, Guid id, out SchedulePolicy first)

@@ -210,12 +210,12 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
                     : policy == active ? TimelinePinRole.Active : TimelinePinRole.Sibling;
                 foreach (var day in policy.Days) {
                     foreach (var time in policy.Times) {
-                        var winner = policy.Enabled ? _preview!.WinnerAt(day, time) : null;
+                        var winner = policy.Enabled ? _preview!.SkippedFor(target, day, time) : null;
                         var tip = (role == TimelinePinRole.Other
                                 ? $"{target.Name}{(target.IsGroup ? "（组）" : "")} · " : string.Empty)
                             + $"{policy.Name} {SchedulePreview.TimeText(time)}"
                             + (policy.Enabled ? "" : "（已停用）")
-                            + (winner is null || winner.Id == target.Id ? "" : $"\n与「{winner.Name}」同时到点，将跳过")
+                            + (winner is null ? "" : $"\n与「{winner.Name}」同时到点，将跳过")
                             + (role == TimelinePinRole.Active ? "\n拖动调整 · 双击删除" : "");
                         pins.Add(new(target.Id, policy.Id, day, time, role, policy.Enabled, offset, tip));
                     }
