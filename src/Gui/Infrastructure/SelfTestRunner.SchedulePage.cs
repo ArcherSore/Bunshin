@@ -158,6 +158,16 @@ internal static partial class SelfTestRunner
             Require(preview.Issues(preview.Target(daily)!, dailyPolicy)
                     .Any(issue => issue.Text == "周三、四 15:00 与「小号」同时到点，本配置将跳过。"),
                 "被跳过的配置应说明与哪个组同时到点。");
+            var thirdPolicy = project.GetSchedulePolicies(third).Single(p => p.Name == "午后");
+            project.UpdateSchedulePolicy(third, thirdPolicy with { Days = [DayOfWeek.Thursday] });
+            view.Refresh();
+            preview = (SchedulePreview)Field(view, "_preview")!;
+            Require(preview.ConflictSummary(preview.Target(group)!, groupPolicy)
+                    == $"「{Name(daily)}」「{Name(third)}」15:00 将跳过",
+                "折叠摘要应列出该时刻所有星期里被跳过的对象。");
+            project.UpdateSchedulePolicy(third, thirdPolicy);
+            view.Refresh();
+            preview = (SchedulePreview)Field(view, "_preview")!;
             Require(view.Timeline.Pins.Where(pin => pin.TargetId == group).All(pin => pin.Role != TimelinePinRole.Other)
                 && view.Timeline.Pins.Where(pin => pin.TargetId != group).All(pin => pin.Role == TimelinePinRole.Other),
                 "时间轴应把选中组的定时标为当前选中，其余为其他。");

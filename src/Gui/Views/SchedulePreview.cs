@@ -145,11 +145,14 @@ internal sealed class SchedulePreview
 
     internal string? ConflictSummary(ScheduleTarget target, SchedulePolicy policy)
     {
-        if (Conflicts(target, policy).FirstOrDefault() is not { } conflict) {
+        var conflicts = Conflicts(target, policy);
+        if (conflicts.FirstOrDefault() is not { } conflict) {
             return null;
         }
         var time = TimeText(conflict.Time);
-        return conflict.Winner is not null ? $"{time} 将跳过" : $"{Names(conflict.Losers)}{time} 将跳过";
+        var losers = conflicts.Where(other => other.Winner is null && other.Time == conflict.Time)
+            .SelectMany(other => other.Losers).DistinctBy(loser => loser.Id);
+        return conflict.Winner is not null ? $"{time} 将跳过" : $"{Names(losers)}{time} 将跳过";
     }
 
     // The picker shows one short state; the reason is in the editor.
