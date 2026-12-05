@@ -9,14 +9,20 @@ internal static class EngineClientTests
         var start = new ProcessStartInfo("dotnet");
         start.ArgumentList.Add(typeof(EngineClientTests).Assembly.Location);
         start.ArgumentList.Add("--engine-fixture");
-        var result = await new UpdateEngineClient(start).CheckAsync(Path.GetTempPath(), CancellationToken.None);
+        var result = await new UpdateEngineClient(start).CheckAsync(
+            Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
         if (result.CurrentVersion != "1.0.0" || result.Update?.Version != "2.0.0"
             || result.Update.Notes != "新版说明\n第二行" || result.Update.Descriptor != "opaque:do-not-parse") {
             throw new Exception("Engine result display / opaque descriptor was not preserved.");
         }
-        Console.WriteLine("UPDATE TEST PASS: JSONL process adapter preserves display and opaque descriptor.");
+        var betaCheck = await new UpdateEngineClient(FixtureStart("check-beta"))
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Beta, CancellationToken.None);
+        if (betaCheck.Update?.Version != "2.0.0") {
+            throw new Exception("Beta channel check request did not reach the engine.");
+        }
+        Console.WriteLine("UPDATE TEST PASS: JSONL process adapter preserves display, channel and opaque descriptor.");
         var linked = await new UpdateEngineClient(FixtureStart("release-url"))
-            .CheckAsync(Path.GetTempPath(), CancellationToken.None);
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
         if (result.Update.ReleaseUrl is not null
             || linked.Update?.ReleaseUrl != "https://github.com/owner/repo/releases/tag/v2.0.0"
             || linked.Update.Descriptor != result.Update.Descriptor) {
@@ -26,40 +32,57 @@ internal static class EngineClientTests
         foreach (var mode in new[] { "bad-json", "duplicate", "no-newline", "oversize", "failed-result", "error" }) {
             var invalid = FixtureStart(mode);
             try {
-                await new UpdateEngineClient(invalid).CheckAsync(Path.GetTempPath(), CancellationToken.None);
+                await new UpdateEngineClient(invalid).CheckAsync(
+                    Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
                 throw new Exception($"Invalid Engine response accepted: {mode}");
             } catch (Exception exception) when (exception is IOException or InvalidDataException) { }
         }
         try {
             await new UpdateEngineClient(FixtureStart("hang"), TimeSpan.FromMilliseconds(250))
-                .CheckAsync(Path.GetTempPath(), CancellationToken.None);
+                .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
             throw new Exception("Hanging Engine accepted.");
         } catch (IOException) { }
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         try {
-            await new UpdateEngineClient(FixtureStart("hang")).CheckAsync(Path.GetTempPath(), cancelled.Token);
+            await new UpdateEngineClient(FixtureStart("hang")).CheckAsync(
+                Path.GetTempPath(), UpdateChannel.Stable, cancelled.Token);
             throw new Exception("Cancelled check accepted.");
         } catch (OperationCanceledException) { }
         var noisy = await new UpdateEngineClient(FixtureStart("stderr"))
-            .CheckAsync(Path.GetTempPath(), CancellationToken.None);
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
         if (noisy.Update?.Descriptor != result.Update.Descriptor) {
             throw new Exception("Diagnostic output corrupted the protocol.");
         }
         Console.WriteLine("UPDATE TEST PASS: invalid responses, bounded messages, timeout, cancellation and stderr.");
+        await VerifyMirrorChyanProtocolAsync();
+        Console.WriteLine("UPDATE TEST PASS: source, warning, no-descriptor update, check timeout and success diagnostics.");
         var updates = new List<EngineProgress>();
-        var reference = await new UpdateEngineClient(FixtureStart("prepare"))
-            .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", new CaptureProgress(updates), default);
-        if (reference != "opaque:prepared" || updates.Count != 1 || updates[0].Bytes != 10) {
-            throw new Exception("Prepare progress / reference was not preserved.");
+        var prepared = await new UpdateEngineClient(FixtureStart("prepare"))
+            .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Stable,
+                new CaptureProgress(updates), default);
+        if (prepared is not { UpToDate: false, Reference: "opaque:prepared", Version: "2.1.0", Notes: "新说明",
+                Source: UpdateSource.MirrorChyan, Reason: null }
+            || updates.Count != 2
+            || updates[0] is not { Phase: "source", Source: UpdateSource.MirrorChyan, Version: "2.1.0", Notes: "新说明" }
+            || updates[1] is not { Phase: "download", Bytes: 10, Source: null }) {
+            throw new Exception($"Prepare progress / result was not preserved: {prepared}");
         }
+        var betaReference = await new UpdateEngineClient(FixtureStart("prepare-beta"))
+            .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Beta,
+                new CaptureProgress([]), default);
+        if (betaReference.Reference != "opaque:prepared") {
+            throw new Exception("Beta channel prepare request did not reach the engine.");
+        }
+        await VerifyPrepareOutcomesAsync();
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
         try {
             await new UpdateEngineClient(FixtureStart("cancel"))
-                .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", new CaptureProgress(updates), cancel.Token);
+                .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Stable,
+                    new CaptureProgress(updates), cancel.Token);
             throw new Exception("Cancelled prepare accepted.");
         } catch (OperationCanceledException) { }
-        Console.WriteLine("UPDATE TEST PASS: prepare progress, opaque reference and fixed cancellation.");
+        Console.WriteLine("UPDATE TEST PASS: prepare progress, channel, opaque reference and fixed cancellation.");
         await new UpdateEngineClient(FixtureStart("ready"))
             .InstallAsync(Path.GetTempPath(), "opaque:prepared", Environment.ProcessId, default);
         try {
@@ -76,10 +99,10 @@ internal static class EngineClientTests
                         await client.InstallAsync(Path.GetTempPath(), "opaque:prepared",
                             Environment.ProcessId, default);
                     } else if (operation == "prepare") {
-                        await client.PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse",
+                        await client.PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Stable,
                             new CaptureProgress([]), default);
                     } else {
-                        await client.CheckAsync(Path.GetTempPath(), default);
+                        await client.CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, default);
                     }
                     throw new Exception($"Engine error accepted: {operation}/{mode}");
                 } catch (IOException exception) {
@@ -95,10 +118,115 @@ internal static class EngineClientTests
         Console.WriteLine("UPDATE TEST PASS: failure diagnostics keep exit code, code and stderr tail out of Message.");
     }
 
+    private static async Task VerifyMirrorChyanProtocolAsync()
+    {
+        if (UpdateEngineClient.DefaultCheckTimeout < TimeSpan.FromSeconds(75)) {
+            throw new Exception($"Check timeout must cover MirrorChyan + GitHub worst-case budget + exit margin: {UpdateEngineClient.DefaultCheckTimeout}");
+        }
+        var noPackage = await new UpdateEngineClient(FixtureStart("no-descriptor"))
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
+        if (noPackage.Source != UpdateSource.MirrorChyan
+            || noPackage.Warning != "CDK 错误，请检查输入是否正确"
+            || noPackage.Update is not { Version: "2.0.0", Notes: "Mirror说明", Descriptor: null, ReleaseUrl: null }
+            || noPackage.Diagnostics != "check source=mirrorchyan fallback=no_download reason=github_unreachable") {
+            throw new Exception($"No-descriptor update was not preserved: {noPackage}");
+        }
+        var nullDescriptor = await new UpdateEngineClient(FixtureStart("null-descriptor"))
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
+        if (nullDescriptor.Source != UpdateSource.GitHub || nullDescriptor.Update?.Descriptor is not null) {
+            throw new Exception($"Explicit null descriptor was not accepted: {nullDescriptor}");
+        }
+        var upToDateWarning = await new UpdateEngineClient(FixtureStart("latest-with-warning"))
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
+        if (upToDateWarning.Source != UpdateSource.MirrorChyan
+            || upToDateWarning.Update is not null
+            || upToDateWarning.Warning != "CDK 已过期，请续费或更换 CDK") {
+            throw new Exception($"Up-to-date check with warning was not preserved: {upToDateWarning}");
+        }
+        foreach (var mode in new[] { "bad-source", "empty-descriptor", "bad-descriptor", "bad-warning" }) {
+            try {
+                await new UpdateEngineClient(FixtureStart(mode))
+                    .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None);
+                throw new Exception($"Invalid MirrorChyan check field accepted: {mode}");
+            } catch (InvalidDataException) { }
+        }
+        await VerifyCdkProtocolAsync();
+    }
+
+    private static async Task VerifyCdkProtocolAsync()
+    {
+        const string secretCdk = "Secret-CDK+1=2&3";
+
+        // CDK passes exclusively via stdin (trimmed), never via CLI args; UTC expiry is parsed cleanly.
+        var withCdk = await new UpdateEngineClient(FixtureStart("check-cdk"))
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None, $"  {secretCdk}  ");
+        if (withCdk.CdkExpiresAtUtc != DateTimeOffset.FromUnixTimeSeconds(1_800_000_000) || withCdk.CdkExpired) {
+            throw new Exception($"CDK UTC expiry was not preserved: {withCdk}");
+        }
+
+        // Blank CDK is omitted from stdin JSON.
+        var blankCdk = await new UpdateEngineClient(FixtureStart("check-no-cdk"))
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None, "   ");
+        if (blankCdk.CdkExpiresAtUtc is not null || blankCdk.CdkExpired) {
+            throw new Exception($"Blank CDK should have no expiry: {blankCdk}");
+        }
+
+        // 7001 cdkExpired=true works without a timestamp.
+        var expiredOnly = await new UpdateEngineClient(FixtureStart("cdk-expired-only"))
+            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None, secretCdk);
+        if (!expiredOnly.CdkExpired || expiredOnly.CdkExpiresAtUtc is not null) {
+            throw new Exception($"cdkExpired=true without timestamp was not preserved: {expiredOnly}");
+        }
+
+        // Prepare also forwards optional CDK only on stdin.
+        var prepareRef = await new UpdateEngineClient(FixtureStart("prepare-cdk"))
+            .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Stable,
+                new CaptureProgress([]), CancellationToken.None, secretCdk);
+        if (prepareRef.Reference != "opaque:prepared") {
+            throw new Exception($"Prepare with CDK failed: {prepareRef}");
+        }
+
+        // Invalid expiry fields are rejected.
+        foreach (var mode in new[] { "bad-expiry-zero", "bad-expiry-type", "bad-expiry-range", "bad-expired-flag" }) {
+            try {
+                await new UpdateEngineClient(FixtureStart(mode))
+                    .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None, secretCdk);
+                throw new Exception($"Invalid CDK expiry field accepted: {mode}");
+            } catch (InvalidDataException) { }
+        }
+    }
+
+    private static async Task VerifyPrepareOutcomesAsync()
+    {
+        var latest = await new UpdateEngineClient(FixtureStart("prepare-latest"))
+            .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Stable, new CaptureProgress([]), default);
+        if (latest is not { UpToDate: true, Reference: null }) {
+            throw new Exception($"Up-to-date prepare was not distinguished from a prepared update: {latest}");
+        }
+        var updates = new List<EngineProgress>();
+        var fallback = await new UpdateEngineClient(FixtureStart("prepare-fallback"))
+            .PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse", UpdateChannel.Stable,
+                new CaptureProgress(updates), default);
+        if (fallback is not { Source: UpdateSource.GitHub, Version: "2.0.0", Notes: null, Reason: "Mirror酱 拒绝了下载请求" }
+            || !updates.Select(update => update.Source).SequenceEqual([UpdateSource.MirrorChyan, UpdateSource.GitHub])
+            || updates[1].Reason != "Mirror酱 拒绝了下载请求") {
+            throw new Exception($"Prepare fallback source and reason were not preserved: {fallback}");
+        }
+        foreach (var mode in new[] { "prepare-no-status", "prepare-no-reference", "prepare-bad-source" }) {
+            try {
+                await new UpdateEngineClient(FixtureStart(mode)).PrepareAsync(Path.GetTempPath(), "opaque:do-not-parse",
+                    UpdateChannel.Stable, new CaptureProgress([]), default);
+                throw new Exception($"Invalid prepare message accepted: {mode}");
+            } catch (InvalidDataException) { }
+        }
+        Console.WriteLine("UPDATE TEST PASS: prepare reports source, fallback reason, final version and up-to-date.");
+    }
+
     private static async Task VerifyDiagnosticsAsync()
     {
         try {
-            await new UpdateEngineClient(FixtureStart("network-error")).CheckAsync(Path.GetTempPath(), default);
+            await new UpdateEngineClient(FixtureStart("network-error")).CheckAsync(
+                Path.GetTempPath(), UpdateChannel.Stable, default);
             throw new Exception("Network error accepted.");
         } catch (IOException exception) {
             var diagnostics = UpdateEngineClient.Diagnostics(exception);
@@ -108,7 +236,8 @@ internal static class EngineClientTests
             }
         }
         try {
-            await new UpdateEngineClient(FixtureStart("noisy-error")).CheckAsync(Path.GetTempPath(), default);
+            await new UpdateEngineClient(FixtureStart("noisy-error")).CheckAsync(
+                Path.GetTempPath(), UpdateChannel.Stable, default);
             throw new Exception("Noisy error accepted.");
         } catch (IOException exception) {
             var diagnostics = UpdateEngineClient.Diagnostics(exception) ?? "";
@@ -118,16 +247,17 @@ internal static class EngineClientTests
         }
         try {
             await new UpdateEngineClient(FixtureStart("hang"), TimeSpan.FromMilliseconds(250))
-                .CheckAsync(Path.GetTempPath(), default);
+                .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, default);
             throw new Exception("Hanging Engine accepted.");
         } catch (IOException exception) when (UpdateEngineClient.Diagnostics(exception) == "") { }
         try {
-            await new UpdateEngineClient(FixtureStart("bad-json")).CheckAsync(Path.GetTempPath(), default);
+            await new UpdateEngineClient(FixtureStart("bad-json")).CheckAsync(
+                Path.GetTempPath(), UpdateChannel.Stable, default);
             throw new Exception("Invalid message accepted.");
         } catch (InvalidDataException exception) when (UpdateEngineClient.Diagnostics(exception) is not null) { }
         try {
             await new UpdateEngineClient(new ProcessStartInfo(Path.Combine(Path.GetTempPath(), "no-such-engine.exe")))
-                .CheckAsync(Path.GetTempPath(), default);
+                .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, default);
             throw new Exception("Missing Engine accepted.");
         } catch (System.ComponentModel.Win32Exception exception)
             when (UpdateEngineClient.Diagnostics(exception) == "") { }
@@ -166,11 +296,24 @@ internal static class EngineClientTests
             if (mode == "ready") { await Task.Delay(200); }
             return;
         }
-        if (mode is "prepare" or "cancel") {
-            if (request.RootElement.GetProperty("descriptor").GetString() != "opaque:do-not-parse") {
+        if (mode is "prepare" or "prepare-beta" or "prepare-cdk" or "cancel") {
+            var expectedChannel = mode == "prepare-beta" ? "beta" : "stable";
+            if (request.RootElement.GetProperty("descriptor").GetString() != "opaque:do-not-parse"
+                || request.RootElement.GetProperty("channel").GetString() != expectedChannel) {
                 Environment.ExitCode = 2;
                 return;
             }
+            if (mode == "prepare-cdk") {
+                if (!request.RootElement.TryGetProperty("cdk", out var cdkProp)
+                    || cdkProp.GetString() != "Secret-CDK+1=2&3"
+                    || Environment.GetCommandLineArgs().Any(arg => arg.Contains("Secret-CDK", StringComparison.Ordinal))) {
+                    Environment.ExitCode = 2;
+                    return;
+                }
+            }
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"progress","phase":"source","source":"mirrorchyan","version":"2.1.0","notes":"新说明"}
+                """);
             Console.WriteLine("""
                 {"protocolVersion":1,"type":"progress","phase":"download","bytes":10,"total":20,"bytesPerSecond":5}
                 """);
@@ -182,9 +325,31 @@ internal static class EngineClientTests
                 Console.WriteLine("""{"protocolVersion":1,"type":"cancelled","operation":"prepare"}""");
             } else {
                 Console.WriteLine("""
-                    {"protocolVersion":1,"type":"result","operation":"prepare","reference":"opaque:prepared"}
+                    {"protocolVersion":1,"type":"result","operation":"prepare","status":"prepared","reference":"opaque:prepared","source":"mirrorchyan","version":"2.1.0","notes":"新说明"}
                     """);
             }
+            return;
+        }
+        if (mode.StartsWith("prepare-", StringComparison.Ordinal)) {
+            Console.WriteLine(mode switch {
+                "prepare-latest" => """
+                    {"protocolVersion":1,"type":"result","operation":"prepare","status":"upToDate","source":"mirrorchyan"}
+                    """,
+                "prepare-fallback" => """
+                    {"protocolVersion":1,"type":"progress","phase":"source","source":"mirrorchyan","version":"2.0.0","notes":""}
+                    {"protocolVersion":1,"type":"progress","phase":"source","source":"github","version":"2.0.0","reason":"Mirror酱 拒绝了下载请求"}
+                    {"protocolVersion":1,"type":"result","operation":"prepare","status":"prepared","reference":"opaque:prepared","source":"github","version":"2.0.0","reason":"Mirror酱 拒绝了下载请求"}
+                    """,
+                "prepare-no-status" => """
+                    {"protocolVersion":1,"type":"result","operation":"prepare","reference":"opaque:prepared","source":"github","version":"2.0.0"}
+                    """,
+                "prepare-no-reference" => """
+                    {"protocolVersion":1,"type":"result","operation":"prepare","status":"prepared","source":"github","version":"2.0.0"}
+                    """,
+                _ => """
+                    {"protocolVersion":1,"type":"result","operation":"prepare","status":"prepared","reference":"opaque:prepared","source":"ftp","version":"2.0.0"}
+                    """
+            });
             return;
         }
         if (mode == "hang") {
@@ -215,6 +380,108 @@ internal static class EngineClientTests
         }
         if (mode == "stderr") {
             await Console.Error.WriteAsync(new string('x', 128 * 1024));
+        }
+        if (mode == "no-descriptor") {
+            await Console.Error.WriteLineAsync("check source=mirrorchyan fallback=no_download reason=github_unreachable");
+            await Console.Error.FlushAsync();
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","warning":"CDK 错误，请检查输入是否正确","update":{"version":"2.0.0","notes":"Mirror说明"}}
+                """);
+            return;
+        }
+        if (mode == "null-descriptor") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"github","update":{"version":"2.0.0","notes":"","descriptor":null}}
+                """);
+            return;
+        }
+        if (mode == "latest-with-warning") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","warning":"CDK 已过期，请续费或更换 CDK","update":null}
+                """);
+            return;
+        }
+        if (mode == "bad-source") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"ftp","update":null}
+                """);
+            return;
+        }
+        if (mode == "empty-descriptor") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"github","update":{"version":"2.0.0","notes":"","descriptor":""}}
+                """);
+            return;
+        }
+        if (mode == "bad-descriptor") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"github","update":{"version":"2.0.0","notes":"","descriptor":123}}
+                """);
+            return;
+        }
+        if (mode == "bad-warning") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","warning":123,"update":null}
+                """);
+            return;
+        }
+        if (mode == "check-cdk") {
+            if (!request.RootElement.TryGetProperty("cdk", out var cdkProp)
+                || cdkProp.GetString() != "Secret-CDK+1=2&3"
+                || Environment.GetCommandLineArgs().Any(arg => arg.Contains("Secret-CDK", StringComparison.Ordinal))) {
+                Environment.ExitCode = 2;
+                return;
+            }
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","cdkExpiresAtUnixUtc":1800000000,"update":null}
+                """);
+            return;
+        }
+        if (mode == "check-no-cdk") {
+            if (request.RootElement.TryGetProperty("cdk", out _)) {
+                Environment.ExitCode = 2;
+                return;
+            }
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"github","update":null}
+                """);
+            return;
+        }
+        if (mode == "cdk-expired-only") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","warning":"CDK 已过期，请续费或更换 CDK","cdkExpired":true,"update":null}
+                """);
+            return;
+        }
+        if (mode == "bad-expiry-zero") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","cdkExpiresAtUnixUtc":0,"update":null}
+                """);
+            return;
+        }
+        if (mode == "bad-expiry-type") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","cdkExpiresAtUnixUtc":"1800000000","update":null}
+                """);
+            return;
+        }
+        if (mode == "bad-expiry-range") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","cdkExpiresAtUnixUtc":999999999999999,"update":null}
+                """);
+            return;
+        }
+        if (mode == "bad-expired-flag") {
+            Console.WriteLine("""
+                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","cdkExpired":"true","update":null}
+                """);
+            return;
+        }
+        var expectedCheckChannel = mode == "check-beta" ? "beta" : "stable";
+        if (request.RootElement.GetProperty("operation").GetString() == "check"
+            && request.RootElement.GetProperty("channel").GetString() != expectedCheckChannel) {
+            Environment.ExitCode = 2;
+            return;
         }
         var result = JsonSerializer.SerializeToNode(new {
             protocolVersion = 1, type = "result", operation = "check", currentVersion = "1.0.0",

@@ -6,25 +6,87 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use url::Url;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HttpResponse
+{
+    pub status: u16,
+    pub body: String,
+}
+
 pub struct Download<'a>
 {
     pub url: &'a str,
     pub path: &'a Path,
     pub size: u64,
+    /// Another source can take over: a 4xx answer, 408 and 429 included, ends the attempt without retrying.
+    pub fallback: bool,
     pub cancelled: &'a AtomicBool,
     pub progress: &'a mut dyn FnMut(u64, f64) -> Result<(), String>,
 }
 
-pub fn download(request: Download<'_>) -> Result<(), String>
+/// How a download ended when it did not complete. Messages never contain the URL.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DownloadError
 {
-    run(request, Duration::from_secs(1), Duration::from_secs(3600), Duration::from_secs(15), false)
+    Cancelled,
+    /// The server refused the request with this 4xx status; the cached bytes are kept.
+    Rejected(u16),
+    /// The server would not continue the cached bytes (416, ignored or wrong range); the cache was cleared.
+    ResumeUnsupported(u16),
+    /// Transport, server or local failure once the retry rules ran out.
+    Failed(String),
+}
+
+impl std::fmt::Display for DownloadError
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result
+    {
+        match self {
+            Self::Cancelled => f.write_str("已取消更新准备。"),
+            Self::Rejected(status) => write!(f, "更新下载失败（HTTP {status}）。"),
+            Self::ResumeUnsupported(_) => f.write_str("更新服务器不支持续传，已清除下载缓存，请重新准备。"),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<String> for DownloadError
+{
+    fn from(message: String) -> Self { Self::Failed(message) }
+}
+
+impl From<&str> for DownloadError
+{
+    fn from(message: &str) -> Self { Self::Failed(message.to_owned()) }
+}
+
+pub fn download(request: Download<'_>) -> Result<(), DownloadError>
+{
+    download_within(request, Duration::from_secs(3600))
+}
+
+/// Download within `budget`, retries included, so several sources can share one preparation's time.
+pub fn download_within(request: Download<'_>, budget: Duration) -> Result<(), DownloadError>
+{
+    run(request, Duration::from_secs(1), budget, Duration::from_secs(15), false)
+}
+
+fn stop_if_cancelled(cancelled: &AtomicBool) -> Result<(), DownloadError>
+{
+    if cancelled.load(Ordering::Relaxed) { Err(DownloadError::Cancelled) } else { Ok(()) }
+}
+
+/// Format only libcurl's static error description so URLs and query parameters never enter errors or logs.
+fn curl_error(error: &curl::Error) -> String
+{
+    format!("curl({}): {}", error.code(), error.description())
 }
 
 fn run(
     mut request: Download<'_>, retry_delay: Duration, budget: Duration, stall: Duration, allow_http: bool,
-) -> Result<(), String>
+) -> Result<(), DownloadError>
 {
-    let url = Url::parse(request.url).map_err(|e| e.to_string())?;
+    let url = Url::parse(request.url).map_err(|_| "请求地址无效。".to_owned())?;
     if !allowed(&url, allow_http) { return Err("更新下载只允许 HTTPS。".into()); }
     let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true)
         .open(request.path).map_err(|e| e.to_string())?;
@@ -34,50 +96,55 @@ fn run(
     let started = Instant::now();
     let mut retries = 0;
     loop {
-        interrupted(request.cancelled)?;
+        stop_if_cancelled(request.cancelled)?;
         let remaining = budget.checked_sub(started.elapsed()).filter(|d| !d.is_zero())
             .ok_or("更新下载超时，请重试。")?;
         let offset = file.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
         (request.progress)(offset, 0.0)?;
-        interrupted(request.cancelled)?;
+        stop_if_cancelled(request.cancelled)?;
         if offset == request.size { return Ok(()); }
         let target = request.url;
         let mut easy = Easy2::new(Transfer { file: &mut file, request: &mut request, base: &url, offset,
             bytes: offset, status: 0, range_ok: false, resume_rejected: false, error: None,
             started: Instant::now(), last: Instant::now() - Duration::from_millis(100), allow_http });
-        configure(&mut easy, target, remaining, stall, offset).map_err(|e| e.to_string())?;
+        configure(&mut easy, target, remaining, stall, offset).map_err(|e| curl_error(&e))?;
         let result = easy.perform();
-        let status = easy.response_code().map_err(|e| e.to_string())?;
+        let status = easy.response_code().map_err(|e| curl_error(&e))?;
         let handler = easy.get_mut();
         handler.file.flush().map_err(|e| e.to_string())?;
-        interrupted(handler.request.cancelled)?;
+        stop_if_cancelled(handler.request.cancelled)?;
         // A server may ignore Range, reject the offset or return another range. Never append its response;
         // stop and clear the cache so the next prepare starts from zero instead of failing the same way.
         if handler.resume_rejected || (offset > 0 && (status == 200 || status == 416
             || result.as_ref().is_err_and(|e| e.is_range_error()))) {
             drop(easy);
             file.set_len(0).map_err(|e| e.to_string())?;
-            return Err("更新服务器不支持续传，已清除下载缓存，请重新准备。".into());
+            return Err(DownloadError::ResumeUnsupported(u16::try_from(status).unwrap_or(0)));
         }
-        if let Some(message) = handler.error.take() { return Err(message); }
+        if let Some(message) = handler.error.take() { return Err(message.into()); }
         let bytes = handler.bytes;
         // Transfer::write already reported the final progress when bytes reached size.
         if result.is_ok() && bytes == handler.request.size { return Ok(()); }
         drop(easy);
-        let transient = matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+        let retried_client_error = matches!(status, 408 | 429) && !request.fallback;
+        let transient = retried_client_error || matches!(status, 500 | 502 | 503 | 504)
             || result.as_ref().is_err_and(|e| e.is_couldnt_resolve_proxy() || e.is_couldnt_resolve_host()
                 || e.is_couldnt_connect() || e.is_ssl_connect_error() || e.is_partial_file()
                 || e.is_operation_timedout() || e.is_send_error() || e.is_recv_error() || e.is_got_nothing())
             || (result.is_ok() && (status == 200 || status == 206) && bytes < request.size);
         if !transient || retries == 5 {
-            return Err(format!("更新下载失败（HTTP {status}）：{}", result.err()
-                .map(|e| e.to_string()).unwrap_or_else(|| "更新包长度不符。".into())));
+            return Err(if (400..500).contains(&status) {
+                DownloadError::Rejected(status as u16)
+            } else {
+                format!("更新下载失败（HTTP {status}）：{}", result.err()
+                    .map(|e| curl_error(&e)).unwrap_or_else(|| "更新包长度不符。".into())).into()
+            });
         }
         let delay = retry_delay.saturating_mul(1 << retries);
         retries += 1;
         let until = Instant::now() + delay.min(budget.saturating_sub(started.elapsed()));
         while Instant::now() < until {
-            interrupted(request.cancelled)?;
+            stop_if_cancelled(request.cancelled)?;
             std::thread::sleep(Duration::from_millis(50).min(until.saturating_duration_since(Instant::now())));
         }
     }
@@ -85,7 +152,7 @@ fn run(
 
 pub(crate) fn interrupted(cancelled: &AtomicBool) -> Result<(), String>
 {
-    if cancelled.load(Ordering::Relaxed) { Err("已取消更新准备。".into()) } else { Ok(()) }
+    stop_if_cancelled(cancelled).map_err(|e| e.to_string())
 }
 
 fn allowed(url: &Url, allow_http: bool) -> bool
@@ -112,7 +179,7 @@ fn common<H: Handler>(easy: &mut Easy2<H>, url: &str, timeout: Duration) -> Resu
     easy.useragent(crate::USER_AGENT)?;
     easy.follow_location(true)?;
     easy.max_redirections(10)?;
-    easy.fail_on_error(true)?;
+    easy.connect_timeout(Duration::from_secs(15).min(timeout))?;
     easy.timeout(timeout)?;
     // Schannel fails when revocation servers are unreachable; keep chain and host checks, tolerate only that.
     easy.ssl_options(SslOpt::new().revoke_best_effort(true))
@@ -123,8 +190,8 @@ fn configure(
 ) -> Result<(), curl::Error>
 {
     common(easy, url, timeout)?;
+    easy.fail_on_error(true)?;
     easy.resume_from(offset)?;
-    easy.connect_timeout(Duration::from_secs(15).min(timeout))?;
     easy.low_speed_limit(1)?;
     easy.low_speed_time(stall)?;
     easy.http_content_decoding(false)?;
@@ -132,29 +199,36 @@ fn configure(
 }
 
 /// GET a small text resource, such as check metadata, under the same TLS and redirect rules as downloads.
-pub fn fetch(url: &str, headers: &[&str], limit: u64, timeout: Duration) -> Result<String, String>
+pub fn fetch(url: &str, headers: &[&str], limit: u64, timeout: Duration) -> Result<HttpResponse, String>
 {
     fetch_with(url, headers, limit, timeout, false)
 }
 
-fn fetch_with(url: &str, headers: &[&str], limit: u64, timeout: Duration, allow_http: bool) -> Result<String, String>
+fn fetch_with(
+    url: &str, headers: &[&str], limit: u64, timeout: Duration, allow_http: bool,
+) -> Result<HttpResponse, String>
 {
-    let base = Url::parse(url).map_err(|e| e.to_string())?;
+    let base = Url::parse(url).map_err(|_| "请求地址无效。".to_owned())?;
     if !allowed(&base, allow_http) { return Err("更新检查只允许 HTTPS。".into()); }
     let mut list = List::new();
-    for header in headers { list.append(header).map_err(|e| e.to_string())?; }
+    for header in headers { list.append(header).map_err(|e| curl_error(&e))?; }
     let mut easy = Easy2::new(Fetch { base, allow_http, limit, status: 0, body: Vec::new(), error: None });
     let configured = (|| {
         common(&mut easy, url, timeout)?;
         easy.http_headers(list)?;
         easy.accept_encoding("")
     })();
-    configured.map_err(|e| e.to_string())?;
+    configured.map_err(|e| curl_error(&e))?;
     let result = easy.perform();
+    let status = easy.response_code().map_err(|e| curl_error(&e));
     let fetch = easy.get_mut();
     if let Some(message) = fetch.error.take() { return Err(message); }
-    result.map_err(|e| e.to_string())?;
-    String::from_utf8(std::mem::take(&mut fetch.body)).map_err(|e| e.to_string())
+    result.map_err(|e| curl_error(&e))?;
+    let status = u16::try_from(status?).ok().filter(|&code| code > 0)
+        .ok_or_else(|| "更新检查返回了无效的 HTTP 状态。".to_owned())?;
+    let body = String::from_utf8(std::mem::take(&mut fetch.body))
+        .map_err(|_| "响应内容不是有效的 UTF-8。".to_owned())?;
+    Ok(HttpResponse { status, body })
 }
 
 struct Fetch
@@ -174,6 +248,7 @@ impl Handler for Fetch
         let line = String::from_utf8_lossy(data);
         if line.starts_with("HTTP/") {
             self.status = status_code(&line);
+            self.body.clear();
         } else if let Some((name, value)) = line.split_once(':')
             && unsafe_redirect(&self.base, self.allow_http, self.status, name, value.trim()) {
             self.error = Some("更新检查重定向必须使用 HTTPS。".into());

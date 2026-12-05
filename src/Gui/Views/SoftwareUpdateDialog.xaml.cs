@@ -9,6 +9,8 @@ internal enum UpdateDialogState { Idle, Checking, Available, Latest, CheckFailed
 
 public partial class SoftwareUpdateDialog : System.Windows.Controls.UserControl
 {
+    internal const string NoDownloadLinkMessage = "无可用下载链接，请填写 CDK 或检查网络环境";
+
     private static readonly MarkdownStyle NotesStyle = new(14, 22, 18, 22, "Brush.Text.Muted", "Brush.Text.Primary",
         ParagraphSpacing: 5, ShowLinkToolTips: false);
 
@@ -16,7 +18,8 @@ public partial class SoftwareUpdateDialog : System.Windows.Controls.UserControl
 
     internal void Present(
         UpdateDialogState state, string currentVersion, string? targetVersion, string checkStatus, string operationStatus,
-        bool exiting)
+        bool exiting, bool canDownload = true, string? warning = null, UpdateSource? downloadSource = null,
+        string? downloadReason = null, bool showOtherChannel = false)
     {
         var checking = state == UpdateDialogState.Checking;
         var available = state == UpdateDialogState.Available;
@@ -45,8 +48,17 @@ public partial class SoftwareUpdateDialog : System.Windows.Controls.UserControl
 
         ResultMessage.Text = state switch {
             UpdateDialogState.Idle => "查看是否有可用的新版本。",
-            UpdateDialogState.Latest => "当前已是最新版本，感谢使用！",
+            UpdateDialogState.Latest => string.IsNullOrEmpty(warning)
+                ? "当前已是最新版本，感谢使用！"
+                : $"当前已是最新版本，感谢使用！\n{warning}",
+            UpdateDialogState.Available when !canDownload => string.IsNullOrEmpty(warning)
+                ? NoDownloadLinkMessage
+                : $"{warning}\n{NoDownloadLinkMessage}",
+            UpdateDialogState.Available => warning ?? "",
             UpdateDialogState.CheckFailed => checkStatus,
+            UpdateDialogState.Preparing => string.Join("\n", new[] {
+                downloadReason, downloadSource is { } source ? DownloadSourceText(source) : null
+            }.Where(line => !string.IsNullOrEmpty(line))),
             UpdateDialogState.Ready => "安装将关闭桌面分身并重启，配置会保留。",
             UpdateDialogState.Installing => "安装完成后，程序将自动重启。",
             _ => ""
@@ -63,8 +75,11 @@ public partial class SoftwareUpdateDialog : System.Windows.Controls.UserControl
             or UpdateDialogState.CheckFailed);
         DialogCheckUpdateButton.Content = state == UpdateDialogState.CheckFailed ? "重试" : "检查更新";
         DialogCheckUpdateButton.IsEnabled = !exiting;
-        ReleaseNotesButton.Visibility = DownloadUpdateButton.Visibility = VisibleWhen(available);
-        DownloadUpdateButton.IsEnabled = !exiting;
+        ReleaseNotesButton.Visibility = VisibleWhen(available);
+        OtherChannelButton.Visibility = VisibleWhen(preparing && showOtherChannel);
+        OtherChannelButton.IsEnabled = !exiting;
+        DownloadUpdateButton.Visibility = VisibleWhen(available && canDownload);
+        DownloadUpdateButton.IsEnabled = available && canDownload && !exiting;
         LaterUpdateButton.Visibility = VisibleWhen(available || ready || installing);
         LaterUpdateButton.IsEnabled = !exiting && !installing;
         CancelDownloadButton.Visibility = VisibleWhen(preparing);
@@ -72,6 +87,10 @@ public partial class SoftwareUpdateDialog : System.Windows.Controls.UserControl
         InstallUpdateButton.Visibility = VisibleWhen(preparing || ready || installing);
         InstallUpdateButton.IsEnabled = ready && !exiting;
     }
+
+    // MXU's wording for the download source.
+    internal static string DownloadSourceText(UpdateSource source) => source == UpdateSource.MirrorChyan
+        ? "通过 Mirror酱 CDN 下载" : "通过 海外渠道（GitHub）下载";
 
     internal void StartProgress(string version)
     {

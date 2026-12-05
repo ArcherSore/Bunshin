@@ -105,6 +105,34 @@
           "settingKey": "update.checkOnStartup"
         },
         {
+          "id": "update-channel",
+          "type": "choice",
+          "icon": "Branch20",
+          "joinPrevious": true,
+          "title": "更新频道",
+          "description": "选择接收正式版，或包含 beta、rc 预发布版的公测版。",
+          "choiceKey": "update.channel"
+        },
+        {
+          "id": "mirrorchyan-cdk",
+          "type": "maskedInput",
+          "icon": "Key20",
+          "joinPrevious": true,
+          "title": "Mirror酱 CDK",
+          "placeholder": "输入您的 CDK（可选）",
+          "linkText": "没有CDK？立即订阅",
+          "linkUrl": "https://mirrorchyan.com?source=bunshin_settings",
+          "inputKey": "update.mirrorChyanCdk"
+        },
+        {
+          "id": "mirrorchyan-cdk-expiry",
+          "type": "info",
+          "icon": "Clock20",
+          "joinPrevious": true,
+          "title": "CDK 到期时间",
+          "valueKey": "update.mirrorChyanCdkExpiry"
+        },
+        {
           "id": "check-update",
           "type": "action",
           "icon": "ArrowSync20",

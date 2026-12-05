@@ -1,12 +1,25 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Updates;
 
-public sealed record EngineUpdate(string Version, string Notes, string Descriptor, string? ReleaseUrl = null);
-public sealed record EngineCheckResult(string CurrentVersion, EngineUpdate? Update);
-public sealed record EngineProgress(string Phase, long Bytes, long Total, double BytesPerSecond);
+public enum UpdateChannel { Stable, Beta }
+public enum UpdateSource { GitHub, MirrorChyan }
+public sealed record EngineUpdate(string Version, string Notes, string? Descriptor, string? ReleaseUrl = null);
+public sealed record EngineCheckResult(
+    string CurrentVersion, EngineUpdate? Update, UpdateSource? Source = null, string? Warning = null,
+    string? Diagnostics = null, DateTimeOffset? CdkExpiresAtUtc = null, bool CdkExpired = false);
+// Phase "source" names the download source, the version being downloaded and why an earlier source was left.
+public sealed record EngineProgress(string Phase, long Bytes, long Total, double BytesPerSecond,
+    UpdateSource? Source = null, string? Version = null, string? Notes = null, string? Reason = null);
+// A null Reference means the source reported nothing newer than the installed version.
+public sealed record EnginePrepareResult(string? Reference, string? Version = null, string? Notes = null,
+    UpdateSource? Source = null, string? Reason = null)
+{
+    public bool UpToDate => Reference is null;
+}
 
 public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout = null)
 {
@@ -14,46 +27,88 @@ public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout
     public const string FileName = "update-engine.exe";
     public const int MaxMessageBytes = 1024 * 1024;
     public const string DiagnosticsKey = "UpdateEngineDiagnostics";
+    // Covers Engine's shared 60s check budget (MirrorChyan primary/backup + GitHub fallback) plus process exit margin.
+    public static readonly TimeSpan DefaultCheckTimeout = TimeSpan.FromSeconds(75);
     private const int MaxStderrChars = 4096;
     private static readonly UTF8Encoding Utf8 = new(false, true);
+    private static readonly JsonSerializerOptions RequestJsonOptions = new() {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
 
     // What the Engine left behind when an operation failed, for the log only: Message stays what the user is shown.
     public static string? Diagnostics(Exception exception) => exception.Data[DiagnosticsKey] as string;
 
-    public async Task<EngineCheckResult> CheckAsync(string installation, CancellationToken cancellation)
+    public async Task<EngineCheckResult> CheckAsync(
+        string installation, UpdateChannel channel, CancellationToken cancellation, string? cdk = null)
     {
-        var result = await RunAsync(new {
-            protocolVersion = 1, operation = "check", installation = Path.GetFullPath(installation)
+        var secret = NormalizeCdk(cdk);
+        var (result, stderr) = await RunAsync(new {
+            protocolVersion = 1, operation = "check", installation = Path.GetFullPath(installation),
+            channel = ChannelValue(channel), cdk = secret
         }, "check", null, cancellation);
         var update = result.GetProperty("update");
+        var warning = OptionalString(result, "warning", allowEmpty: true);
         return new EngineCheckResult(RequiredString(result, "currentVersion"), update.ValueKind == JsonValueKind.Null
             ? null : new EngineUpdate(RequiredString(update, "version"), RequiredString(update, "notes", true),
-                RequiredString(update, "descriptor"),
-                update.TryGetProperty("releaseUrl", out _) ? RequiredString(update, "releaseUrl") : null));
+                OptionalString(update, "descriptor", allowEmpty: false),
+                OptionalString(update, "releaseUrl", allowEmpty: false)),
+            OptionalSource(result, "source"),
+            warning,
+            stderr,
+            OptionalUnixTimestampUtc(result, "cdkExpiresAtUnixUtc"),
+            OptionalBool(result, "cdkExpired"));
     }
 
-    public async Task<string> PrepareAsync(string installation, string descriptor,
-        IProgress<EngineProgress> progress, CancellationToken cancellation)
+    public async Task<EnginePrepareResult> PrepareAsync(string installation, string descriptor, UpdateChannel channel,
+        IProgress<EngineProgress> progress, CancellationToken cancellation, string? cdk = null)
     {
-        var result = await RunAsync(new {
-            protocolVersion = 1, operation = "prepare", installation = Path.GetFullPath(installation), descriptor
+        var secret = NormalizeCdk(cdk);
+        var (result, _) = await RunAsync(new {
+            protocolVersion = 1, operation = "prepare", installation = Path.GetFullPath(installation),
+            descriptor, channel = ChannelValue(channel), cdk = secret
         }, "prepare", progress, cancellation);
-        return RequiredString(result, "reference");
+        return RequiredString(result, "status") switch {
+            "upToDate" => new EnginePrepareResult(null, Source: OptionalSource(result, "source")),
+            "prepared" => new EnginePrepareResult(RequiredString(result, "reference"), RequiredString(result, "version"),
+                OptionalNotes(result), RequiredSource(result), OptionalString(result, "reason", true)),
+            _ => throw new InvalidDataException("Update Engine 返回了不完整的消息。")
+        };
     }
+
+    private static UpdateSource RequiredSource(JsonElement root) =>
+        OptionalSource(root, "source") ?? throw new InvalidDataException("Update Engine 返回了不完整的消息。");
+
+    // Empty notes are kept: they replace earlier notes with "no notes", while a missing field keeps them.
+    private static string? OptionalNotes(JsonElement root) =>
+        root.TryGetProperty("notes", out var notes) && notes.ValueKind == JsonValueKind.String
+            ? notes.GetString() : OptionalString(root, "notes", allowEmpty: true);
+
+    private static string? NormalizeCdk(string? cdk)
+    {
+        var trimmed = cdk?.Trim();
+        return string.IsNullOrEmpty(trimmed) ? null : trimmed;
+    }
+
+    private static string ChannelValue(UpdateChannel channel) => channel switch {
+        UpdateChannel.Stable => "stable",
+        UpdateChannel.Beta => "beta",
+        _ => throw new ArgumentOutOfRangeException(nameof(channel), channel, "不支持的更新频道。")
+    };
 
     public async Task InstallAsync(string installation, string reference, int guiPid, CancellationToken cancellation)
     {
-        await RunAsync(new {
+        _ = await RunAsync(new {
             protocolVersion = 1, operation = "install", installation = Path.GetFullPath(installation), reference, guiPid
         }, "install", null, cancellation);
     }
 
-    private async Task<JsonElement> RunAsync(object request, string operation,
+    private async Task<(JsonElement Result, string? Stderr)> RunAsync(object request, string operation,
         IProgress<EngineProgress>? progress, CancellationToken cancellation)
     {
         var trace = new EngineTrace();
         try {
-            return await RunProcessAsync(request, operation, progress, trace, cancellation);
+            var result = await RunProcessAsync(request, operation, progress, trace, cancellation);
+            return (result, trace.Stderr);
         } catch (Exception exception) when (exception is not OperationCanceledException) {
             exception.Data[DiagnosticsKey] = trace.Describe();
             throw;
@@ -64,8 +119,11 @@ public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout
         IProgress<EngineProgress>? progress, EngineTrace trace, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        using var deadline = new CancellationTokenSource(timeout
-            ?? TimeSpan.FromSeconds(operation == "prepare" ? 3660 : 45));
+        using var deadline = new CancellationTokenSource(timeout ?? operation switch {
+            "prepare" => TimeSpan.FromSeconds(3660),
+            "check" => DefaultCheckTimeout,
+            _ => TimeSpan.FromSeconds(45)
+        });
         using var combined = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token,
             operation == "prepare" ? CancellationToken.None : cancellation);
         var token = combined.Token;
@@ -82,7 +140,7 @@ public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout
         CancellationTokenRegistration registration = default;
         var handedOff = false;
         try {
-            var input = JsonSerializer.Serialize(request);
+            var input = JsonSerializer.Serialize(request, RequestJsonOptions);
             if (Utf8.GetByteCount(input) + 1 > MaxMessageBytes) {
                 throw new InvalidDataException("更新命令超出大小限制。");
             }
@@ -111,10 +169,13 @@ public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout
                 }
                 if (type == "progress" && operation == "prepare") {
                     var phase = RequiredString(message, "phase");
-                    progress?.Report(new EngineProgress(phase,
-                        phase == "download" ? message.GetProperty("bytes").GetInt64() : 0,
-                        phase == "download" ? message.GetProperty("total").GetInt64() : 0,
-                        phase == "download" ? message.GetProperty("bytesPerSecond").GetDouble() : 0));
+                    progress?.Report(phase == "source"
+                        ? new EngineProgress(phase, 0, 0, 0, RequiredSource(message), RequiredString(message, "version"),
+                            OptionalNotes(message), OptionalString(message, "reason", true))
+                        : new EngineProgress(phase,
+                            phase == "download" ? message.GetProperty("bytes").GetInt64() : 0,
+                            phase == "download" ? message.GetProperty("total").GetInt64() : 0,
+                            phase == "download" ? message.GetProperty("bytesPerSecond").GetDouble() : 0));
                 } else if (type is "result" or "error" or "cancelled") {
                     result = message.Clone();
                 } else {
@@ -176,6 +237,65 @@ public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout
             : throw new InvalidDataException("Update Engine 返回了不完整的消息。");
     }
 
+    private static string? OptionalString(JsonElement root, string name, bool allowEmpty)
+    {
+        if (root.ValueKind != JsonValueKind.Object) {
+            throw new InvalidDataException("Update Engine 返回了不完整的消息。");
+        }
+        if (!root.TryGetProperty(name, out var property) || property.ValueKind == JsonValueKind.Null) {
+            return null;
+        }
+        if (property.ValueKind != JsonValueKind.String) {
+            throw new InvalidDataException("Update Engine 返回了不完整的消息。");
+        }
+        var value = property.GetString()!;
+        if (allowEmpty) {
+            return value.Length > 0 ? value : null;
+        }
+        return value.Length > 0 ? value : throw new InvalidDataException("Update Engine 返回了不完整的消息。");
+    }
+
+    private static DateTimeOffset? OptionalUnixTimestampUtc(JsonElement root, string name)
+    {
+        if (root.ValueKind != JsonValueKind.Object) {
+            throw new InvalidDataException("Update Engine 返回了不完整的消息。");
+        }
+        if (!root.TryGetProperty(name, out var property) || property.ValueKind == JsonValueKind.Null) {
+            return null;
+        }
+        if (property.ValueKind != JsonValueKind.Number || !property.TryGetInt64(out var seconds)
+            || seconds <= 0 || seconds > DateTimeOffset.MaxValue.ToUnixTimeSeconds()) {
+            throw new InvalidDataException("Update Engine 返回了不完整的消息。");
+        }
+        return DateTimeOffset.FromUnixTimeSeconds(seconds);
+    }
+
+    private static bool OptionalBool(JsonElement root, string name)
+    {
+        if (root.ValueKind != JsonValueKind.Object) {
+            throw new InvalidDataException("Update Engine 返回了不完整的消息。");
+        }
+        if (!root.TryGetProperty(name, out var property) || property.ValueKind == JsonValueKind.Null) {
+            return false;
+        }
+        if (property.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) {
+            throw new InvalidDataException("Update Engine 返回了不完整的消息。");
+        }
+        return property.GetBoolean();
+    }
+
+    private static UpdateSource? OptionalSource(JsonElement root, string name)
+    {
+        if (OptionalString(root, name, allowEmpty: false) is not string value) {
+            return null;
+        }
+        return value switch {
+            "github" => UpdateSource.GitHub,
+            "mirrorchyan" => UpdateSource.MirrorChyan,
+            _ => throw new InvalidDataException("Update Engine 返回了不完整的消息。")
+        };
+    }
+
     private static async Task<string?> ReadMessageAsync(Stream stream, CancellationToken cancellation)
     {
         using var output = new MemoryStream();
@@ -214,10 +334,13 @@ public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout
             }
         }
 
+        internal string? Stderr => _stderr.Length == 0 ? null
+            : _stderr.ToString().Trim().ReplaceLineEndings(" ") is { Length: > 0 } text ? text : null;
+
         internal string Describe() => string.Join(" ", new[] {
             ExitCode is int exit ? $"exit={exit}" : null,
             Code is null ? null : $"code={Code}",
-            _stderr.Length == 0 ? null : $"stderr={_stderr.ToString().Trim().ReplaceLineEndings(" ")}"
+            Stderr is null ? null : $"stderr={Stderr}"
         }.Where(part => part is not null));
     }
 }

@@ -102,6 +102,9 @@ public partial class ShellSidebar : System.Windows.Controls.UserControl
         ScheduleNavigationItem.ToolTip = IsCollapsed ? name : null;
     }
 
+    internal void ShowUpdateEntry(bool visible) =>
+        UpdateNavigationItem.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+
     internal void ShowUpdate(UpdateMarker marker)
     {
         _updateMarker = marker;

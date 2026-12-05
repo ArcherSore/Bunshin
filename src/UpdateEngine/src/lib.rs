@@ -2,7 +2,7 @@ mod version;
 mod payload;
 mod files;
 mod download;
-pub use download::{Download, download, fetch};
+pub use download::{Download, DownloadError, HttpResponse, download, download_within, fetch};
 pub use payload::prepare;
 mod install;
 pub use install::install;
@@ -22,6 +22,31 @@ pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 pub const MAX_RELEASE_BYTES: u64 = 4 * 1024 * 1024;
 pub const USER_AGENT: &str = "UpdateEngine/2";
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Channel
+{
+    #[default]
+    Stable,
+    Beta,
+}
+
+impl Channel
+{
+    fn as_str(self) -> &'static str
+    {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+        }
+    }
+}
+
+const MIRRORCHYAN_HOSTS: [&str; 2] = ["mirrorchyan.com", "mirrorchyan.net"];
+const MIRRORCHYAN_USER_AGENT: &str = "Bunshin";
+const MIRRORCHYAN_OS: &str = "win";
+const MIRRORCHYAN_ARCH: &str = "x86_64";
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request
@@ -29,6 +54,9 @@ struct Request
     protocol_version: u32,
     operation: String,
     installation: String,
+    #[serde(default)]
+    channel: Channel,
+    cdk: Option<String>,
 }
 
 /// The Release asset that carries a project's Windows x64 package.
@@ -42,7 +70,91 @@ struct Project
 {
     name: String,
     version: String,
-    github: String,
+    github: Option<String>,
+    mirrorchyan_rid: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MirrorChyanResponse
+{
+    code: i64,
+    data: Option<MirrorChyanData>,
+}
+
+#[derive(Deserialize)]
+struct MirrorChyanData
+{
+    version_name: Option<String>,
+    release_note: Option<String>,
+    cdk_expired_time: Option<i64>,
+    url: Option<String>,
+    sha256: Option<String>,
+    filesize: Option<u64>,
+}
+
+/// A full package Mirror酱 offers for download. The link expires and carries the CDK, so it never leaves the Engine.
+struct MirrorChyanPackage
+{
+    url: String,
+    size: u64,
+    sha256: String,
+}
+
+impl MirrorChyanData
+{
+    /// Link, SHA256 and size must all be usable; otherwise Mirror酱 cannot provide this download.
+    fn package(&self) -> Option<MirrorChyanPackage>
+    {
+        let url = Url::parse(self.url.as_deref()?.trim()).ok()?;
+        let sha256 = self.sha256.as_deref()?.trim();
+        let size = self.filesize?;
+        if !https_download(&url) || !is_sha256_hex(sha256) || size == 0 || size > i64::MAX as u64 {
+            return None;
+        }
+        Some(MirrorChyanPackage { url: url.into(), size, sha256: sha256.to_ascii_lowercase() })
+    }
+}
+
+fn is_sha256_hex(value: &str) -> bool
+{
+    value.len() == 64 && value.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Trim an optional string and treat blank as absent.
+fn non_blank(value: Option<&str>) -> Option<&str>
+{
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn https_download(url: &Url) -> bool
+{
+    url.scheme() == "https" && url.host_str().is_some() && url.username().is_empty() && url.password().is_none()
+}
+
+/// The opaque candidate of a Mirror酱 download: prepare fetches a fresh link, so only the version is kept.
+fn mirrorchyan_descriptor(tag: &str) -> String
+{
+    json!({"schema": 1, "source": "mirrorchyan", "tag": tag}).to_string()
+}
+
+const MAX_UNIX_UTC_SECONDS: i64 = 253_402_300_799;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct CdkStatus
+{
+    expires_at_unix_utc: Option<i64>,
+    expired: bool,
+}
+
+impl CdkStatus
+{
+    fn from_response(parsed: &MirrorChyanResponse, cdk: Option<&str>) -> Self
+    {
+        let expires_at_unix_utc = cdk
+            .and_then(|_| parsed.data.as_ref().and_then(|data| data.cdk_expired_time))
+            .filter(|&seconds| seconds > 0 && seconds <= MAX_UNIX_UTC_SECONDS);
+        Self { expires_at_unix_utc, expired: parsed.code == 7001 }
+    }
 }
 
 #[derive(Deserialize)]
@@ -65,9 +177,16 @@ struct Asset
 }
 
 /// The JSON command seam. Only the external HTTP operation is substituted in tests.
-pub fn execute(request: &str, fetch_release: impl FnOnce(&str) -> Result<String, String>) -> Value
+pub fn execute(request: &str, fetch_http: impl FnMut(&str) -> Result<HttpResponse, String>) -> Value
 {
-    let result = check(request, fetch_release);
+    execute_with_log(request, fetch_http, &mut |_| {})
+}
+
+pub fn execute_with_log(
+    request: &str, fetch_http: impl FnMut(&str) -> Result<HttpResponse, String>, log: &mut dyn FnMut(&str),
+) -> Value
+{
+    let result = check(request, fetch_http, log);
     match result {
         Ok(value) if value.to_string().len() < MAX_MESSAGE_BYTES => value,
         Ok(_) => error("invalid_release", "更新说明超出消息大小限制。"),
@@ -82,7 +201,9 @@ pub fn error(code: &str, message: &str) -> Value
 
 type CheckError = (&'static str, String);
 
-fn check(request: &str, fetch_release: impl FnOnce(&str) -> Result<String, String>) -> Result<Value, CheckError>
+fn check(
+    request: &str, mut fetch_http: impl FnMut(&str) -> Result<HttpResponse, String>, log: &mut dyn FnMut(&str),
+) -> Result<Value, CheckError>
 {
     let invalid_request = || ("invalid_request", "更新命令无效。".to_owned());
     if request.len() > MAX_MESSAGE_BYTES {
@@ -106,26 +227,390 @@ fn check(request: &str, fetch_release: impl FnOnce(&str) -> Result<String, Strin
     let project: Project = serde_json::from_str(source.trim_start_matches('\u{feff}'))
         .map_err(|_| invalid_source())?;
     let current = Version::parse(&project.version).ok_or_else(invalid_source)?;
-    let repository = repository(&project.github).ok_or_else(invalid_source)?;
-    let release_json = fetch_release(&format!("https://api.github.com/repos/{repository}/releases/latest"))
-        .map_err(|_| ("network_error", "检查更新失败，请稍后重试。".to_owned()))?;
-    let invalid_release = || ("invalid_release", "GitHub Release 更新信息无效。".to_owned());
-    if release_json.len() as u64 > MAX_RELEASE_BYTES {
-        return Err(invalid_release());
+    let cdk = non_blank(request.cdk.as_deref());
+    let rid = match non_blank(project.mirrorchyan_rid.as_deref()) {
+        Some(value) => Some(valid_rid(value).ok_or_else(invalid_source)?),
+        None => None,
+    };
+    if let Some(rid) = rid {
+        return check_mirrorchyan(&project, rid, &current, request.channel, cdk, &mut fetch_http, log);
     }
-    let release: Release = serde_json::from_str(&release_json).map_err(|_| invalid_release())?;
+    let repository = project.github.as_deref().and_then(repository).ok_or_else(invalid_source)?;
+    let update = check_github(&repository, &project.name, &current, request.channel, &mut fetch_http, log)?;
+    log(&format!("check source=github target={}", update_version_label(update.as_ref())));
+    Ok(check_result(&project.version, "github", update, None, CdkStatus::default()))
+}
+
+fn check_result(
+    current_version: &str, source: &str, update: Option<Value>, warning: Option<String>, cdk_status: CdkStatus,
+) -> Value
+{
     let mut result = json!({
         "protocolVersion": 1, "type": "result", "operation": "check",
-        "currentVersion": project.version, "update": null
+        "currentVersion": current_version, "source": source, "update": update
     });
+    if let Some(warning) = warning.filter(|text| !text.is_empty()) {
+        result["warning"] = json!(warning);
+    }
+    if let Some(seconds) = cdk_status.expires_at_unix_utc {
+        result["cdkExpiresAtUnixUtc"] = json!(seconds);
+    }
+    if cdk_status.expired {
+        result["cdkExpired"] = json!(true);
+    }
+    result
+}
+
+fn update_version_label(update: Option<&Value>) -> &str
+{
+    update.and_then(|value| value["version"].as_str()).unwrap_or("none")
+}
+
+fn valid_rid(value: &str) -> Option<&str>
+{
+    if value.is_empty() || value == "." || value == ".."
+        || !value.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c)) {
+        return None;
+    }
+    Some(value)
+}
+
+fn mirrorchyan_url(host: &str, rid: &str, channel: Channel, cdk: Option<&str>) -> String
+{
+    let mut url = Url::parse(&format!("https://{host}/api/resources")).expect("valid static MirrorChyan URL");
+    url.path_segments_mut().expect("hierarchical URL").extend([rid, "latest"]);
+    {
+        let mut query = url.query_pairs_mut();
+        query
+            .append_pair("user_agent", MIRRORCHYAN_USER_AGENT)
+            .append_pair("channel", channel.as_str())
+            .append_pair("os", MIRRORCHYAN_OS)
+            .append_pair("arch", MIRRORCHYAN_ARCH);
+        if let Some(value) = cdk {
+            query.append_pair("cdk", value);
+        }
+    }
+    url.into()
+}
+
+fn fetch_mirrorchyan(
+    operation: &str, rid: &str, channel: Channel, cdk: Option<&str>,
+    fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>, log: &mut dyn FnMut(&str),
+) -> Option<MirrorChyanResponse>
+{
+    let mut last_response: Option<MirrorChyanResponse> = None;
+    for host in MIRRORCHYAN_HOSTS {
+        let url = mirrorchyan_url(host, rid, channel, cdk);
+        let http = match fetch_http(&url) {
+            Ok(response) => response,
+            Err(err) => {
+                log(&format!("{operation} host={host} error={}", err));
+                continue;
+            }
+        };
+        let parsed: MirrorChyanResponse = match serde_json::from_str(&http.body) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                log(&format!("{operation} host={host} http={} error=non_json_response", http.status));
+                continue;
+            }
+        };
+        if !(200..300).contains(&http.status) && parsed.code == 0 {
+            log(&format!("{operation} host={host} http={} error=non_2xx_zero_code", http.status));
+            continue;
+        }
+        let code = parsed.code;
+        log(&format!("{operation} host={host} http={} mirrorchyan_code={code}", http.status));
+        last_response = Some(parsed);
+        if code == 0 {
+            break;
+        }
+    }
+    last_response
+}
+
+fn mirrorchyan_error_message(code: i64) -> String
+{
+    match code {
+        1001 => "参数不正确，请检查配置".to_owned(),
+        7001 => "CDK 已过期，请续费或更换 CDK".to_owned(),
+        7002 => "CDK 错误，请检查输入是否正确".to_owned(),
+        7003 => "CDK 今日下载次数已达上限".to_owned(),
+        7004 => "CDK 类型与资源不匹配".to_owned(),
+        7005 => "CDK 已被封禁，请联系客服".to_owned(),
+        8001 => "当前系统/架构暂无可用资源".to_owned(),
+        8002 => "系统参数错误".to_owned(),
+        8003 => "架构参数错误".to_owned(),
+        8004 => "更新通道参数错误".to_owned(),
+        1 => "服务异常，请稍后重试".to_owned(),
+        c if c < 0 => "服务器错误，请联系技术支持".to_owned(),
+        other => format!("未知错误 ({other})"),
+    }
+}
+
+enum TagLookup
+{
+    Found(Value),
+    TagNotFound,
+    MissingPackage,
+    Unreachable(String),
+}
+
+fn github_tag_url(repository: &str, tag: &str) -> String
+{
+    let mut url = Url::parse(&format!("https://api.github.com/repos/{repository}/releases/tags"))
+        .expect("valid validated GitHub repository URL");
+    url.path_segments_mut().expect("hierarchical URL").push(tag);
+    url.into()
+}
+
+fn fetch_github_same_tag(
+    repository: &str, project_name: &str, version_name: &str, target: &Version,
+    fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>,
+) -> TagLookup
+{
+    let url = github_tag_url(repository, version_name);
+    let response = match fetch_http(&url) {
+        Ok(response) => response,
+        Err(err) => return TagLookup::Unreachable(err),
+    };
+    if response.status == 404 {
+        return TagLookup::TagNotFound;
+    }
+    if !(200..300).contains(&response.status) {
+        return TagLookup::Unreachable(format!("http={}", response.status));
+    }
+    let release: Release = match serde_json::from_str(&response.body) {
+        Ok(release) => release,
+        Err(_) => return TagLookup::Unreachable("non_json_response".to_owned()),
+    };
+    if release.draft || Version::parse(&release.tag_name).as_ref() != Some(target) {
+        return TagLookup::MissingPackage;
+    }
+    match build_update(repository, project_name, &release) {
+        Ok(update) => TagLookup::Found(update),
+        Err(_) => TagLookup::MissingPackage,
+    }
+}
+
+fn mirrorchyan_no_download_update(version_name: &str, release_note: Option<&str>) -> Value
+{
+    json!({
+        "version": version_name,
+        "notes": release_note.unwrap_or_default()
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fallback_github_check(
+    project: &Project, current: &Version, channel: Channel, reason: &str, mirrorchyan_code: Option<i64>,
+    warning: Option<String>, cdk_status: CdkStatus, fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>,
+    log: &mut dyn FnMut(&str),
+) -> Result<Value, CheckError>
+{
+    match mirrorchyan_code {
+        Some(code) => log(&format!("check fallback=github reason={reason} mirrorchyan_code={code}")),
+        None => log(&format!("check fallback=github reason={reason}")),
+    }
+    let repository = project.github.as_deref().and_then(repository)
+        .ok_or_else(|| ("invalid_source", "Project Interface 未提供有效的更新来源。".to_owned()))?;
+    let update = check_github(&repository, &project.name, current, channel, fetch_http, log)?;
+    log(&format!("check source=github target={}", update_version_label(update.as_ref())));
+    Ok(check_result(&project.version, "github", update, warning, cdk_status))
+}
+
+fn check_mirrorchyan(
+    project: &Project, rid: &str, current: &Version, channel: Channel, cdk: Option<&str>,
+    fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>, log: &mut dyn FnMut(&str),
+) -> Result<Value, CheckError>
+{
+    let Some(parsed) = fetch_mirrorchyan("check", rid, channel, cdk, fetch_http, log) else {
+        return fallback_github_check(
+            project, current, channel, "request_failed", None, None, CdkStatus::default(), fetch_http, log,
+        );
+    };
+    let warning = (parsed.code != 0).then(|| mirrorchyan_error_message(parsed.code));
+    let cdk_status = CdkStatus::from_response(&parsed, cdk);
+    if parsed.code == 8001 {
+        return fallback_github_check(
+            project, current, channel, "resource_not_found", Some(parsed.code), warning, cdk_status,
+            fetch_http, log,
+        );
+    }
+    let version_name = parsed.data.as_ref().and_then(|d| d.version_name.as_deref())
+        .map(str::trim).filter(|s| !s.is_empty());
+    let Some(version_name) = version_name else {
+        let reason = if parsed.code != 0 { "error_without_version" } else { "unparseable_version" };
+        return fallback_github_check(
+            project, current, channel, reason, Some(parsed.code), warning, cdk_status, fetch_http, log,
+        );
+    };
+    let Some(target) = Version::parse(version_name) else {
+        return fallback_github_check(
+            project, current, channel, "unparseable_version", Some(parsed.code), warning, cdk_status, fetch_http, log,
+        );
+    };
+    let release_note = parsed.data.as_ref().and_then(|d| d.release_note.as_deref());
+    if target <= *current {
+        log(&format!("check source=mirrorchyan status=up_to_date target={version_name} mirrorchyan_code={}", parsed.code));
+        return Ok(check_result(&project.version, "mirrorchyan", None, warning, cdk_status));
+    }
+    if parsed.code == 0 && parsed.data.as_ref().and_then(MirrorChyanData::package).is_some() {
+        log(&format!("check source=mirrorchyan download=mirrorchyan target={version_name}"));
+        let update = json!({
+            "version": version_name, "notes": release_note.unwrap_or_default(),
+            "descriptor": mirrorchyan_descriptor(version_name)
+        });
+        return Ok(check_result(&project.version, "mirrorchyan", Some(update), warning, cdk_status));
+    }
+    let Some(repository) = project.github.as_deref().and_then(repository) else {
+        log(&format!("check source=mirrorchyan fallback=no_download reason=invalid_github_repository target={version_name}"));
+        return Ok(check_result(
+            &project.version, "mirrorchyan", Some(mirrorchyan_no_download_update(version_name, release_note)),
+            warning, cdk_status,
+        ));
+    };
+    match fetch_github_same_tag(&repository, &project.name, version_name, &target, fetch_http) {
+        TagLookup::Found(mut update) => {
+            if let Some(note) = release_note.filter(|s| !s.trim().is_empty()) {
+                update["notes"] = json!(note);
+            }
+            log(&format!("check source=github reason=mirrorchyan_version_github_package target={version_name} mirrorchyan_code={}",
+                parsed.code));
+            Ok(check_result(&project.version, "github", Some(update), warning, cdk_status))
+        }
+        TagLookup::TagNotFound => {
+            log(&format!("check fallback=github reason=github_tag_not_found http=404 target={version_name}"));
+            fallback_github_after_missing_tag(project, &repository, current, channel, version_name, release_note,
+                warning, cdk_status, fetch_http, log)
+        }
+        TagLookup::MissingPackage => {
+            log(&format!("check fallback=github reason=missing_compatible_package target={version_name}"));
+            fallback_github_after_missing_tag(project, &repository, current, channel, version_name, release_note,
+                warning, cdk_status, fetch_http, log)
+        }
+        TagLookup::Unreachable(detail) => {
+            log(&format!("check source=mirrorchyan fallback=no_download reason=github_unreachable detail={} target={version_name}",
+                detail));
+            Ok(check_result(
+                &project.version, "mirrorchyan", Some(mirrorchyan_no_download_update(version_name, release_note)),
+                warning, cdk_status,
+            ))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fallback_github_after_missing_tag(
+    project: &Project, repository: &str, current: &Version, channel: Channel,
+    version_name: &str, release_note: Option<&str>, warning: Option<String>, cdk_status: CdkStatus,
+    fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>, log: &mut dyn FnMut(&str),
+) -> Result<Value, CheckError>
+{
+    match check_github(repository, &project.name, current, channel, fetch_http, log) {
+        Ok(update) => {
+            log(&format!("check source=github target={}", update_version_label(update.as_ref())));
+            Ok(check_result(&project.version, "github", update, warning, cdk_status))
+        }
+        Err(("network_error", _)) => {
+            log(&format!("check source=mirrorchyan fallback=no_download reason=github_unreachable target={version_name}"));
+            Ok(check_result(
+                &project.version, "mirrorchyan", Some(mirrorchyan_no_download_update(version_name, release_note)),
+                warning, cdk_status,
+            ))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn check_github(
+    repository: &str, project_name: &str, current: &Version, channel: Channel,
+    fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>, log: &mut dyn FnMut(&str),
+) -> Result<Option<Value>, CheckError>
+{
+    match channel {
+        Channel::Stable => check_stable(repository, project_name, current, fetch_http, log),
+        Channel::Beta => check_beta(repository, project_name, current, fetch_http, log),
+    }
+}
+
+fn fetch_github_ok(
+    url: &str, fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>, log: &mut dyn FnMut(&str),
+) -> Result<String, CheckError>
+{
+    let response = fetch_http(url).map_err(|err| {
+        log(&format!("check host=api.github.com error={}", err));
+        ("network_error", "检查更新失败，请稍后重试。".to_owned())
+    })?;
+    if !(200..300).contains(&response.status) {
+        log(&format!("check host=api.github.com http={}", response.status));
+        return Err(("network_error", "检查更新失败，请稍后重试。".to_owned()));
+    }
+    Ok(response.body)
+}
+
+fn check_stable(
+    repository: &str, project_name: &str, current: &Version,
+    fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>, log: &mut dyn FnMut(&str),
+) -> Result<Option<Value>, CheckError>
+{
+    let release_json = fetch_github_ok(
+        &format!("https://api.github.com/repos/{repository}/releases/latest"), fetch_http, log)?;
+    let invalid_release = || ("invalid_release", "GitHub Release 更新信息无效。".to_owned());
+    let release: Release = serde_json::from_str(&release_json).map_err(|_| invalid_release())?;
     if release.draft || release.prerelease {
-        return Ok(result);
+        return Ok(None);
     }
     let target = Version::parse(&release.tag_name).ok_or_else(invalid_release)?;
-    if target <= current {
-        return Ok(result);
+    if target <= *current {
+        return Ok(None);
     }
-    let name = package_name(&project.name, &release.tag_name);
+    build_update(repository, project_name, &release).map(Some)
+}
+
+const RELEASES_PER_PAGE: usize = 100;
+const MAX_RELEASE_PAGES: usize = 10;
+
+fn check_beta(
+    repository: &str, project_name: &str, current: &Version,
+    fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>, log: &mut dyn FnMut(&str),
+) -> Result<Option<Value>, CheckError>
+{
+    let invalid_release = || ("invalid_release", "GitHub Release 更新信息无效。".to_owned());
+    let mut best: Option<(Version, Value)> = None;
+    for page in 1..=MAX_RELEASE_PAGES {
+        let url = format!("https://api.github.com/repos/{repository}/releases?per_page={RELEASES_PER_PAGE}&page={page}");
+        let release_json = fetch_github_ok(&url, fetch_http, log)?;
+        let releases: Vec<Release> = serde_json::from_str(&release_json).map_err(|_| invalid_release())?;
+        let count = releases.len();
+        for release in releases {
+            if release.draft {
+                continue;
+            }
+            let Some(target) = Version::parse(&release.tag_name) else {
+                continue;
+            };
+            if !(target.is_beta_or_rc() || (!release.prerelease && target.is_stable())) {
+                continue;
+            }
+            if target <= *current || best.as_ref().is_some_and(|(top, _)| target <= *top) {
+                continue;
+            }
+            if let Ok(update) = build_update(repository, project_name, &release) {
+                best = Some((target, update));
+            }
+        }
+        if count < RELEASES_PER_PAGE {
+            break;
+        }
+    }
+    Ok(best.map(|(_, update)| update))
+}
+
+fn build_update(repository: &str, project_name: &str, release: &Release) -> Result<Value, CheckError>
+{
+    let invalid_release = || ("invalid_release", "GitHub Release 更新信息无效。".to_owned());
+    let name = package_name(project_name, &release.tag_name);
     let mut matches = release.assets.iter().filter(|asset| asset["name"].as_str() == Some(&name));
     let asset = matches.next().ok_or_else(|| {
         ("invalid_release", "当前 Release 不包含唯一兼容的 Windows x64 更新包。".to_owned())
@@ -137,12 +622,11 @@ fn check(request: &str, fetch_release: impl FnOnce(&str) -> Result<String, Strin
     let digest = asset.digest.strip_prefix("sha256:").ok_or_else(|| {
         ("invalid_release", "更新包缺少有效的 SHA256 摘要。".to_owned())
     })?;
-    if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if !is_sha256_hex(digest) {
         return Err(("invalid_release", "更新包缺少有效的 SHA256 摘要。".to_owned()));
     }
     let download = Url::parse(&asset.browser_download_url).map_err(|_| invalid_release())?;
-    if download.scheme() != "https" || download.host_str().is_none() || !download.username().is_empty()
-        || download.password().is_some() || asset.size == 0 || asset.size > i64::MAX as u64 {
+    if !https_download(&download) || asset.size == 0 || asset.size > i64::MAX as u64 {
         return Err(invalid_release());
     }
     // The caller stores this string verbatim. Its contents belong exclusively to the Engine.
@@ -151,10 +635,11 @@ fn check(request: &str, fetch_release: impl FnOnce(&str) -> Result<String, Strin
         "downloadUrl": download.as_str(), "size": asset.size, "sha256": digest.to_ascii_lowercase()
     }).to_string();
     let release_url = format!("https://github.com/{repository}/releases/tag/{}", release.tag_name);
-    result["update"] = json!({"version": release.tag_name, "releaseUrl": release_url,
-        "notes": release.body.unwrap_or_default(),
-        "descriptor": descriptor});
-    Ok(result)
+    Ok(json!({
+        "version": release.tag_name, "releaseUrl": release_url,
+        "notes": release.body.as_deref().unwrap_or_default(),
+        "descriptor": descriptor
+    }))
 }
 
 fn repository(value: &str) -> Option<String>

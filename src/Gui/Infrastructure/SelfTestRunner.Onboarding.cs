@@ -248,29 +248,35 @@ internal static partial class SelfTestRunner
     }
 
     // Self-tests never start the real update engine: it writes logs/updater.log into the application directory.
-    private static Task<Updates.EngineCheckResult> OfflineUpdateCheck(CancellationToken _)
+    private static Task<Updates.EngineCheckResult> OfflineUpdateCheck(Updates.UpdateChannel _, string? __, CancellationToken ___)
         => Task.FromException<Updates.EngineCheckResult>(new InvalidOperationException("自检不访问更新引擎。"));
 
     private static void RunOnboardingScenario(AppLogger logger, string directory,
         Action<MainWindow, string> verify, Action<string>? beforeLoad = null, bool recoveryCompleted = false,
-        Func<CancellationToken, Task<Updates.EngineCheckResult>>? checkForUpdate = null,
+        Func<Updates.UpdateChannel, string?, CancellationToken, Task<Updates.EngineCheckResult>>? checkForUpdate = null,
         Func<Task>? requestExit = null, ChildSessionCredentialStore? credentials = null,
-        Func<string, IProgress<Updates.EngineProgress>, CancellationToken, Task<string>>? prepareUpdate = null,
+        Func<string, Updates.UpdateChannel, string?, IProgress<Updates.EngineProgress>, CancellationToken,
+            Task<Updates.EnginePrepareResult>>? prepareUpdate = null,
+        Func<string, Task>? installUpdate = null,
         LaunchCommand? launchCommand = null,
         Func<ProjectPlanModule, Func<MaaFrameworkOptions>, bool, Task>? prepareEnvironment = null,
-        TimeProvider? scheduleClock = null, Themes.ThemeService? themeService = null)
+        TimeProvider? scheduleClock = null, Themes.ThemeService? themeService = null,
+        bool checkOnStartup = false, GuiTelemetry? telemetry = null)
     {
         var projectDirectory = CreateProjectFixture(directory);
         beforeLoad?.Invoke(projectDirectory);
-        Directory.CreateDirectory(Path.Combine(projectDirectory, "config"));
-        File.WriteAllText(Path.Combine(projectDirectory, "config", "update-check.txt"), "false");
+        if (!checkOnStartup) {
+            Directory.CreateDirectory(Path.Combine(projectDirectory, "config"));
+            File.WriteAllText(Path.Combine(projectDirectory, "config", "update-check.txt"), "false");
+        }
         using var session = new SimulatedWts().CreateManager(logger, credentials);
         var coordinator = new WorkerCoordinator(logger, Path.Combine(directory, "tour-state"), "unused.exe",
             $"Gui.Tour.SelfTest.{Guid.NewGuid():N}", usePipeAcl: false);
         var window = new MainWindow(logger, session, coordinator, WindowEnvironment(logger, session, coordinator),
-            requestExit ?? (() => Task.CompletedTask), () => Task.CompletedTask, _ => Task.CompletedTask,
+            requestExit ?? (() => Task.CompletedTask), () => Task.CompletedTask,
+            installUpdate ?? (_ => Task.CompletedTask),
             projectDirectory, checkForUpdate ?? OfflineUpdateCheck, prepareEnvironment: prepareEnvironment, prepareUpdate: prepareUpdate,
-            autostart: InertAutostart(), launchCommand: launchCommand, scheduleClock: scheduleClock,
+            autostart: InertAutostart(), launchCommand: launchCommand, telemetry: telemetry, scheduleClock: scheduleClock,
             themeService: themeService);
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var loaded = typeof(MainWindow).GetMethod("MainWindow_Loaded", flags)!;
@@ -299,7 +305,8 @@ internal static partial class SelfTestRunner
             Func<Task> restoreSession = () => {
                 if (((UIElement)window.TaskPlanEditor.FindName("TaskWorkspacePanel")).Visibility != Visibility.Visible
                     || SettingsPageFor(window).Sections.SelectMany(section => section.Items)
-                        .Single(item => item.Definition.SettingKey == "update.checkOnStartup").Toggle!.Value) {
+                        .Single(item => item.Definition.SettingKey == "update.checkOnStartup").Toggle!.Value
+                        != checkOnStartup) {
                     throw new InvalidOperationException("必须先完成 Project 与更新偏好初始化，再等待 Session 恢复。");
                 }
                 return recovery.Task;

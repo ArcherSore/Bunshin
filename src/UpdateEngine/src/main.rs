@@ -1,11 +1,17 @@
 use update_engine::{
-    MAX_MESSAGE_BYTES, MAX_RELEASE_BYTES, error, execute, prepare, handoff, download, fetch,
+    HttpResponse, MAX_MESSAGE_BYTES, MAX_RELEASE_BYTES, download_within, error, execute_with_log, fetch, handoff,
+    prepare,
 };
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, Read, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use serde_json::Value;
+
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+const MIRRORCHYAN_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+// Every source of one preparation shares this budget, so a fallback cannot outlast the GUI's wait.
+const PREPARE_DOWNLOAD_BUDGET: Duration = Duration::from_secs(3600);
 
 fn main()
 {
@@ -13,6 +19,11 @@ fn main()
     let read = io::stdin().lock().take((MAX_MESSAGE_BYTES + 1) as u64).read_line(&mut line);
     let operation = serde_json::from_str::<Value>(&line).ok()
         .and_then(|v| v["operation"].as_str().map(str::to_owned)).unwrap_or_default();
+    let mut trace = Vec::new();
+    let mut log = |entry: &str| {
+        eprintln!("{entry}");
+        trace.push(entry.to_owned());
+    };
     let response = match read {
         Ok(_) if line.ends_with('\n') && line.len() <= MAX_MESSAGE_BYTES && operation == "install" => {
             let args: Vec<_> = std::env::args().collect();
@@ -30,9 +41,16 @@ fn main()
                 let _ = io::stdin().lock().take((MAX_MESSAGE_BYTES + 1) as u64).read_line(&mut command);
                 signal.store(true, Ordering::Relaxed);
             });
-            prepare(&line, download, &cancelled, &mut emit)
+            let downloads_end = Instant::now() + PREPARE_DOWNLOAD_BUDGET;
+            // Each metadata request stays within the GUI's cancel grace.
+            prepare(&line, |url| fetch_metadata(url, Instant::now() + MIRRORCHYAN_REQUEST_TIMEOUT),
+                |request| download_within(request, downloads_end.saturating_duration_since(Instant::now())),
+                &cancelled, &mut emit, &mut log)
         }
-        Ok(_) if line.ends_with('\n') && line.len() <= MAX_MESSAGE_BYTES => execute(&line, fetch_release),
+        Ok(_) if line.ends_with('\n') && line.len() <= MAX_MESSAGE_BYTES => {
+            let deadline = Instant::now() + CHECK_TIMEOUT;
+            execute_with_log(&line, |url| fetch_metadata(url, deadline), &mut log)
+        }
         _ => error("invalid_request", "更新命令无效或超出大小限制。"),
     };
     let failed = response["type"] == "error";
@@ -44,8 +62,11 @@ fn main()
             && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(logs.join("updater.log")) {
             let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_secs();
-            let _ = writeln!(file, "{time} {operation}: type={} code={} message={} current={} target={}",
-                response["type"], response["code"], response["message"],
+            for entry in &trace {
+                let _ = writeln!(file, "{time} {operation} trace: {entry}");
+            }
+            let _ = writeln!(file, "{time} {operation}: type={} source={} code={} current={} target={}",
+                response["type"], response["source"], response["code"],
                 response["currentVersion"], response["update"]["version"]);
         }
     }
@@ -62,9 +83,16 @@ fn emit(value: Value) -> Result<(), String>
     writeln!(output, "{value}").and_then(|_| output.flush()).map_err(|e| e.to_string())
 }
 
-fn fetch_release(url: &str) -> Result<String, String>
+fn fetch_metadata(url: &str, deadline: Instant) -> Result<HttpResponse, String>
 {
-    let headers = ["Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28"];
-    fetch(url, &headers, MAX_RELEASE_BYTES, Duration::from_secs(30))
-        .inspect_err(|e| eprintln!("Release request failed: {e}"))
+    let remaining = deadline.checked_duration_since(Instant::now())
+        .filter(|d| d.as_millis() > 0)
+        .ok_or_else(|| "check timeout exceeded".to_owned())?;
+    if url.starts_with("https://api.github.com/") {
+        let headers = ["Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28"];
+        fetch(url, &headers, MAX_RELEASE_BYTES, remaining)
+    } else {
+        let headers = ["Accept: application/json"];
+        fetch(url, &headers, MAX_RELEASE_BYTES, remaining.min(MIRRORCHYAN_REQUEST_TIMEOUT))
+    }
 }

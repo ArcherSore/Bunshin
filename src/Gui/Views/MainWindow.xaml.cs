@@ -66,9 +66,10 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         AppLogger logger,
         ChildSessionManager sessionManager, WorkerCoordinator workerCoordinator, RuntimeEnvironment environment,
         Func<Task> requestExitAsync, Func<Task> endEnvironmentAsync, Func<string, Task> installUpdateAsync,
-        string? applicationDirectory = null, Func<CancellationToken, Task<EngineCheckResult>>? checkForUpdate = null,
+        string? applicationDirectory = null, Func<UpdateChannel, string?, CancellationToken, Task<EngineCheckResult>>? checkForUpdate = null,
         Func<ProjectPlanModule, Func<MaaFrameworkOptions>, bool, Task>? prepareEnvironment = null,
-        Func<string, IProgress<EngineProgress>, CancellationToken, Task<string>>? prepareUpdate = null,
+        Func<string, UpdateChannel, string?, IProgress<EngineProgress>, CancellationToken,
+            Task<EnginePrepareResult>>? prepareUpdate = null,
         AutostartTask? autostart = null, LaunchCommand? launchCommand = null,
         GuiTelemetry? telemetry = null, TimeProvider? scheduleClock = null, Action? quitAfterRun = null,
         DispatcherTimer? scheduleTimer = null, RunPresentation? presentation = null,
@@ -79,6 +80,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         _quitAfterRun = quitAfterRun;
         _presentation = presentation ?? new();
         _scheduleClock = scheduleClock ?? TimeProvider.System;
+        _slowDownload = new(_scheduleClock, UpdateUpdaterControls);
         _scheduleTimer = scheduleTimer ?? new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         InitializeComponent();
         _runLog = new RunLogFeed(LogLines, MaximumGuiLogEntries);
@@ -293,6 +295,8 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             RemoveModalWindowHook();
             _runTimer.Stop();
             _scheduleTimer.Stop();
+            _cdkExpiryTimer?.Dispose();
+            _slowDownload.Dispose();
             _forcedStartTimer.Stop();
             _forcedStartCountdown?.TrySetResult(false);
             _updateCancellation?.Cancel();
@@ -826,6 +830,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         _projectPlan = project;
         _settings.ViewWelcome.IsVisible = project.HasWelcome;
         ShowProjectIdentity(project);
+        RefreshProjectUpdateVersion();
         _lastStartKey = null;
         _projectVersion++;
         var expanded = project.InitializedTaskName
@@ -856,6 +861,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         RefreshShellTitles();
         _settings.ViewWelcome.IsVisible = false;
         ShowProjectIdentity(null);
+        RefreshProjectUpdateVersion();
         _lastStartKey = null;
         _projectVersion++;
         _projectConfigurationValid = false;

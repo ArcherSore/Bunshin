@@ -19,6 +19,7 @@ public partial class MainWindow
         SettingsView.FocusDefault();
         RefreshChildSessionCredentialStatus();
         RefreshDebugFileUsage();
+        RefreshCdkExpiryDisplay();
         ReevaluateOnboarding();
     }
 

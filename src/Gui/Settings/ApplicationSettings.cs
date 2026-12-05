@@ -10,6 +10,8 @@ namespace Gui.Settings;
 internal sealed class ApplicationSettings
 {
     private readonly string _updatePreferencePath;
+    private readonly string _updateChannelPath;
+    private readonly string _mirrorChyanCdkPath;
     private readonly string _closePreferencePath;
     private readonly string _appearancePath;
     private readonly string _autoRunConfigurationPath;
@@ -18,6 +20,7 @@ internal sealed class ApplicationSettings
     private readonly AppLogger _logger;
     private readonly RuntimePanelPreferences _runtimePanelPreferences;
     private string? _autoRunConfigurationId;
+    private Updates.UpdateChannel _updateChannel;
 
     internal ApplicationSettings(string applicationDirectory, AppLogger logger,
         Func<Task> checkUpdate, Func<Task> exportDiagnostics, Action replayOnboarding, Func<Task> openAfdian,
@@ -26,6 +29,8 @@ internal sealed class ApplicationSettings
         Action<AppThemeMode>? applyAppearance = null)
     {
         _updatePreferencePath = Path.Combine(applicationDirectory, "config", "update-check.txt");
+        _updateChannelPath = Path.Combine(applicationDirectory, "config", "update-channel.txt");
+        _mirrorChyanCdkPath = Path.Combine(applicationDirectory, "config", "mirrorchyan-cdk.dat");
         _closePreferencePath = Path.Combine(applicationDirectory, "config", "close-to-tray.txt");
         _autoRunConfigurationPath = Path.Combine(applicationDirectory, "config", "autorun-configuration.txt");
         _sidebarConfigurationOrderPath = Path.Combine(applicationDirectory, "config", "sidebar-configuration-order.json");
@@ -64,6 +69,14 @@ internal sealed class ApplicationSettings
         ForceScheduledStart = CreatePersistedToggle(Path.Combine(applicationDirectory, "config", "force-start.txt"),
             "schedule.forceStart", "强制定时启动", false, null);
         CheckOnStartup = new SettingsToggle(SaveUpdatePreference);
+        UpdateChannel = new SettingsChoice("正式版", SaveUpdateChannel);
+        ReadUpdateChannel();
+        UpdateChannel.SetOptions([new("beta", "公测版")],
+            _updateChannel == Updates.UpdateChannel.Beta ? "beta" : null);
+        MirrorChyanCdk = new SettingsMaskedInput(PersistMirrorChyanCdk, openLink, NotifyMirrorChyanCdkChanged) {
+            IsVisible = false
+        };
+        ReadMirrorChyanCdk();
         SaveOnError = CreateFrameworkToggle(applicationDirectory, "framework.saveOnError", "save-on-error", true);
         // Annotated images fill a disk quickly and nothing caps them, so each launch starts with them off.
         SaveDraw = new SettingsToggle(value => {
@@ -108,6 +121,7 @@ internal sealed class ApplicationSettings
         };
         Appearance.SetOptions([new("light", "浅色"), new("dark", "深色")], appearanceId);
         Registry.Choices.Add("appearance", Appearance);
+        Registry.Choices.Add("update.channel", UpdateChannel);
         Registry.Toggles.Add("update.checkOnStartup", CheckOnStartup);
         Registry.Toggles.Add("application.closeToTray", CloseToTray);
         Registry.Toggles.Add("application.autostart", Autostart);
@@ -129,7 +143,9 @@ internal sealed class ApplicationSettings
         Registry.Actions.Add("project.openRepository", OpenRepository);
         Registry.Actions.Add("project.viewLicense", ViewLicense);
         Registry.Actions.Add("childSession.credentials", ChildSessionCredentials);
+        Registry.MaskedInputs.Add("update.mirrorChyanCdk", MirrorChyanCdk);
         Registry.Values.Add("update.currentVersion", CurrentVersion);
+        Registry.Values.Add("update.mirrorChyanCdkExpiry", MirrorChyanCdkExpiry);
         try {
             Page = Registry.Bind(SettingsDefinition.Load());
         } catch (Exception exception) {
@@ -141,6 +157,11 @@ internal sealed class ApplicationSettings
     internal SettingsRegistry Registry { get; } = new();
     internal SettingsPageModel Page { get; }
     internal SettingsToggle CheckOnStartup { get; }
+    internal SettingsChoice UpdateChannel { get; }
+    internal Updates.UpdateChannel SelectedUpdateChannel => _updateChannel;
+    internal SettingsMaskedInput MirrorChyanCdk { get; }
+    internal string MirrorChyanCdkValue => MirrorChyanCdk.Value;
+    internal SettingsValue MirrorChyanCdkExpiry { get; } = new() { IsVisible = false };
     internal SettingsToggle CloseToTray { get; }
     internal SettingsToggle Autostart { get; }
     internal SettingsToggle AutoStartDesktop { get; }
@@ -170,6 +191,8 @@ internal sealed class ApplicationSettings
     internal SettingsValue CurrentVersion { get; } = new() { Text = "—" };
 
     internal event Action<SettingsToggle>? FrameworkOptionsChanged;
+    internal event Action<Updates.UpdateChannel>? UpdateChannelChanged;
+    internal event Action<string>? MirrorChyanCdkChanged;
 
     internal IReadOnlyList<Guid> ReadSidebarConfigurationOrder()
     {
@@ -267,6 +290,24 @@ internal sealed class ApplicationSettings
 
     // The choice is kept while the gate blocks telemetry, so it is unavailable rather than switched off.
     internal void ShowTelemetryAvailability(bool available) => HelpImprove.IsEnabled = available;
+
+    // Debug versions keep stored preferences untouched while hiding every update entry. Without a MirrorChyan RID,
+    // only CDK and expiry are hidden so GitHub updates continue working.
+    internal void ShowUpdateAvailability(bool available, bool hasMirrorChyanRid = false, string? projectName = null)
+    {
+        CheckOnStartup.IsVisible = available;
+        UpdateChannel.IsVisible = available;
+        var showMirrorChyan = available && hasMirrorChyanRid;
+        MirrorChyanCdk.IsVisible = showMirrorChyan;
+        if (!showMirrorChyan) {
+            MirrorChyanCdkExpiry.IsVisible = false;
+        }
+        var displayName = string.IsNullOrWhiteSpace(projectName) ? AppIdentity.Name : projectName.Trim();
+        MirrorChyanCdk.SetExplanation("Mirror酱",
+            $" 是独立的第三方加速下载服务，需要付费使用，并非「{displayName}」收费。其运营成本由订阅收入支撑，部分收益将回馈项目开发者。欢迎订阅 CDK 享受高速下载，同时支持项目持续开发。未填写 CDK 时将自动通过 GitHub 下载。");
+        CheckUpdate.IsVisible = available;
+        CurrentVersion.Status = available ? "" : "当前为调试版本，已禁用自动更新功能";
+    }
 
     internal MaaFrameworkOptions CreateFrameworkOptions() => new(SaveOnError.Value, SaveDraw.Value, DebugMode.Value);
 
@@ -387,5 +428,101 @@ internal sealed class ApplicationSettings
             CheckUpdate.Status = "无法保存更新设置，请重试。";
             _logger.Warn("保存更新设置失败。", exception);
         }
+    }
+
+    private void ReadUpdateChannel()
+    {
+        try {
+            if (!File.Exists(_updateChannelPath)) {
+                _updateChannel = Updates.UpdateChannel.Stable;
+                return;
+            }
+            var text = File.ReadAllText(_updateChannelPath).Trim();
+            _updateChannel = text switch {
+                "stable" => Updates.UpdateChannel.Stable,
+                "beta" => Updates.UpdateChannel.Beta,
+                _ => throw new InvalidDataException("更新频道设置必须为 stable 或 beta。")
+            };
+        } catch (Exception exception) {
+            _updateChannel = Updates.UpdateChannel.Stable;
+            UpdateChannel.Status = "无法读取设置，已使用默认值。";
+            _logger.Warn("读取更新频道设置失败。", exception);
+        }
+    }
+
+    // Throws when the choice cannot be stored, so that the choice control restores the previous selection.
+    private void SaveUpdateChannel(string? id)
+    {
+        var channel = id == "beta" ? Updates.UpdateChannel.Beta : Updates.UpdateChannel.Stable;
+        var value = channel == Updates.UpdateChannel.Beta ? "beta" : "stable";
+        try {
+            Directory.CreateDirectory(Path.GetDirectoryName(_updateChannelPath)!);
+            File.WriteAllText(_updateChannelPath, value);
+        } catch (Exception exception) {
+            _logger.Warn("保存更新频道设置失败。", exception);
+            throw;
+        }
+        _updateChannel = channel;
+        _logger.Info($"设置已更改{AppLogger.Field("key", "update.channel")}{AppLogger.Field("value", value)}");
+        UpdateChannelChanged?.Invoke(channel);
+    }
+
+    private void ReadMirrorChyanCdk()
+    {
+        try {
+            if (!File.Exists(_mirrorChyanCdkPath)) {
+                return;
+            }
+            var encrypted = File.ReadAllText(_mirrorChyanCdkPath).Trim();
+            if (encrypted.Length == 0) {
+                return;
+            }
+            if (CurrentUserDataProtection.Unprotect(encrypted) is { } decrypted) {
+                MirrorChyanCdk.Initialize(decrypted.Trim());
+            } else {
+                _logger.Warn("无法解密已保存的 Mirror酱 CDK，已视为未填写。");
+            }
+        } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) {
+            _logger.Warn("读取 Mirror酱 CDK 设置失败，已视为未填写。", exception);
+        }
+    }
+
+    // Throws when the file cannot be updated so the masked input restores the previous committed value.
+    // Writes through a sibling temp file so a failed replacement never truncates or corrupts the saved CDK.
+    private void PersistMirrorChyanCdk(string value)
+    {
+        var temporary = $"{_mirrorChyanCdkPath}.{Guid.NewGuid():N}.tmp";
+        try {
+            if (value.Length == 0) {
+                if (File.Exists(_mirrorChyanCdkPath)) {
+                    File.Delete(_mirrorChyanCdkPath);
+                }
+                return;
+            }
+            var protectedValue = CurrentUserDataProtection.Protect(value);
+            Directory.CreateDirectory(Path.GetDirectoryName(_mirrorChyanCdkPath)!);
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                stream.Write(System.Text.Encoding.UTF8.GetBytes(protectedValue));
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, _mirrorChyanCdkPath, overwrite: true);
+        } catch (Exception exception) {
+            _logger.Warn("保存 Mirror酱 CDK 失败。", exception);
+            try {
+                if (File.Exists(temporary)) {
+                    File.Delete(temporary);
+                }
+            } catch (Exception cleanupError) when (cleanupError is IOException or UnauthorizedAccessException) {
+                _logger.Warn("删除 Mirror酱 CDK 临时文件失败。", cleanupError);
+            }
+            throw;
+        }
+    }
+
+    private void NotifyMirrorChyanCdkChanged(string value)
+    {
+        _logger.Info($"设置已更改{AppLogger.Field("key", "update.mirrorChyanCdk")}"
+            + AppLogger.Field("state", value.Length == 0 ? "cleared" : "set"));
+        MirrorChyanCdkChanged?.Invoke(value);
     }
 }

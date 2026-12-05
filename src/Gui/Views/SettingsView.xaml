@@ -74,6 +74,202 @@
             <Setter Property="Margin" Value="0,2,0,0" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
         </Style>
+        <Style x:Key="InfoValueText" TargetType="TextBlock" BasedOn="{StaticResource OptionalText}">
+            <Setter Property="Margin" Value="24,0,0,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Value.Tone}" Value="{x:Static settings:SettingsValueTone.Success}">
+                    <Setter Property="Foreground" Value="{DynamicResource Brush.Success.Foreground}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Value.Tone}" Value="{x:Static settings:SettingsValueTone.Warning}">
+                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning.Foreground}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Value.Tone}" Value="{x:Static settings:SettingsValueTone.Error}">
+                    <Setter Property="Foreground" Value="{DynamicResource Brush.Error.Foreground}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="MaskedInputStatus" TargetType="TextBlock" BasedOn="{StaticResource OptionalText}">
+            <Setter Property="Margin" Value="0,4,0,0" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Error.Foreground}" />
+        </Style>
+        <Style x:Key="MaskedInputNote" TargetType="TextBlock" BasedOn="{StaticResource SecondaryTextStyle}">
+            <Setter Property="Margin" Value="0,2,0,0" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="LineHeight" Value="19.5" />
+            <Setter Property="LineStackingStrategy" Value="BlockLineHeight" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding MaskedInput.Note}" Value="">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="InlineSettingsLink" TargetType="Hyperlink">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Foreground}" />
+            <Setter Property="TextDecorations" Value="{x:Null}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="TextDecorations" Value="Underline" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="SettingsLinkButton" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource Brush.Transparent}" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Primary.Foreground}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0,4,0,0" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource ControlFocusVisualStyle}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock x:Name="LinkLabel" Text="{TemplateBinding Content}"
+                                           FontSize="{TemplateBinding FontSize}"
+                                           Foreground="{TemplateBinding Foreground}" />
+                                <ui:SymbolIcon Symbol="Open16" FontSize="12" Margin="4,1,0,0"
+                                               VerticalAlignment="Center"
+                                               Foreground="{TemplateBinding Foreground}" />
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="LinkLabel" Property="TextDecorations" Value="Underline" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="Content" Value="">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </Trigger>
+                <Trigger Property="Content" Value="{x:Null}">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="MaskedInputRevealToggle" TargetType="ToggleButton">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Margin" Value="4,0,3,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="ToolTip" Value="显示" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Transparent}" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
+            <Setter Property="AutomationProperties.Name" Value="显示或隐藏内容" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="ButtonSurface" Background="{TemplateBinding Background}" CornerRadius="6">
+                            <ui:SymbolIcon x:Name="RevealIcon" Symbol="Eye20" FontSize="16"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           Foreground="{TemplateBinding Foreground}" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="RevealIcon" Property="Symbol" Value="EyeOff20" />
+                                <Setter Property="ToolTip" Value="隐藏" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ButtonSurface" Property="Background" Value="{DynamicResource Brush.Rail.Hover}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="ItemMaskedInput" TargetType="ui:PasswordBox">
+            <Setter Property="ContextMenu" Value="{DynamicResource DefaultPasswordBoxContextMenu}" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
+            <Setter Property="Cursor" Value="IBeam" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Margin" Value="24,0,0,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Width" Value="200" />
+            <Setter Property="Height" Value="{StaticResource Height.OptionEditor}" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="10,0,0,0" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="PasswordChar" Value="•" />
+            <Setter Property="ClearButtonEnabled" Value="False" />
+            <Setter Property="RevealButtonEnabled" Value="False" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Primary}" />
+            <Setter Property="CaretBrush" Value="{DynamicResource Brush.Text.Primary}" />
+            <Setter Property="Background" Value="{DynamicResource Brush.Settings.Field}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Transparent}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ui:PasswordBox">
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid Margin="{TemplateBinding Padding}">
+                                    <TextBlock x:Name="Placeholder"
+                                               Text="{TemplateBinding PlaceholderText}"
+                                               FontSize="{TemplateBinding FontSize}"
+                                               Foreground="{DynamicResource Brush.Text.Muted}"
+                                               TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center"
+                                               Margin="2,0,0,0"
+                                               IsHitTestVisible="False"
+                                               Visibility="Collapsed" />
+                                    <ui:PassiveScrollViewer x:Name="PART_ContentHost"
+                                                            VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                                            Style="{DynamicResource DefaultTextBoxScrollViewerStyle}" />
+                                </Grid>
+                                <ToggleButton x:Name="RevealToggle" Grid.Column="1"
+                                              Style="{StaticResource MaskedInputRevealToggle}"
+                                              IsChecked="{Binding IsPasswordRevealed,
+                                                  RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Text" Value="">
+                                <Setter TargetName="Placeholder" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <MultiTrigger>
+                    <MultiTrigger.Conditions>
+                        <Condition Property="IsMouseOver" Value="True" />
+                        <Condition Property="IsKeyboardFocusWithin" Value="False" />
+                        <Condition Property="IsEnabled" Value="True" />
+                    </MultiTrigger.Conditions>
+                    <Setter Property="Background" Value="{DynamicResource Brush.Parameter.FieldHover}" />
+                </MultiTrigger>
+                <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource Brush.Canvas}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Primary}" />
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Opacity" Value="{StaticResource Opacity.Disabled}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
         <Style x:Key="ItemButton" TargetType="Button" BasedOn="{StaticResource PressScaleButtonStyle}">
             <Setter Property="Margin" Value="24,0,0,0" />
             <Setter Property="VerticalAlignment" Value="Center" />
@@ -171,6 +367,7 @@
                 <ComboBox Grid.Column="1" Style="{StaticResource ItemChoice}"
                           ItemsSource="{Binding Choice.Options}"
                           SelectedItem="{Binding Choice.Selected, Mode=TwoWay}"
+                          IsEnabled="{Binding Choice.IsEnabled}"
                           AutomationProperties.AutomationId="{Binding Definition.Id}"
                           AutomationProperties.Name="{Binding Definition.Title}" />
             </Grid>
@@ -202,10 +399,48 @@
                 <StackPanel VerticalAlignment="Center">
                     <TextBlock Text="{Binding Definition.Title}" Style="{StaticResource ItemHeading}" />
                     <TextBlock Text="{Binding Definition.Description}" Style="{StaticResource ItemDescription}" />
+                    <TextBlock Text="{Binding Value.Status}" Margin="0,4,0,0"
+                               AutomationProperties.LiveSetting="Polite" Style="{StaticResource OptionalText}" />
                 </StackPanel>
-                <TextBlock Grid.Column="1" Text="{Binding Value.Text}" Margin="24,0,0,0"
-                           VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text.Muted}"
-                           FontSize="14" Style="{StaticResource OptionalText}" />
+                <TextBlock Grid.Column="1" Text="{Binding Value.Text}" Style="{StaticResource InfoValueText}"
+                           AutomationProperties.AutomationId="{Binding Definition.Id}" />
+            </Grid>
+        </DataTemplate>
+        <DataTemplate x:Key="MaskedInputRow">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Definition.Title}" Style="{StaticResource ItemHeading}" />
+                    <TextBlock Text="{Binding Definition.Description}" Style="{StaticResource ItemDescription}" />
+                    <TextBlock Style="{StaticResource MaskedInputNote}"
+                               AutomationProperties.AutomationId="{Binding Definition.Id, StringFormat={}{0}-note}"
+                               AutomationProperties.HelpText="{Binding MaskedInput.Note, Mode=OneWay}">
+                        <Hyperlink Style="{StaticResource InlineSettingsLink}" Click="MaskedInputLink_Click">
+                            <Run Text="{Binding MaskedInput.NoteLinkText, Mode=OneWay}" />
+                        </Hyperlink><Run Text="{Binding MaskedInput.NoteAfterLink, Mode=OneWay}" />
+                    </TextBlock>
+                    <Button Content="{Binding Definition.LinkText}"
+                            ToolTip="{Binding Definition.LinkUrl}"
+                            Style="{StaticResource SettingsLinkButton}"
+                            Click="MaskedInputLink_Click"
+                            AutomationProperties.AutomationId="{Binding Definition.Id, StringFormat={}{0}-link}"
+                            AutomationProperties.Name="{Binding Definition.LinkText}" />
+                    <TextBlock Text="{Binding MaskedInput.Status}" Style="{StaticResource MaskedInputStatus}"
+                               AutomationProperties.LiveSetting="Polite"
+                               AutomationProperties.AutomationId="{Binding Definition.Id, StringFormat={}{0}-status}" />
+                </StackPanel>
+                <ui:PasswordBox Grid.Column="1" Style="{StaticResource ItemMaskedInput}"
+                                PlaceholderText="{Binding Definition.Placeholder}"
+                                IsEnabled="{Binding MaskedInput.IsEnabled}"
+                                Loaded="MaskedInput_Loaded"
+                                Unloaded="MaskedInput_Unloaded"
+                                PreviewKeyDown="MaskedInput_PreviewKeyDown"
+                                LostKeyboardFocus="MaskedInput_LostKeyboardFocus"
+                                AutomationProperties.AutomationId="{Binding Definition.Id}"
+                                AutomationProperties.Name="{Binding Definition.Title}" />
             </Grid>
         </DataTemplate>
         <DataTemplate x:Key="AboutRow">
@@ -248,6 +483,10 @@
                              Value="{x:Static settings:SettingsItemKind.About}">
                     <Setter Property="ContentTemplate" Value="{StaticResource AboutRow}" />
                 </DataTrigger>
+                <DataTrigger Binding="{Binding Definition.Type}"
+                             Value="{x:Static settings:SettingsItemKind.MaskedInput}">
+                    <Setter Property="ContentTemplate" Value="{StaticResource MaskedInputRow}" />
+                </DataTrigger>
             </Style.Triggers>
         </Style>
         <Style x:Key="RowBorder" TargetType="Border">
@@ -263,6 +502,18 @@
                     <Setter Property="Padding" Value="0" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Action.IsVisible}" Value="False">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Choice.IsVisible}" Value="False">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Toggle.IsVisible}" Value="False">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Value.IsVisible}" Value="False">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding MaskedInput.IsVisible}" Value="False">
                     <Setter Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
             </Style.Triggers>

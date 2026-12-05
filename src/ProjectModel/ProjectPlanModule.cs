@@ -62,6 +62,9 @@ public sealed partial class ProjectPlanModule
     public ProjectAbout About => _project.About;
     public string Title => _project.Title;
     public ProjectTelemetry? Telemetry => _project.Telemetry;
+    public string? MirrorChyanRid => _project.MirrorChyanRid;
+    public bool HasMirrorChyanRid => _project.MirrorChyanRid is not null;
+    public bool MirrorChyanMultiplatform => _project.MirrorChyanMultiplatform;
     // Throws when the icon lies outside the project directory; whether it is an image is known only when shown.
     public string? ResolveIconPath() =>
         _project.Icon is { } icon ? ProjectContent.ResolvePath(_project.ProjectRoot, icon) : null;
