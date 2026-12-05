@@ -1,0 +1,415 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using ContextMenu = System.Windows.Controls.ContextMenu;
+using MenuItem = System.Windows.Controls.MenuItem;
+using System.Windows.Input;
+using System.Windows.Interop;
+using Gui.ChildSession;
+using Gui.Models;
+using Gui.Runtime;
+using Gui.Views;
+using Gui.Worker;
+using ProjectModel;
+using Protocol;
+
+namespace Gui.Infrastructure;
+
+// A run of a whole configuration group: each participating member gets its own Child Session and Worker in turn.
+internal static partial class SelfTestRunner
+{
+    private sealed class GroupRunFixture
+    {
+        internal required MainWindow Window { get; init; }
+        internal required ProjectPlanModule Project { get; init; }
+        internal required SimulatedWts Wts { get; init; }
+        internal required ChildSessionManager Session { get; init; }
+        internal required WorkerCoordinator Coordinator { get; init; }
+        internal required RuntimeEnvironment Runtime { get; init; }
+        internal required CancellationToken Token { get; init; }
+        internal required uint SessionId { get; init; }
+        // Configurations in the order their environment was prepared, and the Workers each preparation launched.
+        internal required List<Guid> Prepared { get; init; }
+        internal required List<Task<(ProtocolConnection Pipe, WorkerAdmissionRecord Record)>> Workers { get; init; }
+        internal readonly List<string> Notices = [];
+        internal Guid A, B, C, Group;
+        internal bool PreparedOverOldSession;
+
+        internal IEnumerable<string> Activity => Window.LogLines.OfType<LogEntry>().Reverse().Select(e => e.Message);
+    }
+
+    private sealed record GroupMember(ProtocolConnection Pipe, WorkerAdmissionRecord Record, RunSnapshot Run);
+
+    private static void VerifyGroupRun(AppLogger logger, string directory)
+    {
+        // A, then C: B does not take part. Editing the group after the start changes nothing about this run.
+        var releaseC = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cWaiting = false;
+        WithGroupRun(logger, Path.Combine(directory, "order"), f => {
+            var start = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
+            var a = AcceptGroupMember(f, 0);
+            PumpUntil(() => start.IsCompleted, "第一项提交后运行整组应返回。");
+            Require(start.Result is { Disposition: ScheduledRunDisposition.Admitted, RunId: { } first } && first == a.Run.RunId
+                && f.Window.CurrentGroupRun is { Index: 0, Members.Length: 2 }, "运行整组应先提交组内第一项。");
+            f.Project.MoveConfigurationToGroup(f.C, null);
+            f.Project.SetParticipatesInGroupRun(f.B, true);
+            ExpectGroupBusy(f);
+            FinishGroupMember(f, a, RunState.Succeeded);
+            PumpUntil(() => cWaiting, "A 结束后应换场到 C。");
+            ExpectGroupBusy(f);
+            releaseC.SetResult();
+            var c = AcceptGroupMember(f, 1);
+            FinishGroupMember(f, c, RunState.Succeeded);
+            PumpUntil(() => f.Window.CurrentGroupRun is null, "最后一项结束后整组应结束。");
+            RunRecords Records() => new(Path.Combine(directory, "order", "project", "config"), logger);
+            PumpUntil(() => Records().For(f.C)?.RunId == c.Run.RunId, "C 的结果应写入它自己的运行记录。");
+            var records = Records();
+            Require(f.Prepared.SequenceEqual([f.A, f.C]) && f.Project.ActiveConfigurationId == f.C
+                && !f.PreparedOverOldSession && f.Wts.LogoffAttempts.SequenceEqual([f.SessionId]),
+                "整组应按开始时的顺序跳过不参与的配置，激活跟随当前项，每项都先关闭旧分身再准备。");
+            Require(records.For(f.A)?.RunId == a.Run.RunId && records.For(f.B) is null,
+                "每项结果应写入该配置自己的运行记录。");
+            Require(f.Session.HasChildSession && !f.Activity.Contains("全部完成，已关闭桌面分身"),
+                "手动运行整组结束后应保留最后一项的分身。");
+            Require(f.Activity.Where(line => line.StartsWith("启动「") || line.StartsWith("整组「")).SequenceEqual(
+                ["启动「甲」（1/2）", "启动「丙」（2/2）", "整组「日常组」已结束"]), "运行动态应依次记录每项和整组结束。");
+        }, beforePrepare: async name => {
+            if (name != "丙") return;
+            cWaiting = true;
+            await releaseC.Task;
+        });
+
+        // A failure moves on to the next member, after A's failure notice has gone out.
+        WithGroupRun(logger, Path.Combine(directory, "failed"), f => {
+            f.Window.Hide();
+            var failedBeforeC = false;
+            f.Window.NotificationRequested += (_, n) => {
+                if (n.Title == "「甲」运行失败") failedBeforeC = f.Project.ActiveConfigurationId == f.A && f.Prepared.Count == 1;
+            };
+            _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
+            FinishGroupMember(f, AcceptGroupMember(f, 0), RunState.Failed);
+            FinishGroupMember(f, AcceptGroupMember(f, 1), RunState.Succeeded);
+            PumpUntil(() => f.Window.CurrentGroupRun is null, "失败后整组应继续到结束。");
+            Require(failedBeforeC && f.Prepared.SequenceEqual([f.A, f.C]), "A 失败后应先交付提醒，再换场运行 C。");
+        });
+
+        // Stopping from the group header while A runs stops A and leaves C unstarted and the environment in place.
+        WithGroupRun(logger, Path.Combine(directory, "stop"), f => {
+            _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
+            var a = AcceptGroupMember(f, 0);
+            PumpUntil(() => HeaderShows(f.Window, "StopPlanButton", enabled: true), "A 运行中应可停止。");
+            var header = f.Window.Sidebar.ConfigurationList.Rows.Children.OfType<ConfigurationGroupHeader>().Single();
+            Require(System.Windows.Automation.AutomationProperties.GetName(header.RunButton) == "停止整组"
+                && header.StopGlyph.Visibility == Visibility.Visible && header.ProgressLabel.Text == "1/2",
+                "运行中组标题应提供停止并显示进度。");
+            var menu = OpenGroupMenu(header);
+            Require(menu.Items.OfType<MenuItem>().Single(i => i.Name == "RunConfigurationGroupMenuItem").Header as string == "停止整组"
+                && !menu.Items.OfType<MenuItem>().Single(i => i.Name == "DeleteConfigurationGroupMenuItem").IsEnabled,
+                "运行中的组菜单应提供停止整组，且不可删除组。");
+            menu.IsOpen = false;
+            var stopped = Task.Run(async () => {
+                var stop = await WorkerCoordinatorSelfTest.ReadRequestAsync(a.Pipe, ProtocolOperations.RunStop, f.Token);
+                await a.Pipe.WriteAsync(WireEnvelope.Response(stop.Operation, stop.RequestId!.Value,
+                    new RunStopResponse("stop_requested")), f.Token);
+            });
+            ClickConfigurationButton(header.RunButton);
+            PumpUntil(() => stopped.IsCompleted, "停止整组应停止当前项。");
+            stopped.GetAwaiter().GetResult();
+            FinishGroupMember(f, a, RunState.Cancelled);
+            PumpUntil(() => f.Window.CurrentGroupRun is null, "当前项停止后整组应结束。");
+            Require(f.Prepared.SequenceEqual([f.A]) && f.Session.HasChildSession && f.Wts.LogoffAttempts.Count == 0
+                && f.Activity.Contains("整组「日常组」已停止"), "停止整组不再运行剩余项，并保留分身。");
+            Require(header.PlayGlyph.Visibility == Visibility.Visible && header.RunButton.IsEnabled
+                && header.ProgressLabel.Tag is false, "整组结束后组标题应恢复运行整组。");
+        });
+
+        // Stopping while C is being prepared does not submit C.
+        var releaseStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var preparingC = false;
+        WithGroupRun(logger, Path.Combine(directory, "stop-preparing"), f => {
+            var plans = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            void Record(object? _, LogEntry entry)
+            {
+                if (entry.Message.StartsWith("Run 计划", StringComparison.Ordinal)) plans.Enqueue(entry.Message);
+            }
+            logger.EntryWritten += Record;
+            _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
+            FinishGroupMember(f, AcceptGroupMember(f, 0), RunState.Succeeded);
+            PumpUntil(() => preparingC, "应开始准备 C。");
+            f.Window.RequestGroupStop();
+            releaseStopped.SetResult();
+            PumpUntil(() => f.Window.CurrentGroupRun is null, "准备中停止后整组应结束。");
+            logger.EntryWritten -= Record;
+            Require(plans.Count == 1 && f.Prepared.SequenceEqual([f.A, f.C]) && f.Activity.Contains("整组「日常组」已停止"),
+                "准备中停止整组不应提交 C。");
+        }, beforePrepare: async name => {
+            if (name != "丙") return;
+            preparingC = true;
+            await releaseStopped.Task;
+        });
+
+        // The old environment cannot be confirmed ended before C: the group stops there.
+        WithGroupRun(logger, Path.Combine(directory, "logoff-failure"), f => {
+            f.Window.Hide();
+            _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
+            var a = AcceptGroupMember(f, 0);
+            f.Wts.DuringLogoff = _ => throw new IOException("模拟旧分身注销失败");
+            FinishGroupMember(f, a, RunState.Succeeded);
+            PumpUntil(() => f.Window.CurrentGroupRun is null, "旧分身未能关闭时整组应中止。");
+            Require(f.Prepared.SequenceEqual([f.A]) && f.Notices.Count(n => n.Contains("旧的桌面分身未能关闭")) == 1
+                && f.Activity.Contains("整组「日常组」已中止"), "换场未确认旧分身结束时应只报告一次并中止剩余项。");
+        });
+
+        // Ending the environment, exiting or closing for an update outranks the group.
+        foreach (var interruption in new[] { "end", "exit", "closing" }) {
+            WithGroupRun(logger, Path.Combine(directory, interruption), f => {
+                _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
+                var a = AcceptGroupMember(f, 0);
+                if (interruption == "end") {
+                    var stopped = Task.Run(async () => {
+                        var stop = await WorkerCoordinatorSelfTest.ReadRequestAsync(a.Pipe, ProtocolOperations.RunStop, f.Token);
+                        await a.Pipe.WriteAsync(WireEnvelope.Response(stop.Operation, stop.RequestId!.Value,
+                            new RunStopResponse("stop_requested")), f.Token);
+                    });
+                    var end = f.Runtime.RequestEnd(() => true)!;
+                    Require(f.Window.CurrentGroupRun is null, "确认结束桌面分身后应立即中止整组。");
+                    PumpUntil(() => stopped.IsCompleted, "结束桌面分身应先停止当前项。");
+                    FinishGroupMember(f, a, RunState.Cancelled);
+                    PumpUntil(() => end.IsCompleted, "结束桌面分身应完成。");
+                } else {
+                    if (interruption == "exit") f.Window.SetExitInProgress(true);
+                    else f.Runtime.Closing = true;
+                    FinishGroupMember(f, a, RunState.Succeeded);
+                    PumpUntil(() => f.Window.CurrentGroupRun is null, "退出或更新时整组应中止。");
+                    if (interruption == "exit") f.Window.SetExitInProgress(false);
+                    else f.Runtime.Closing = false;
+                }
+                Require(f.Prepared.SequenceEqual([f.A]), "结束分身、退出或更新时不应运行剩余项。");
+            });
+        }
+
+        // A single Run already running: the group is refused at once and never queued.
+        WithGroupRun(logger, Path.Combine(directory, "busy"), f => {
+            var single = f.Window.TryStartScheduledRunAsync(f.A);
+            var a = AcceptGroupMember(f, 0);
+            PumpUntil(() => single.IsCompleted, "单份定时应已提交。");
+            var group = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
+            Require(group.IsCompletedSuccessfully && group.Result.Disposition == ScheduledRunDisposition.Busy
+                && f.Activity.Last() == "跳过运行整组：正在运行其他任务", "环境忙时运行整组应立即跳过并记明原因。");
+            FinishGroupMember(f, a, RunState.Succeeded);
+            PumpUntil(() => !f.Session.HasChildSession, "单份定时成功后应收尾。");
+            Require(f.Prepared.SequenceEqual([f.A]) && f.Window.CurrentGroupRun is null, "被拒绝的运行整组不应排队。");
+        });
+
+        // The scheduled mode, for #241: only the last member's success closes the environment.
+        foreach (var last in new[] { RunState.Succeeded, RunState.Failed }) {
+            WithGroupRun(logger, Path.Combine(directory, $"scheduled-{last}"), f => {
+                f.Window.Hide();
+                _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Scheduled);
+                FinishGroupMember(f, AcceptGroupMember(f, 0), RunState.Succeeded);
+                FinishGroupMember(f, AcceptGroupMember(f, 1), last);
+                PumpUntil(() => f.Window.CurrentGroupRun is null, "定时整组应结束。");
+                if (last == RunState.Succeeded) {
+                    PumpUntil(() => !f.Session.HasChildSession && f.Activity.Contains("全部完成，已关闭桌面分身"),
+                        "最后一项成功后应关闭分身。");
+                    Require(f.Wts.LogoffAttempts.SequenceEqual([f.SessionId, f.SessionId])
+                        && f.Activity.Count(line => line == "全部完成，已关闭桌面分身") == 1,
+                        "定时整组只在最后一项成功后收尾一次，中间项由换场关闭。");
+                } else {
+                    PumpUntil(() => f.Notices.Any(n => n.StartsWith("「丙」运行失败")), "应交付最后一项的失败提醒。");
+                    Require(f.Wts.LogoffAttempts.SequenceEqual([f.SessionId]) && f.Session.HasChildSession,
+                        "最后一项失败时应保留现场。");
+                }
+            });
+        }
+    }
+
+    // Another start while the group runs is refused at once, and a second click on the group is not queued.
+    private static void ExpectGroupBusy(GroupRunFixture f)
+    {
+        var other = f.Window.TryStartScheduledRunAsync(f.B);
+        Require(other.IsCompletedSuccessfully && other.Result is { Disposition: ScheduledRunDisposition.Busy,
+            Reason: "正在运行其他任务" }, "整组期间普通定时应按忙跳过。");
+        var again = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
+        Require(again.IsCompletedSuccessfully && again.Result.Disposition == ScheduledRunDisposition.Busy
+            && f.Activity.Last() == "跳过运行整组：正在运行其他任务", "整组期间再次运行整组应立即跳过。");
+    }
+
+    private static ContextMenu OpenGroupMenu(ConfigurationGroupHeader header)
+    {
+        using var source = new HwndSource(new HwndSourceParameters("group-run"));
+        header.ToggleButton.RaiseEvent(new System.Windows.Input.KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Apps) {
+            RoutedEvent = Keyboard.PreviewKeyDownEvent
+        });
+        return header.ToggleButton.ContextMenu ?? throw new InvalidOperationException("组菜单未打开。");
+    }
+
+    // Waits for the member's new Worker, accepts its start and reports it running.
+    private static GroupMember AcceptGroupMember(GroupRunFixture f, int index)
+    {
+        PumpUntil(() => f.Workers.Count > index && f.Workers[index].IsCompleted, $"第 {index + 1} 项应启动新的 Worker。");
+        var (pipe, record) = f.Workers[index].GetAwaiter().GetResult();
+        var request = Task.Run(() => WorkerCoordinatorSelfTest.ReadRequestAsync(pipe, ProtocolOperations.RunStart, f.Token));
+        PumpUntil(() => request.IsCompleted, $"第 {index + 1} 项应提交 Run。");
+        var payload = ProtocolJson.Deserialize<RunStartRequest>(request.Result.Data);
+        var run = WorkerCoordinatorSelfTest.CreateActiveRun(new(payload.RunId, payload.Plan, payload.PlanDigest));
+        var running = WorkerCoordinatorSelfTest.CreateSnapshot(record, 0) with {
+            StateRevision = 2, RunState = RunState.Running, ActiveRun = run
+        };
+        Task.Run(async () => {
+            await pipe.WriteAsync(StateEvent(running), f.Token);
+            await pipe.WriteAsync(WireEnvelope.Response(ProtocolOperations.RunStart, request.Result.RequestId!.Value,
+                new RunStartResponse("accepted")), f.Token);
+        }).GetAwaiter().GetResult();
+        AwaitWorker(f.Coordinator, s => s.WorkerSnapshot?.ActiveRun?.RunId == run.RunId, "应观察到该项运行中。");
+        return new(pipe, record, run);
+    }
+
+    private static void FinishGroupMember(GroupRunFixture f, GroupMember member, RunState state)
+    {
+        var item = member.Run.Items.Single();
+        var done = member.Run with {
+            State = state, EndedAtUtc = DateTime.UtcNow,
+            Items = state == RunState.Failed ? [item with { State = PlanItemState.Failed }] : member.Run.Items,
+            Error = state == RunState.Failed ? new("fixture", "计划项模拟失败") : null
+        };
+        var ended = WorkerCoordinatorSelfTest.CreateSnapshot(member.Record, 0) with { StateRevision = 3, LastRun = done };
+        Task.Run(() => member.Pipe.WriteAsync(StateEvent(ended), f.Token)).GetAwaiter().GetResult();
+        AwaitWorker(f.Coordinator, s => s.WorkerSnapshot?.LastRun?.RunId == done.RunId, "应观察到该项结束。");
+    }
+
+    // 甲, 乙 and 丙 form the group 日常组 in that order; 乙 does not take part. The window runs a real coordinator
+    // whose Workers this process stands in for, one per preparation.
+    private static void WithGroupRun(AppLogger logger, string directory, Action<GroupRunFixture> verify,
+        Func<string, Task>? beforePrepare = null)
+    {
+        using var process = Process.GetCurrentProcess();
+        var sessionId = (uint)process.SessionId;
+        var wts = new SimulatedWts();
+        using var session = wts.CreateManager(logger);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = timeout.Token;
+        var pipeName = $"Bunshin.GroupRun.SelfTest.{Guid.NewGuid():N}";
+        WorkerAdmissionRecord? record = null;
+        var digest = "";
+        var workers = new List<Task<(ProtocolConnection Pipe, WorkerAdmissionRecord Record)>>();
+        var prepared = new List<Guid>();
+        var executable = process.MainModule!.FileName;
+        var coordinator = new WorkerCoordinator(logger, Path.Combine(directory, "state"), executable,
+            pipeName, usePipeAcl: false, captureProcesses: () =>
+                record == null ? [] : [new(process.Id, sessionId, Path.GetFileName(executable))],
+            launchWorker: (id, instance, secret, _, _) => {
+                var admitted = new WorkerAdmissionRecord(instance, secret, id, Environment.ProcessId, digest, DateTime.UtcNow);
+                record = admitted;
+                lock (workers) {
+                    workers.Add(Task.Run(async () =>
+                        (await WorkerCoordinatorSelfTest.OpenConnectionAsync(pipeName, admitted, 0, token), admitted)));
+                }
+                return Task.FromResult(new VerifiedChildSessionProcessLaunch((uint)process.Id, id, null, null));
+            });
+        var environment = CreateEnvironment(logger, session, coordinator);
+        GroupRunFixture? fixture = null;
+        try {
+            WithRuntimeControlWindow(logger, directory, window => {
+                var project = ProjectOf(window);
+                var task = project.SelectedTaskNames.First();
+                var a = project.ActiveConfigurationId;
+                project.RenameConfiguration(a, "甲");
+                Guid Create(string name)
+                {
+                    var id = project.CreateConfiguration();
+                    project.RenameConfiguration(id, name);
+                    project.AddItem(PlanItemKind.MaaTask, task);
+                    return id;
+                }
+                var b = Create("乙");
+                var c = Create("丙");
+                project.ActivateConfiguration(a);
+                var group = project.CreateConfigurationGroup(a);
+                project.RenameConfigurationGroup(group, "日常组");
+                project.MoveConfigurationToGroup(b, group);
+                project.MoveConfigurationToGroup(c, group);
+                project.SetParticipatesInGroupRun(b, false);
+                InvokeOnboarding(window, "RefreshSidebarSchedule");
+                fixture = new() {
+                    Window = window, Project = project, Wts = wts, Session = session, Coordinator = coordinator,
+                    Runtime = environment, Token = token, SessionId = sessionId, Prepared = prepared, Workers = workers,
+                    A = a, B = b, C = c, Group = group
+                };
+                window.NotificationRequested += (_, n) => fixture.Notices.Add(n.Title + " / " + n.Message);
+                verify(fixture);
+            }, session: session, coordinator: coordinator, environment: environment,
+                prepareEnvironment: async (project, options, _) => {
+                    prepared.Add(project.ActiveConfigurationId);
+                    if (beforePrepare is not null) {
+                        await beforePrepare(project.Configurations.Single(c => c.Id == project.ActiveConfigurationId).Name);
+                    }
+                    if (session.HasChildSession) fixture!.PreparedOverOldSession = true;
+                    record = null;
+                    wts.ReportedId = sessionId;
+                    wts.Sessions.Add(sessionId);
+                    digest = project.RuntimeProfileDigest;
+                    await coordinator.PrepareWorkerAsync(sessionId, project, token, options());
+                });
+        } finally {
+            timeout.Cancel();
+            foreach (var worker in workers.Where(w => w.IsCompletedSuccessfully)) {
+                worker.Result.Pipe.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+            Task.Run(async () => await coordinator.DisposeAsync()).GetAwaiter().GetResult();
+        }
+    }
+
+    // The run control on a group header follows its participating members; the toggle lives on members only.
+    private static void CheckSidebarGroupRunControls(MainWindow window, ProjectPlanModule project)
+    {
+        var list = window.Sidebar.ConfigurationList;
+        var header = list.Rows.Children.OfType<ConfigurationGroupHeader>().Single();
+        var groupId = project.ConfigurationGroups.Single().Id;
+        var member = project.ConfigurationGroups.Single().MemberIds.Single();
+        var loose = project.Configurations.First(c => c.Id != member).Id;
+        Require(header.RunButton.IsEnabled
+            && System.Windows.Automation.AutomationProperties.GetName(header.RunButton) == "运行整组",
+            "有参与成员的组应可运行整组。");
+        ClickConfigurationButton(header.ToggleButton);
+        ContextMenu MemberMenu(Guid id)
+        {
+            var button = ConfigurationRows(window).Single(row => row.Id == id).MenuButton;
+            ClickConfigurationButton(button);
+            return button.ContextMenu!;
+        }
+        MenuItem? Participation(ContextMenu menu) =>
+            menu.Items.OfType<MenuItem>().SingleOrDefault(item => item.Name == "ParticipateInGroupRunMenuItem");
+        var menu = MemberMenu(loose);
+        Require(Participation(menu) is null, "未分组的配置没有参与组运行开关。");
+        menu.IsOpen = false;
+        menu = MemberMenu(member);
+        Require(Participation(menu) is { IsChecked: true }, "组成员默认参与组运行。");
+        InvokeConfigurationMenuItem(Participation(menu)!);
+        menu.IsOpen = false;
+        var row = ConfigurationRows(window).Single(r => r.Id == member);
+        Require(!project.Configurations.Single(c => c.Id == member).ParticipatesInGroupRun
+            && System.Windows.Automation.AutomationProperties.GetName(row.SelectButton).Contains("不参与组运行")
+            && !header.RunButton.IsEnabled, "取消参与后成员应淡色显示，组内无参与成员时不可运行整组。");
+        var groupMenu = OpenGroupMenu(header);
+        Require(!groupMenu.Items.OfType<MenuItem>().Single(i => i.Name == "RunConfigurationGroupMenuItem").IsEnabled,
+            "无参与成员时组菜单的运行整组不可用。");
+        groupMenu.IsOpen = false;
+        menu = MemberMenu(member);
+        InvokeConfigurationMenuItem(Participation(menu)!);
+        menu.IsOpen = false;
+        Require(header.RunButton.IsEnabled && project.Configurations.Single(c => c.Id == member).ParticipatesInGroupRun,
+            "恢复参与后应可再次运行整组。");
+        ClickConfigurationButton(header.ToggleButton);
+
+        ClickConfigurationButton(window.Sidebar.NewGroupButton);
+        var empty = list.Rows.Children.OfType<ConfigurationGroupHeader>().Single(h => h != header);
+        empty.NameEditor.Text = string.Empty;
+        window.TaskPlanEditor.CommitFocusedConfigurationInput(unattended: true);
+        Require(!empty.RunButton.IsEnabled, "空组不可运行整组。");
+        groupMenu = OpenGroupMenu(empty);
+        InvokeConfigurationMenuItem(groupMenu.Items.OfType<MenuItem>().Single(i => i.Name == "DeleteConfigurationGroupMenuItem"));
+        groupMenu.IsOpen = false;
+        Require(project.ConfigurationGroups.Single().Id == groupId, "删除空组后应只剩原组。");
+    }
+}

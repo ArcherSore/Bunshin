@@ -70,6 +70,11 @@ public sealed partial class TaskPlanEditor
             + AppLogger.Field("to", groupId is { } group ? ConfigurationGroupName(group) : "未分组"));
     }, groupsOnly: true);
 
+    internal bool SetParticipatesInGroupRun(Guid id, bool participates) => ChangeConfiguration(() => {
+        Project!.SetParticipatesInGroupRun(id, participates);
+        _logger.Info($"已{(participates ? "加入" : "退出")}组运行{AppLogger.Field("name", ConfigurationName(id))}");
+    }, groupsOnly: true);
+
     private string ConfigurationGroupName(Guid id) => Project!.ConfigurationGroups.Single(g => g.Id == id).Name;
 
     internal bool ActivateConfiguration(Guid id) => Project?.ActiveConfigurationId == id

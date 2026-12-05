@@ -150,6 +150,7 @@ internal static partial class SelfTestRunner
                 throw new InvalidOperationException("解除运行锁后必须恢复编辑并隐藏锁定说明。");
             }
             CheckSidebarGroupActions(window, project);
+            CheckSidebarGroupRunControls(window, project);
         }, applicationDirectory: preferences);
         WithPlanWindow(logger, testDirectory, project, (window, _) => {
             InvokeEditor(window, "RenderTaskPlan");

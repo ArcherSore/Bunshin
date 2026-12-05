@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Gui.Views;
 using Gui.Worker;
 using Protocol;
@@ -6,6 +7,10 @@ using static Gui.Runtime.LifecycleEffect;
 namespace Gui.Runtime;
 
 internal enum CleanupStage { None, Pending, WaitingForGate, Finished }
+internal enum GroupRunMode { Manual, Scheduled }
+// One run of a whole configuration group. Members are frozen when it starts; Index is the current member.
+internal sealed record GroupRunState(Guid RunId, Guid GroupId, string Name, GroupRunMode Mode,
+    ImmutableArray<Guid> Members, int Index, bool StopRequested = false);
 internal sealed record ScheduledSettlement(RunKey Key, string Name,
     CleanupStage Cleanup = CleanupStage.None, Exception? Failure = null)
 {
@@ -18,6 +23,8 @@ internal sealed record RunOrchestration(RunLifecycleState Lifecycle)
     internal ScheduledSettlement? Scheduled { get; init; }
     internal PendingOperation WindowOperation { get; init; }
     internal PendingOperation ScheduledOperation { get; init; }
+    // From admission of a group run until it ends, the Runtime Environment counts as busy.
+    internal GroupRunState? Group { get; init; }
     internal PendingOperation Operation => ScheduledOperation != PendingOperation.None ? ScheduledOperation
         : WindowOperation != PendingOperation.None ? WindowOperation
         : ManualErrorPending ? PendingOperation.StartingRun : PendingOperation.None;

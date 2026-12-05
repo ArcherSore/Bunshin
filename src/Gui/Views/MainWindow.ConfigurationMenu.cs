@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using Gui.Runtime;
 using ProjectModel;
 using Symbol = Wpf.Ui.Controls.SymbolRegular;
 using WpfButton = System.Windows.Controls.Button;
@@ -44,6 +45,7 @@ public partial class MainWindow
             RefreshSidebarSchedule();
         };
         list.GroupMenuRequested += (_, request) => OpenConfigurationGroupMenu(request.Id, request.Anchor);
+        list.GroupRunToggled += (_, id) => ToggleGroupRun(id);
         Sidebar.NewGroupRequested += (_, _) => CreateSidebarGroup(null);
         Sidebar.NewConfigurationRequested += (_, anchor) => OpenNewConfigurationMenu(anchor);
         Header.CanEditConfiguration = TaskPlanEditor.CanChangeConfiguration;
@@ -218,6 +220,12 @@ public partial class MainWindow
             var remove = menu.Item("移出组", action: () => MoveConfigurationToSidebarGroup(id, null));
             remove.Name = "RemoveFromConfigurationGroupMenuItem";
             menu.Items.Add(remove);
+            var participates = configuration.ParticipatesInGroupRun;
+            var participation = menu.Item("参与组运行", participates ? Symbol.Checkmark16 : null,
+                action: () => TaskPlanEditor.SetParticipatesInGroupRun(id, !participates));
+            participation.Name = "ParticipateInGroupRunMenuItem";
+            participation.IsChecked = participates;
+            menu.Items.Add(participation);
         }
         menu.Items.Add(new Separator());
         var delete = menu.Item("删除", Symbol.Delete16, action: () => TaskPlanEditor.DeleteConfiguration(id),
@@ -228,21 +236,42 @@ public partial class MainWindow
         ShowConfigurationMenu(menu, anchor);
     }
 
+    // While a group runs its menu stays open to stopping it, even though the configurations are locked.
     private void OpenConfigurationGroupMenu(Guid id, WpfButton anchor)
     {
-        if (!TaskPlanEditor.CanChangeConfiguration()) return;
-        var group = _projectPlan!.ConfigurationGroups.Single(g => g.Id == id);
+        var running = _lifecycle.Orchestration.Group?.GroupId == id;
+        var editable = TaskPlanEditor.CanChangeConfiguration();
+        if (!editable && !running) return;
+        var project = _projectPlan!;
+        var group = project.ConfigurationGroups.Single(g => g.Id == id);
         var menu = new ConfigurationMenu();
+        var run = running ? menu.Item("停止整组", action: RequestGroupStop)
+            : menu.Item("运行整组", action: () => ToggleGroupRun(id));
+        run.Name = "RunConfigurationGroupMenuItem";
+        run.IsEnabled = running || group.RunMembers(project.Configurations).Any();
+        menu.Items.Add(run);
+        menu.Items.Add(new Separator());
         var rename = menu.Item("重命名", Symbol.Edit16, "F2", () => Sidebar.ConfigurationList.BeginRename(id));
         rename.Name = "RenameConfigurationGroupMenuItem";
+        rename.IsEnabled = editable;
         menu.Items.Add(rename);
         menu.Items.Add(new Separator());
         var delete = menu.Item("删除组", Symbol.Delete16, action: () => {
             if (TaskPlanEditor.DeleteConfigurationGroup(id)) PrependUngrouped(group.MemberIds);
         }, destructive: true);
         delete.Name = "DeleteConfigurationGroupMenuItem";
+        delete.IsEnabled = editable && !running;
         menu.Items.Add(delete);
         ShowConfigurationMenu(menu, anchor);
+    }
+
+    private void ToggleGroupRun(Guid id)
+    {
+        if (_lifecycle.Orchestration.Group?.GroupId == id) {
+            RequestGroupStop();
+        } else {
+            _ = TryStartGroupRunAsync(id, GroupRunMode.Manual);
+        }
     }
 
     private void ShowConfigurationMenu(ConfigurationMenu menu, WpfButton anchor)

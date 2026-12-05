@@ -79,6 +79,12 @@ internal sealed class RunLifecycleHost : IDisposable
         PostDeliveries();
     }
 
+    internal void SetGroup(GroupRunState? group)
+    {
+        Orchestration = Orchestration with { Group = group };
+        Changed?.Invoke();
+    }
+
     internal void SetCleanup(RunKey key, CleanupStage stage, Exception? failure = null)
     {
         if (Orchestration.Scheduled is { } own && own.Key == key)
@@ -160,7 +166,8 @@ internal sealed class RunLifecycleHost : IDisposable
         foreach (var completion in transition.Effects.OfType<CompleteScheduled>()) {
             if (Orchestration.Scheduled is { } own && own.Key == completion.Run)
                 Orchestration = Orchestration with { Scheduled = own with {
-                    Cleanup = completion.Terminal.State == RunState.Succeeded ? CleanupStage.Pending : CleanupStage.None } };
+                    Cleanup = completion.Terminal.State == RunState.Succeeded && !completion.Intent.KeepEnvironment
+                        ? CleanupStage.Pending : CleanupStage.None } };
             _completed.Enqueue(completion);
         }
         if (input is LifecycleEvent.EnvironmentRecovered && Orchestration.Scheduled is { NeedsCleanup: true } pending) {

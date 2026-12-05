@@ -20,6 +20,10 @@ public sealed record ConfigurationGroup
     public required string Name { get; init; }
     public IReadOnlyList<Guid> MemberIds { get; init; } = [];
     public IReadOnlyList<SchedulePolicy> SchedulePolicies { get; init; } = [];
+
+    // The members a run of the whole group goes through, in group order.
+    public IEnumerable<Guid> RunMembers(IEnumerable<TaskConfiguration> configurations) =>
+        MemberIds.Where(id => configurations.Any(c => c.Id == id && c.ParticipatesInGroupRun));
 }
 
 public sealed record TaskKey(Protocol.PlanItemKind Kind, string Name);
@@ -31,6 +35,7 @@ public sealed record TaskConfiguration
     public IReadOnlyList<string> SelectedTasks { get; init; } = [];
     public IReadOnlyList<string> SelectedPretasks { get; init; } = [];
     public IReadOnlyList<TaskKey> DisabledItems { get; init; } = [];
+    public bool ParticipatesInGroupRun { get; init; } = true;
     public IReadOnlyList<SchedulePolicy> SchedulePolicies
     {
         get;

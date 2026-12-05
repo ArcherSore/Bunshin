@@ -46,6 +46,14 @@ public sealed partial class ProjectPlanModule
         SaveConfig(_config with { ConfigurationGroups = groups });
     }
 
+    public void SetParticipatesInGroupRun(Guid configurationId, bool participates)
+    {
+        var configuration = FindConfiguration(configurationId);
+        if (configuration.ParticipatesInGroupRun != participates) {
+            SaveConfiguration(configuration with { ParticipatesInGroupRun = participates });
+        }
+    }
+
     private List<ConfigurationGroup> WithoutGroupMember(Guid configurationId) =>
         ConfigurationGroups.Select(g => g.MemberIds.Contains(configurationId)
             ? g with { MemberIds = g.MemberIds.Where(id => id != configurationId).ToArray() } : g).ToList();
