@@ -16,6 +16,12 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     private const string DragFormat = "Bunshin.Configuration";
     private const double DragScrollEdge = 24;
     private readonly Dictionary<Guid, ConfigurationSidebarRow> _rows = [];
+    private readonly Dictionary<Guid, ConfigurationGroupHeader> _headers = [];
+    private readonly List<ConfigurationSidebarRow> _ungroupedRows = [];
+    private readonly TextBlock _ungroupedCaption = new() {
+        Text = "未分组", FontSize = 12, Height = 28, Margin = new Thickness(8, 10, 0, 0),
+        Padding = new Thickness(0, 5, 0, 0)
+    };
     private readonly DispatcherTimer _dragScroll = new() { Interval = TimeSpan.FromMilliseconds(40) };
     private IReadOnlyList<TaskConfiguration> _configurations = [];
     private SchedulePreview? _schedule;
@@ -31,6 +37,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     public ConfigurationSidebarList()
     {
         InitializeComponent();
+        _ungroupedCaption.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Text.Muted");
         _dragScroll.Tick += (_, _) => ScrollWhileDragging();
         IsVisibleChanged += (_, _) => {
             if (IsVisible) {
@@ -46,11 +53,15 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     internal event EventHandler<Guid>? ConfigurationRequested;
     internal event EventHandler<(Guid Id, WpfButton Anchor)>? MenuRequested;
     internal event EventHandler<(Guid Id, int Index)>? MoveRequested;
+    internal event EventHandler<(Guid Id, WpfButton Anchor)>? GroupMenuRequested;
+    internal event EventHandler<Guid>? GroupCollapseToggled;
 
     internal Guid? ActiveConfigurationId { get; private set; }
-    internal RailItem? ActiveButton => ActiveConfigurationId is { } id ? _rows[id].SelectButton : null;
+    internal RailItem? ActiveButton => ActiveConfigurationId is { } id && _rows[id].Parent == Rows
+        ? _rows[id].SelectButton : null;
 
-    internal void ShowConfigurations(IReadOnlyList<TaskConfiguration> configurations, Guid? active, SchedulePreview? schedule)
+    internal void ShowConfigurations(IReadOnlyList<TaskConfiguration> configurations, Guid? active, SchedulePreview? schedule,
+        IReadOnlyList<ConfigurationGroup> groups, IReadOnlySet<Guid> collapsed)
     {
         var reveal = active != ActiveConfigurationId;
         _configurations = configurations;
@@ -62,17 +73,58 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
             Rows.Children.Remove(row);
             _rows.Remove(removed);
         }
-        for (var index = 0; index < configurations.Count; index++) {
-            var id = configurations[index].Id;
-            if (!_rows.TryGetValue(id, out var row)) {
-                row = CreateRow(id);
-                _rows.Add(id, row);
-            }
-            if (Rows.Children.IndexOf(row) != index) {
-                Rows.Children.Remove(row);
-                Rows.Children.Insert(index, row);
+        foreach (var configuration in configurations) {
+            if (!_rows.ContainsKey(configuration.Id)) {
+                _rows.Add(configuration.Id, CreateRow(configuration.Id));
             }
         }
+        foreach (var removed in _headers.Keys.Except(groups.Select(g => g.Id)).ToArray()) {
+            NameEditing?.Cancel(_headers[removed].NameEditor);
+            Rows.Children.Remove(_headers[removed]);
+            _headers.Remove(removed);
+        }
+
+        var ordered = new List<UIElement>();
+        var members = new HashSet<Guid>();
+        foreach (var group in groups) {
+            if (!_headers.TryGetValue(group.Id, out var header)) {
+                header = CreateGroupHeader(group.Id);
+                _headers.Add(group.Id, header);
+            }
+            var folded = collapsed.Contains(group.Id);
+            header.Show(group.Name, folded);
+            ordered.Add(header);
+            members.UnionWith(group.MemberIds);
+            if (!folded) {
+                foreach (var id in group.MemberIds) {
+                    var row = _rows[id];
+                    row.Margin = new Thickness(12, 0, 0, 2);
+                    ordered.Add(row);
+                }
+            }
+        }
+        _ungroupedRows.Clear();
+        foreach (var configuration in configurations.Where(c => !members.Contains(c.Id))) {
+            var row = _rows[configuration.Id];
+            row.Margin = new Thickness(0, 0, 0, 2);
+            _ungroupedRows.Add(row);
+        }
+        if (groups.Count != 0 && _ungroupedRows.Count != 0) {
+            ordered.Add(_ungroupedCaption);
+        }
+        ordered.AddRange(_ungroupedRows);
+        foreach (var hidden in Rows.Children.Cast<UIElement>().Except(ordered).ToArray()) {
+            Rows.Children.Remove(hidden);
+        }
+        for (var index = 0; index < ordered.Count; index++) {
+            var element = ordered[index];
+            if (Rows.Children.IndexOf(element) != index) {
+                Rows.Children.Remove(element);
+                Rows.Children.Insert(index, element);
+            }
+        }
+        KeyboardNavigation.SetTabNavigation(Rows, groups.Count == 0
+            ? KeyboardNavigationMode.Once : KeyboardNavigationMode.Continue);
         RefreshRows();
         if (reveal) {
             RevealActive();
@@ -101,13 +153,51 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         RefreshRows();
     }
 
-    internal void BeginRename(Guid id)
+    internal bool BeginRename(Guid id)
     {
-        if (!CanEdit() || !_rows.TryGetValue(id, out var row)) {
-            return;
-        }
+        if (!CanEdit()) return false;
         _pressed = null;
-        NameEditing?.Begin(id, row.NameEditor, row.ConfigurationName);
+        if (_headers.TryGetValue(id, out var header)) {
+            NameEditing?.Begin(id, header.NameEditor, header.NameLabel.Text);
+        } else {
+            var row = _rows[id];
+            NameEditing?.Begin(id, row.NameEditor, row.ConfigurationName);
+        }
+        return true;
+    }
+
+    internal void RevealConfiguration(Guid id)
+    {
+        var row = _rows[id];
+        row.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => row.BringIntoView());
+    }
+
+    private ConfigurationGroupHeader CreateGroupHeader(Guid id)
+    {
+        var header = new ConfigurationGroupHeader();
+        var button = header.ToggleButton;
+        button.Click += (_, _) => GroupCollapseToggled?.Invoke(this, id);
+        button.PreviewMouseDoubleClick += (_, e) => {
+            if (e.ChangedButton == MouseButton.Left && BeginRename(id)) {
+                // The first click already toggled the section. Keep its original state while renaming.
+                GroupCollapseToggled?.Invoke(this, id);
+                e.Handled = true;
+            }
+        };
+        button.PreviewMouseRightButtonUp += (_, e) => {
+            GroupMenuRequested?.Invoke(this, (id, button));
+            e.Handled = true;
+        };
+        button.PreviewKeyDown += (_, e) => {
+            if (e.Key == Key.F2) {
+                BeginRename(id);
+                e.Handled = true;
+            } else if (e.Key == Key.Apps || e.Key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift) {
+                GroupMenuRequested?.Invoke(this, (id, button));
+                e.Handled = true;
+            }
+        };
+        return header;
     }
 
     private void RevealActive()
@@ -150,7 +240,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         };
         row.SelectButton.PreviewMouseLeftButtonDown += (_, e) => {
             // An invalid draft can block a reorder while the button still receives its normal click.
-            _pressed = ActiveConfigurationId == id || CanEdit() ? row : null;
+            _pressed = _ungroupedRows.Contains(row) && (ActiveConfigurationId == id || CanEdit()) ? row : null;
             if (_pressed is not null) {
                 _pressPoint = e.GetPosition(this);
             }
@@ -162,6 +252,10 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
                 BeginRename(id);
                 e.Handled = true;
             }
+        };
+        row.SelectButton.PreviewMouseRightButtonUp += (_, e) => {
+            MenuRequested?.Invoke(this, (id, row.MenuButton));
+            e.Handled = true;
         };
         row.SelectButton.PreviewKeyDown += (_, e) => Row_KeyDown(row, e);
         row.MenuButton.PreviewMouseLeftButtonDown += (_, e) => e.Handled = !CanEdit();
@@ -178,15 +272,21 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
             MenuRequested?.Invoke(this, (row.Id, row.MenuButton));
             e.Handled = true;
         } else if (e.Key is Key.Up or Key.Down or Key.Home or Key.End) {
-            var index = Rows.Children.IndexOf(row);
+            var reorder = e.Key is Key.Up or Key.Down && Keyboard.Modifiers == ModifierKeys.Control;
+            var rows = reorder ? _ungroupedRows : Rows.Children.OfType<ConfigurationSidebarRow>().ToList();
+            var index = rows.IndexOf(row);
+            if (index < 0) {
+                e.Handled = true;
+                return;
+            }
             var next = e.Key switch {
                 Key.Up => Math.Max(0, index - 1),
-                Key.Down => Math.Min(Rows.Children.Count - 1, index + 1),
+                Key.Down => Math.Min(rows.Count - 1, index + 1),
                 Key.Home => 0,
-                _ => Rows.Children.Count - 1
+                _ => rows.Count - 1
             };
-            var target = (ConfigurationSidebarRow)Rows.Children[next];
-            if (e.Key is Key.Up or Key.Down && Keyboard.Modifiers == ModifierKeys.Control) {
+            var target = rows[next];
+            if (reorder) {
                 if (index != next && CanEdit()) {
                     MoveRequested?.Invoke(this, (row.Id, next));
                     row.SelectButton.Focus();
@@ -206,7 +306,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     private void Row_MouseMove(ConfigurationSidebarRow row, System.Windows.Input.MouseEventArgs e)
     {
         if (_pressed != row || e.LeftButton != MouseButtonState.Pressed || _dragging is not null
-            || Rows.Children.Count < 2) {
+            || _ungroupedRows.Count < 2) {
             return;
         }
         var point = e.GetPosition(this);
@@ -232,7 +332,8 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
 
     private void List_DragOver(object sender, WpfDragEventArgs e)
     {
-        if (DraggedRow(e) is not { }) {
+        if (DraggedRow(e) is null) {
+            ClearDragFeedback();
             e.Effects = WpfDragDropEffects.None;
         } else {
             _dragPoint = e.GetPosition(DragFeedback);
@@ -257,7 +358,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         if (DraggedRow(e) is not { } row || !CanEdit()) {
             e.Effects = WpfDragDropEffects.None;
         } else {
-            var from = Rows.Children.IndexOf(row);
+            var from = _ungroupedRows.IndexOf(row);
             var insertion = InsertionIndex(e.GetPosition(DragFeedback).Y);
             var target = insertion > from ? insertion - 1 : insertion;
             if (target != from) {
@@ -270,17 +371,18 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     }
 
     private ConfigurationSidebarRow? DraggedRow(WpfDragEventArgs e) =>
-        _editable && _dragging is { } row && Equals(e.Data.GetData(DragFormat, false), row.Id) ? row : null;
+        _editable && _dragging is { } row && Equals(e.Data.GetData(DragFormat, false), row.Id)
+        && e.GetPosition(_ungroupedRows[0]).Y >= 0 ? row : null;
 
     private int InsertionIndex(double y)
     {
-        for (var index = 0; index < Rows.Children.Count; index++) {
-            var row = (ConfigurationSidebarRow)Rows.Children[index];
+        for (var index = 0; index < _ungroupedRows.Count; index++) {
+            var row = _ungroupedRows[index];
             if (y < row.TranslatePoint(new WpfPoint(0, row.ActualHeight / 2), DragFeedback).Y) {
                 return index;
             }
         }
-        return Rows.Children.Count;
+        return _ungroupedRows.Count;
     }
 
     private void ShowDragFeedback(WpfPoint point)
@@ -289,8 +391,8 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
             return;
         }
         var insertion = InsertionIndex(point.Y);
-        var last = insertion == Rows.Children.Count;
-        var row = (ConfigurationSidebarRow)Rows.Children[last ? insertion - 1 : insertion];
+        var last = insertion == _ungroupedRows.Count;
+        var row = _ungroupedRows[last ? insertion - 1 : insertion];
         DragFeedback.Show(dragged.ConfigurationName, point, row.ActualWidth, row, last);
     }
 

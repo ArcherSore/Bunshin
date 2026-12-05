@@ -1,0 +1,201 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using Gui.Views;
+using ProjectModel;
+using ContextMenu = System.Windows.Controls.ContextMenu;
+using MenuItem = System.Windows.Controls.MenuItem;
+
+namespace Gui.Infrastructure;
+
+internal static partial class SelfTestRunner
+{
+    private static void CheckSidebarGroupActions(MainWindow window, ProjectPlanModule project)
+    {
+        var list = window.Sidebar.ConfigurationList;
+        var rows = list.Rows.Children;
+        var active = project.ActiveConfigurationId;
+        var loose = project.Configurations.Single(c => c.Id != active).Id;
+        using var source = new HwndSource(new HwndSourceParameters("sidebar-groups"));
+        void Press(UIElement element, Key key) =>
+            element.RaiseEvent(new System.Windows.Input.KeyEventArgs(Keyboard.PrimaryDevice, source, 0, key) {
+                RoutedEvent = Keyboard.PreviewKeyDownEvent
+            });
+        Require(rows.Count == 2 && rows.OfType<ConfigurationSidebarRow>().Count() == 2,
+            "没有组时只显示配置行。");
+        window.MoveSidebarConfiguration(loose, 0);
+        ClickConfigurationButton(window.Sidebar.NewGroupButton);
+        var header = rows.OfType<ConfigurationGroupHeader>().Single();
+        Require(project.ConfigurationGroups.Single().MemberIds.Count == 0 && rows[0] == header
+            && header.NameEditor.Visibility == Visibility.Visible, "新建空组应排在顶部并进入重命名。");
+        header.NameEditor.Text = "早班";
+        Press(header.NameEditor, Key.Enter);
+        Press(header.ToggleButton, Key.F2);
+        Require(header.NameEditor.Visibility == Visibility.Visible, "F2 应打开组名编辑器。");
+        header.NameEditor.Text = "取消";
+        Press(header.NameEditor, Key.Escape);
+        Require(project.ConfigurationGroups.Single().Name == "早班" && header.NameEditor.Visibility == Visibility.Collapsed,
+            "Enter 保存的新组名应在取消下一次编辑后保留。");
+
+        RailItem SelectButton(Guid id) => ConfigurationRows(window).Single(row => row.Id == id).SelectButton;
+        ContextMenu OpenMenu(Guid id)
+        {
+            var button = ConfigurationRows(window).Single(row => row.Id == id).MenuButton;
+            ClickConfigurationButton(button);
+            return button.ContextMenu!;
+        }
+        static MenuItem Item(ItemsControl parent, string name) =>
+            parent.Items.OfType<MenuItem>().Single(item => item.Name == name);
+        var menu = OpenMenu(active);
+        InvokeConfigurationMenuItem(Item(menu, "MoveToConfigurationGroupMenuItem").Items.OfType<MenuItem>().First());
+        menu.IsOpen = false;
+        list.Rows.Measure(new System.Windows.Size(256, double.PositiveInfinity));
+        list.Rows.Arrange(new Rect(0, 0, 256, list.Rows.DesiredSize.Height));
+        Require(rows[0] == header && rows[1] is ConfigurationSidebarRow member && member.Id == active
+            && rows[2] is System.Windows.Controls.TextBlock && rows[3] is ConfigurationSidebarRow ungrouped
+            && ungrouped.Id == loose && member.TranslatePoint(default, list.Rows).X
+                > ungrouped.TranslatePoint(default, list.Rows).X + PixelTolerance,
+            "组标题、缩进成员、未分组标题和未分组配置应依次显示。");
+        Press(SelectButton(active), Key.End);
+        Require(project.ActiveConfigurationId == loose, "End 应越过未分组标题到最后的配置。");
+        Press(SelectButton(loose), Key.Up);
+        Require(project.ActiveConfigurationId == active, "向上应越过标题到上一份可见配置。");
+        ClickConfigurationButton(header.ToggleButton);
+        Press(SelectButton(loose), Key.Home);
+        Require(project.ActiveConfigurationId == loose, "Home 应跳过折叠成员。");
+        window.SetPendingOperation(PendingOperation.PreparingEnvironment);
+        Press(header.ToggleButton, Key.Apps);
+        Require(!window.Sidebar.NewGroupButton.IsEnabled && header.ToggleButton.ContextMenu is null
+            && ConfigurationRows(window).Single().Id == loose, "准备环境时不可新建或管理组。");
+        ClickConfigurationButton(header.ToggleButton);
+        Require(ConfigurationRows(window).First().Id == active, "锁定时仍应能展开组。");
+        window.SetPendingOperation(PendingOperation.None);
+        ClickConfiguration(window, active);
+
+        menu = OpenMenu(active);
+        var move = Item(menu, "MoveToConfigurationGroupMenuItem");
+        Require(!move.Items.OfType<MenuItem>().First().IsEnabled && move.Items.OfType<MenuItem>().First().IsChecked,
+            "当前配置组在移动菜单中应勾选且禁用。");
+        InvokeConfigurationMenuItem(Item(move, "CreateConfigurationGroupMenuItem"));
+        menu.IsOpen = false;
+        var other = rows.OfType<ConfigurationGroupHeader>().Last();
+        Require(other.NameEditor.Visibility == Visibility.Visible && project.ConfigurationGroups.Last().MemberIds.SequenceEqual([active]),
+            "通过配置菜单新建组应移入成员并开始编辑组名。");
+        Press(other.NameEditor, Key.Escape);
+        menu = OpenMenu(active);
+        InvokeConfigurationMenuItem(Item(menu, "RemoveFromConfigurationGroupMenuItem"));
+        menu.IsOpen = false;
+        Require(ConfigurationRows(window).Select(row => row.Id).SequenceEqual([active, loose])
+            && project.ConfigurationGroups.All(g => g.MemberIds.Count == 0), "移出配置应放回未分组最前。");
+
+        Press(other.ToggleButton, Key.Apps);
+        menu = other.ToggleButton.ContextMenu!;
+        InvokeConfigurationMenuItem(Item(menu, "RenameConfigurationGroupMenuItem"));
+        menu.IsOpen = false;
+        Require(other.NameEditor.Visibility == Visibility.Visible, "组菜单应能启动重命名。");
+        Press(other.NameEditor, Key.Escape);
+        CreateEmptyConfigurationFromSidebar(window);
+        var third = project.ActiveConfigurationId;
+        foreach (var memberId in new[] { third, loose }) {
+            menu = OpenMenu(memberId);
+            InvokeConfigurationMenuItem(Item(menu, "MoveToConfigurationGroupMenuItem").Items.OfType<MenuItem>().ElementAt(1));
+            menu.IsOpen = false;
+        }
+        ClickConfiguration(window, active);
+        Press(other.ToggleButton, Key.Apps);
+        menu = other.ToggleButton.ContextMenu!;
+        InvokeConfigurationMenuItem(Item(menu, "DeleteConfigurationGroupMenuItem"));
+        menu.IsOpen = false;
+        Require(rows.OfType<ConfigurationGroupHeader>().Single() == header
+            && ConfigurationRows(window).Select(row => row.Id).SequenceEqual([third, loose, active]),
+            "删除组应立即依成员顺序将全部配置放到未分组最前。");
+
+        ClickConfigurationButton(header.ToggleButton);
+        menu = OpenMenu(active);
+        InvokeConfigurationMenuItem(Item(menu, "MoveToConfigurationGroupMenuItem").Items.OfType<MenuItem>().First());
+        menu.IsOpen = false;
+        Require(ConfigurationRows(window).First().Id == active, "移入折叠组应展开并显示成员。");
+        ClickConfigurationButton(header.ToggleButton);
+    }
+
+    private static void VerifyConfigurationGroupFallback(string testDirectory, string projectDirectory)
+    {
+        var member = Guid.NewGuid();
+        var group = new ConfigurationGroup { Id = Guid.NewGuid(), Name = "早班", MemberIds = [member] };
+        var other = new ConfigurationGroup { Id = Guid.NewGuid(), Name = "晚班" };
+        void Check(string example, params ConfigurationGroup[] groups)
+        {
+            var directory = Path.Combine(testDirectory, example);
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, "configurations.json");
+            var original = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new ConfigurationSet {
+                ActiveConfigurationId = member, Configurations = [new TaskConfiguration {
+                    Id = member, Name = "小号", SelectedTasks = ["RealTask"]
+                }], ConfigurationGroups = groups
+            });
+            File.WriteAllBytes(path, original);
+            var project = ProjectPlanModule.Open(projectDirectory, path);
+            Require(project.LoadWarning is not null && project.Configurations.Single().SelectedTasks.Count == 0
+                && project.ConfigurationGroups.Count == 0 && Directory.GetFiles(directory).Length == 1
+                && File.ReadAllBytes(path).SequenceEqual(original), "非法组数据应提示并保留原文件。");
+            project.CreateConfiguration();
+            var backup = Directory.GetFiles(directory, "configurations.invalid-*.json").Single();
+            Require(File.ReadAllBytes(backup).SequenceEqual(original), "首次保存应备份非法组数据。");
+        }
+        Check("shared-member", group, other with { MemberIds = [member] });
+        Check("missing-member", group with { MemberIds = [Guid.NewGuid()] });
+        Check("duplicate-group", group, other with { Id = group.Id });
+    }
+
+    private static void VerifyConfigurationGroups(string testDirectory, string projectDirectory)
+    {
+        var path = Path.Combine(testDirectory, "groups.json");
+        ProjectPlanModule Open() => ProjectPlanModule.Open(projectDirectory, path);
+        var project = Open();
+        var first = project.ActiveConfigurationId;
+        var second = project.CreateConfiguration();
+        var morning = project.CreateConfigurationGroup();
+        project.MoveConfigurationToGroup(second, morning);
+        project.MoveConfigurationToGroup(first, morning);
+        project.RenameConfigurationGroup(morning, "  早班  ");
+        try {
+            project.RenameConfigurationGroup(morning, "  ");
+            throw new InvalidOperationException("应拒绝空白组名。");
+        } catch (InvalidDataException) {
+            // Reopening below also checks that the rejected name wasn't saved.
+        }
+        project = Open();
+        var group = project.ConfigurationGroups.Single();
+        Require(group.Id == morning && group.Name == "早班" && group.MemberIds.SequenceEqual([second, first]),
+            "重开后应恢复组名和移入顺序。");
+
+        var evening = project.CreateConfigurationGroup(second);
+        project = Open();
+        Require(project.ConfigurationGroups.Select(g => g.Id).SequenceEqual([morning, evening])
+            && project.ConfigurationGroups[0].MemberIds.SequenceEqual([first])
+            && project.ConfigurationGroups[1].MemberIds.SequenceEqual([second]),
+            "从配置新建组后，它应从原组移入末尾的新组。");
+        project.MoveConfigurationToGroup(first, evening);
+        Require(project.ConfigurationGroups[0].MemberIds.Count == 0
+            && project.ConfigurationGroups[1].MemberIds.SequenceEqual([second, first]),
+            "移到已有组应追加到末尾并保留空组。");
+        project.MoveConfigurationToGroup(second, null);
+        Require(project.ConfigurationGroups.All(g => !g.MemberIds.Contains(second)), "移出后应回到未分组。");
+
+        project.MoveConfigurationToGroup(second, evening);
+        var policy = project.AddSchedulePolicy(first, "定时");
+        project.DeleteConfigurationGroup(evening);
+        project = Open();
+        Require(project.ConfigurationGroups.Single().Id == morning && project.ConfigurationGroups[0].MemberIds.Count == 0
+            && project.Configurations.Select(c => c.Id).SequenceEqual([first, second])
+            && project.Configurations[0].SelectedTasks.SequenceEqual(["RealTask"])
+            && project.GetSchedulePolicies(first).Single().Id == policy.Id, "删除组应保留配置、任务和定时。");
+
+        project.MoveConfigurationToGroup(second, morning);
+        project.DeleteConfiguration(second);
+        project = Open();
+        Require(project.Configurations.Single().Id == first && project.ConfigurationGroups.Single().Id == morning
+            && project.ConfigurationGroups[0].MemberIds.Count == 0, "删除最后一个成员配置应保留空组。");
+    }
+}

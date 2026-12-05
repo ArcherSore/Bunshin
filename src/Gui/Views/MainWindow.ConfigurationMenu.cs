@@ -12,12 +12,17 @@ public partial class MainWindow
     private ConfigurationMenu? _configurationMenu;
     private ConfigurationNameEditing _configurationNameEditing = null!;
     private IReadOnlyList<Guid> _sidebarConfigurationOrder = [];
+    private HashSet<Guid> _collapsedConfigurationGroups = [];
 
     private void InitializeConfigurationList()
     {
         var list = Sidebar.ConfigurationList;
         _sidebarConfigurationOrder = _settings.ReadSidebarConfigurationOrder();
-        _configurationNameEditing = new(this, TaskPlanEditor.RenameConfiguration);
+        _collapsedConfigurationGroups = _settings.ReadCollapsedConfigurationGroups();
+        _configurationNameEditing = new(this, (id, name, unattended) =>
+            _projectPlan!.ConfigurationGroups.Any(g => g.Id == id)
+                ? TaskPlanEditor.RenameConfigurationGroup(id, name, unattended)
+                : TaskPlanEditor.RenameConfiguration(id, name, unattended));
         TaskPlanEditor.CommitConfigurationName = _configurationNameEditing.Commit;
         list.CanEdit = TaskPlanEditor.CanChangeConfiguration;
         list.NameEditing = _configurationNameEditing;
@@ -31,6 +36,15 @@ public partial class MainWindow
         };
         list.MenuRequested += (_, request) => OpenConfigurationMenu(request.Id, request.Anchor);
         list.MoveRequested += (_, request) => MoveSidebarConfiguration(request.Id, request.Index);
+        list.GroupCollapseToggled += (_, id) => {
+            if (!_collapsedConfigurationGroups.Remove(id)) {
+                _collapsedConfigurationGroups.Add(id);
+            }
+            _settings.TrySaveCollapsedConfigurationGroups(_collapsedConfigurationGroups);
+            RefreshSidebarSchedule();
+        };
+        list.GroupMenuRequested += (_, request) => OpenConfigurationGroupMenu(request.Id, request.Anchor);
+        Sidebar.NewGroupRequested += (_, _) => CreateSidebarGroup(null);
         Sidebar.NewConfigurationRequested += (_, anchor) => OpenNewConfigurationMenu(anchor);
         Header.CanEditConfiguration = TaskPlanEditor.CanChangeConfiguration;
         Header.ConfigurationRenameRequested += (_, _) => {
@@ -57,7 +71,7 @@ public partial class MainWindow
     internal void MoveSidebarConfiguration(Guid id, int index)
     {
         if (_projectPlan is not { } project || !TaskPlanEditor.CanChangeConfiguration()) return;
-        var order = SidebarConfigurations(project).Select(configuration => configuration.Id).ToList();
+        var order = UngroupedSidebarOrder(project).ToList();
         var previous = order.IndexOf(id);
         if (previous < 0 || index < 0 || index >= order.Count || previous == index) return;
         order.RemoveAt(previous);
@@ -66,6 +80,49 @@ public partial class MainWindow
             _sidebarConfigurationOrder = order;
             RefreshSidebarSchedule();
         }
+    }
+
+    private IEnumerable<Guid> UngroupedSidebarOrder(ProjectPlanModule project)
+    {
+        var members = project.ConfigurationGroups.SelectMany(group => group.MemberIds).ToHashSet();
+        return SidebarConfigurations(project).Select(c => c.Id).Where(id => !members.Contains(id));
+    }
+
+    private void PrependUngrouped(IReadOnlyList<Guid> ids)
+    {
+        if (ids.Count == 0) return;
+        _sidebarConfigurationOrder = [.. ids, .. UngroupedSidebarOrder(_projectPlan!).Where(id => !ids.Contains(id))];
+        _settings.TrySaveSidebarConfigurationOrder(_sidebarConfigurationOrder);
+        RefreshSidebarSchedule();
+    }
+
+    private void CreateSidebarGroup(Guid? member)
+    {
+        if (TaskPlanEditor.CreateConfigurationGroup(member) is not { } id) return;
+        if (Sidebar.IsCollapsed) {
+            ShowSidebar(collapsed: false);
+        }
+        Sidebar.ConfigurationList.BeginRename(id);
+        if (member is { } configuration) {
+            Sidebar.ConfigurationList.RevealConfiguration(configuration);
+        }
+    }
+
+    private void MoveConfigurationToSidebarGroup(Guid id, Guid? target)
+    {
+        if (!TaskPlanEditor.MoveConfigurationToGroup(id, target)) return;
+        if (target is { } group) {
+            if (Sidebar.IsCollapsed) {
+                ShowSidebar(collapsed: false);
+            }
+            if (_collapsedConfigurationGroups.Remove(group)) {
+                _settings.TrySaveCollapsedConfigurationGroups(_collapsedConfigurationGroups);
+                RefreshSidebarSchedule();
+            }
+        } else {
+            PrependUngrouped([id]);
+        }
+        Sidebar.ConfigurationList.RevealConfiguration(id);
     }
 
     private void OpenNewConfigurationMenu(WpfButton anchor)
@@ -116,6 +173,10 @@ public partial class MainWindow
         }
         var menu = new ConfigurationMenu { HorizontalOffset = -9 };
         var rename = menu.Item("重命名", Symbol.Edit16, "F2", () => {
+            if (id == project.ActiveConfigurationId && Sidebar.ConfigurationList.ActiveButton is null) {
+                _configurationNameEditing.Begin(id, Header.ConfigurationNameInput, configuration.Name);
+                return;
+            }
             if (Sidebar.IsCollapsed) {
                 ShowSidebar(collapsed: false);
             }
@@ -137,10 +198,49 @@ public partial class MainWindow
         editSchedule.Name = "ScheduleConfigurationMenuItem";
         menu.Items.Add(editSchedule);
         menu.Items.Add(new Separator());
+        var move = menu.Item("移到组", Symbol.Folder16);
+        move.Name = "MoveToConfigurationGroupMenuItem";
+        var current = project.ConfigurationGroups.SingleOrDefault(g => g.MemberIds.Contains(id));
+        foreach (var group in project.ConfigurationGroups) {
+            var selected = group.Id == current?.Id;
+            var item = menu.Item(group.Name, selected ? Symbol.Checkmark16 : null,
+                action: () => MoveConfigurationToSidebarGroup(id, group.Id));
+            item.IsChecked = selected;
+            item.IsEnabled = !selected;
+            move.Items.Add(item);
+        }
+        if (move.Items.Count > 0) move.Items.Add(new Separator());
+        var create = menu.Item("新建组…", Symbol.FolderAdd16, action: () => CreateSidebarGroup(id));
+        create.Name = "CreateConfigurationGroupMenuItem";
+        move.Items.Add(create);
+        menu.Items.Add(move);
+        if (current is not null) {
+            var remove = menu.Item("移出组", action: () => MoveConfigurationToSidebarGroup(id, null));
+            remove.Name = "RemoveFromConfigurationGroupMenuItem";
+            menu.Items.Add(remove);
+        }
+        menu.Items.Add(new Separator());
         var delete = menu.Item("删除", Symbol.Delete16, action: () => TaskPlanEditor.DeleteConfiguration(id),
             destructive: true);
         delete.Name = "DeleteConfigurationMenuItem";
         delete.IsEnabled = project.Configurations.Count > 1;
+        menu.Items.Add(delete);
+        ShowConfigurationMenu(menu, anchor);
+    }
+
+    private void OpenConfigurationGroupMenu(Guid id, WpfButton anchor)
+    {
+        if (!TaskPlanEditor.CanChangeConfiguration()) return;
+        var group = _projectPlan!.ConfigurationGroups.Single(g => g.Id == id);
+        var menu = new ConfigurationMenu();
+        var rename = menu.Item("重命名", Symbol.Edit16, "F2", () => Sidebar.ConfigurationList.BeginRename(id));
+        rename.Name = "RenameConfigurationGroupMenuItem";
+        menu.Items.Add(rename);
+        menu.Items.Add(new Separator());
+        var delete = menu.Item("删除组", Symbol.Delete16, action: () => {
+            if (TaskPlanEditor.DeleteConfigurationGroup(id)) PrependUngrouped(group.MemberIds);
+        }, destructive: true);
+        delete.Name = "DeleteConfigurationGroupMenuItem";
         menu.Items.Add(delete);
         ShowConfigurationMenu(menu, anchor);
     }

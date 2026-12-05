@@ -176,7 +176,8 @@ public sealed partial class ProjectPlanModule
             ? _config.Configurations[index == 0 ? 1 : index - 1].Id : ActiveConfigurationId;
         SaveConfig(_config with {
             ActiveConfigurationId = active,
-            Configurations = _config.Configurations.Where(item => item.Id != id).ToArray()
+            Configurations = _config.Configurations.Where(item => item.Id != id).ToArray(),
+            ConfigurationGroups = WithoutGroupMember(id)
         });
         return true;
     }

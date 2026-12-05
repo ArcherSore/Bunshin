@@ -37,6 +37,40 @@ public sealed partial class TaskPlanEditor
             + AppLogger.Field("name", ConfigurationName(id)));
     });
 
+    internal Guid? CreateConfigurationGroup(Guid? withConfiguration)
+    {
+        Guid id = default;
+        var changed = ChangeConfiguration(() => {
+            id = Project!.CreateConfigurationGroup(withConfiguration);
+            _logger.Info($"已新建配置组{AppLogger.Field("name", ConfigurationGroupName(id))}"
+                + (withConfiguration is { } member ? AppLogger.Field("member", ConfigurationName(member)) : ""));
+        });
+        return changed ? id : null;
+    }
+
+    internal bool RenameConfigurationGroup(Guid id, string name, bool unattended) =>
+        ChangeConfiguration(() => {
+            var from = ConfigurationGroupName(id);
+            Project!.RenameConfigurationGroup(id, name);
+            if (from != name.Trim()) {
+                _logger.Info($"已重命名配置组{AppLogger.Field("from", from)}{AppLogger.Field("to", name.Trim())}");
+            }
+        }, unattended ? System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw : null);
+
+    internal bool DeleteConfigurationGroup(Guid id) => ChangeConfiguration(() => {
+        var name = ConfigurationGroupName(id);
+        Project!.DeleteConfigurationGroup(id);
+        _logger.Info($"已删除配置组{AppLogger.Field("name", name)}");
+    });
+
+    internal bool MoveConfigurationToGroup(Guid id, Guid? groupId) => ChangeConfiguration(() => {
+        Project!.MoveConfigurationToGroup(id, groupId);
+        _logger.Info($"已移动配置{AppLogger.Field("name", ConfigurationName(id))}"
+            + AppLogger.Field("to", groupId is { } group ? ConfigurationGroupName(group) : "未分组"));
+    });
+
+    private string ConfigurationGroupName(Guid id) => Project!.ConfigurationGroups.Single(g => g.Id == id).Name;
+
     internal bool ActivateConfiguration(Guid id) => Project?.ActiveConfigurationId == id
         || ChangeConfiguration(() => {
             var from = Project!.ActiveConfigurationId;
