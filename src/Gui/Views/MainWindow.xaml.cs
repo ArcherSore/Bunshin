@@ -116,10 +116,6 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         TaskPlanEditor.ConfigurationsRendered += (_, project) => {
             _settings.UpdateAutoRunConfigurations(AutoRunTarget.Of(project), !project.ConfigurationsUnreadable);
             RefreshShellTitles();
-            // Renaming, deleting or regrouping changes what the schedule page lists and may remove its selection.
-            if (ScheduleView.IsVisible) {
-                ScheduleView.Refresh();
-            }
         };
         TaskPlanEditor.ConfigurationDeleted += (_, id) => _runRecords.Forget(id);
         TaskPlanEditor.StartRequested += StartPlanButton_Click;

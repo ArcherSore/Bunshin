@@ -151,8 +151,9 @@ internal static partial class SelfTestRunner
             var preview = (SchedulePreview)Field(view, "_preview")!;
             string Name(Guid id) => project.Configurations.Single(c => c.Id == id).Name;
             Require(preview.Issues(preview.Target(group)!, groupPolicy).Select(issue => issue.Text)
-                    .SequenceEqual([$"周三、四 15:00 同时到点的「{Name(daily)}」「{Name(third)}」将跳过。"]),
-                "同一时间点被跳过的配置应合成一条提示（即使各自的星期不同），组按标题位置排在未分组配置前。");
+                    .SequenceEqual([$"周三 15:00 同时到点的「{Name(daily)}」「{Name(third)}」将跳过。",
+                        $"周四 15:00 同时到点的「{Name(daily)}」将跳过。"]),
+                "同一时刻被跳过的对象相同的星期合成一条，不同的分行；组按标题位置排在未分组配置前。");
             var dailyPolicy = project.GetSchedulePolicies(daily).Single(p => p.Name == "午后");
             Require(preview.Issues(preview.Target(daily)!, dailyPolicy)
                     .Any(issue => issue.Text == "周三、四 15:00 与「小号」同时到点，本配置将跳过。"),
@@ -193,6 +194,22 @@ internal static partial class SelfTestRunner
             Require(picker.ContextMenu.Items.OfType<System.Windows.Controls.MenuItem>().All(item => !Equals(item.Header, "小号")),
                 "删除组后下拉不应再列出该组。");
             picker.ContextMenu.IsOpen = false;
+
+            // Leaving a group puts the configuration first among the ungrouped, ahead of one due at the same minute.
+            project.CreateConfigurationGroup(member);
+            var memberPolicy = project.AddSchedulePolicy(member, "傍晚");
+            project.UpdateSchedulePolicy(member, memberPolicy with { Days = [DayOfWeek.Wednesday], Times = [new(16, 0)] });
+            project.UpdateSchedulePolicy(daily, dailyPolicy with { Times = [new(15, 0), new(16, 0)] });
+            Call(window, "RefreshSidebarSchedule");
+            var memberMenuButton = ConfigurationRows(window).Single(row => row.Id == member).MenuButton;
+            ClickConfigurationButton(memberMenuButton);
+            var memberMenu = memberMenuButton.ContextMenu!;
+            InvokeConfigurationMenuItem(memberMenu.Items.OfType<System.Windows.Controls.MenuItem>()
+                .Single(item => item.Name == "RemoveFromConfigurationGroupMenuItem"));
+            memberMenu.IsOpen = false;
+            preview = (SchedulePreview)Field(view, "_preview")!;
+            Require(preview.WinnerAt(DayOfWeek.Wednesday, new(16, 0))?.Id == member,
+                "移出组的配置排到未分组最前后，定时页应按新顺序判定同一时刻谁运行。");
         }
 
         static IReadOnlyList<SchedulePolicy> Policies(ProjectPlanModule project, Guid id, out SchedulePolicy first)

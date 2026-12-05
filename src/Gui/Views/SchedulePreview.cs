@@ -92,47 +92,35 @@ internal sealed class SchedulePreview
             : occurrence.Winner?.Id == target.Id ? ScheduleOutcome.Run : ScheduleOutcome.Skip);
     }
 
-    // Same-minute conflicts of one enabled policy: one line per winner and time it loses to, and one line per time
-    // it wins listing everything it skips then, over all days of that time.
+    // Same-minute conflicts of one enabled policy, one line per time and outcome: the days it is skipped for the same
+    // winner, or the days it skips exactly the same targets.
     private List<ScheduleConflict> Conflicts(ScheduleTarget target, SchedulePolicy policy)
     {
         if (!policy.Enabled) {
             return [];
         }
-        var lost = new List<(ScheduleTarget Winner, TimeOnly Time, List<DayOfWeek> Days)>();
-        var won = new List<(ScheduleTarget Loser, TimeOnly Time, List<DayOfWeek> Days)>();
+        var lost = new List<(TimeOnly Time, DayOfWeek Day, ScheduleTarget Winner)>();
+        var won = new List<(TimeOnly Time, DayOfWeek Day, ScheduleTarget[] Losers)>();
         foreach (var time in policy.Times) {
             foreach (var day in WeekOrder.Where(policy.Days.Contains)) {
                 if (SkippedFor(target, day, time) is { } winner) {
-                    Add(lost, winner, time, day);
-                    continue;
-                }
-                if (WinnerAt(day, time)?.Id != target.Id) {
-                    continue;
-                }
-                foreach (var loser in _targets.Where(other => other.Id != target.Id
-                    && other.SchedulePolicies.Any(p => p.FiresAt(day, time)))) {
-                    Add(won, loser, time, day);
+                    lost.Add((time, day, winner));
+                } else if (WinnerAt(day, time)?.Id == target.Id) {
+                    var losers = _targets.Where(other => other.Id != target.Id
+                        && other.SchedulePolicies.Any(p => p.FiresAt(day, time))).ToArray();
+                    if (losers.Length != 0) {
+                        won.Add((time, day, losers));
+                    }
                 }
             }
         }
         return [
-            .. lost.Select(item => new ScheduleConflict(item.Days, item.Time, item.Winner, [])),
-            .. won.GroupBy(item => item.Time)
-                .Select(group => new ScheduleConflict(WeekOrder.Where(day => group.Any(item => item.Days.Contains(day)))
-                    .ToArray(), group.Key, null, group.Select(item => item.Loser).ToArray()))
+            .. lost.GroupBy(item => (item.Time, item.Winner.Id)).Select(group => new ScheduleConflict(
+                group.Select(item => item.Day).ToArray(), group.Key.Time, group.First().Winner, [])),
+            .. won.GroupBy(item => (item.Time, string.Join(",", item.Losers.Select(loser => loser.Id))))
+                .Select(group => new ScheduleConflict(group.Select(item => item.Day).ToArray(), group.Key.Time, null,
+                    group.First().Losers))
         ];
-
-        static void Add(List<(ScheduleTarget, TimeOnly, List<DayOfWeek>)> list, ScheduleTarget other, TimeOnly time,
-            DayOfWeek day)
-        {
-            var index = list.FindIndex(item => item.Item1.Id == other.Id && item.Item2 == time);
-            if (index < 0) {
-                list.Add((other, time, [day]));
-            } else {
-                list[index].Item3.Add(day);
-            }
-        }
     }
 
     internal IReadOnlyList<(bool Error, string Text)> Issues(ScheduleTarget target, SchedulePolicy policy)

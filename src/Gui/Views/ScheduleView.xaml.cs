@@ -27,7 +27,6 @@ internal sealed record ScheduleScopeOption(string Header, string? Note, IReadOnl
 // Policies are saved through ProjectPlanModule as soon as they change; this view keeps only what is selected.
 public sealed partial class ScheduleView : System.Windows.Controls.UserControl
 {
-    private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromSeconds(30) };
     private readonly Dictionary<Guid, Guid> _activePolicy = [];
     private readonly Dictionary<Guid, PolicyRow> _policyRows = [];
     private bool _inspectorCollapsed;
@@ -58,13 +57,9 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         CommandManager.AddPreviewExecutedHandler(_timeEditor, (_, e) => e.Handled =
             e.Command == ApplicationCommands.Paste || e.Command == ApplicationCommands.Cut);
         PreviewMouseLeftButtonDown += ScheduleView_PreviewMouseLeftButtonDown;
-        _tick.Tick += (_, _) => Refresh();
         IsVisibleChanged += (_, _) => {
             if (IsVisible) {
                 Refresh();
-                _tick.Start();
-            } else {
-                _tick.Stop();
             }
         };
         Timeline.EmptyClicked += Timeline_EmptyClicked;
@@ -74,6 +69,7 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         Timeline.PinDoubleClicked += Timeline_PinDoubleClicked;
     }
 
+    // The host refreshes the sidebar and this page together, also on its schedule clock tick.
     internal event EventHandler? PoliciesChanged;
 
     // The shared-times hint is closed once for every configuration; the file under the config folder remembers it.
@@ -506,7 +502,6 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         } catch (Exception exception) {
             _editFailed(operation, exception);
         }
-        Refresh();
         PoliciesChanged?.Invoke(this, EventArgs.Empty);
     }
 
