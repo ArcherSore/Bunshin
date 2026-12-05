@@ -43,6 +43,11 @@ public partial class MainWindow
             _settings.TrySaveCollapsedConfigurationGroups(_collapsedConfigurationGroups);
             RefreshSidebarSchedule();
         };
+        list.DropRequested += (_, request) => DropSidebarConfiguration(request.Id, request.GroupId, request.Position);
+        list.GroupMoveRequested += (_, request) => {
+            if (TaskPlanEditor.CanChangeConfiguration()) TaskPlanEditor.MoveConfigurationGroup(request.Id, request.Position);
+        };
+        list.GroupAddRequested += (_, id) => AddConfigurationToSidebarGroup(id);
         list.GroupMenuRequested += (_, request) => OpenConfigurationGroupMenu(request.Id, request.Anchor);
         Sidebar.NewGroupRequested += (_, _) => CreateSidebarGroup(null);
         Sidebar.NewConfigurationRequested += (_, anchor) => OpenNewConfigurationMenu(anchor);
@@ -88,10 +93,12 @@ public partial class MainWindow
         return SidebarConfigurations(project).Select(c => c.Id).Where(id => !members.Contains(id));
     }
 
-    private void PrependUngrouped(IReadOnlyList<Guid> ids)
+    private void PlaceUngrouped(IReadOnlyList<Guid> ids, int position = 0)
     {
         if (ids.Count == 0) return;
-        _sidebarConfigurationOrder = [.. ids, .. UngroupedSidebarOrder(_projectPlan!).Where(id => !ids.Contains(id))];
+        var order = UngroupedSidebarOrder(_projectPlan!).Where(id => !ids.Contains(id)).ToList();
+        order.InsertRange(position, ids);
+        _sidebarConfigurationOrder = order;
         _settings.TrySaveSidebarConfigurationOrder(_sidebarConfigurationOrder);
         RefreshSidebarSchedule();
     }
@@ -108,21 +115,44 @@ public partial class MainWindow
         }
     }
 
-    private void MoveConfigurationToSidebarGroup(Guid id, Guid? target)
+    private void MoveConfigurationToSidebarGroup(Guid id, Guid? target, int? position = null)
     {
-        if (!TaskPlanEditor.MoveConfigurationToGroup(id, target)) return;
+        if (!TaskPlanEditor.MoveConfigurationToGroup(id, target, position)) return;
         if (target is { } group) {
             if (Sidebar.IsCollapsed) {
                 ShowSidebar(collapsed: false);
             }
-            if (_collapsedConfigurationGroups.Remove(group)) {
-                _settings.TrySaveCollapsedConfigurationGroups(_collapsedConfigurationGroups);
-                RefreshSidebarSchedule();
-            }
+            ExpandSidebarGroup(group);
         } else {
-            PrependUngrouped([id]);
+            PlaceUngrouped([id], position ?? 0);
         }
         Sidebar.ConfigurationList.RevealConfiguration(id);
+    }
+
+    private void ExpandSidebarGroup(Guid group)
+    {
+        if (_collapsedConfigurationGroups.Remove(group)) {
+            _settings.TrySaveCollapsedConfigurationGroups(_collapsedConfigurationGroups);
+            RefreshSidebarSchedule();
+        }
+    }
+
+    private void DropSidebarConfiguration(Guid id, Guid? group, int position)
+    {
+        if (_projectPlan is not { } project || !TaskPlanEditor.CanChangeConfiguration()) return;
+        if (group is null && !project.ConfigurationGroups.Any(g => g.MemberIds.Contains(id))) {
+            MoveSidebarConfiguration(id, position);
+        } else {
+            MoveConfigurationToSidebarGroup(id, group, position);
+        }
+    }
+
+    private void AddConfigurationToSidebarGroup(Guid group)
+    {
+        if (!TaskPlanEditor.CreateEmptyConfiguration(group)) return;
+        ExpandSidebarGroup(group);
+        ShowNewConfiguration(true);
+        Sidebar.ConfigurationList.RevealConfiguration(_projectPlan!.ActiveConfigurationId);
     }
 
     private void OpenNewConfigurationMenu(WpfButton anchor)
@@ -238,7 +268,7 @@ public partial class MainWindow
         menu.Items.Add(rename);
         menu.Items.Add(new Separator());
         var delete = menu.Item("删除组", Symbol.Delete16, action: () => {
-            if (TaskPlanEditor.DeleteConfigurationGroup(id)) PrependUngrouped(group.MemberIds);
+            if (TaskPlanEditor.DeleteConfigurationGroup(id)) PlaceUngrouped(group.MemberIds);
         }, destructive: true);
         delete.Name = "DeleteConfigurationGroupMenuItem";
         menu.Items.Add(delete);
