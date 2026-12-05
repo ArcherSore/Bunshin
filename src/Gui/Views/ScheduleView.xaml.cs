@@ -27,7 +27,6 @@ internal sealed record ScheduleScopeOption(string Header, string? Note, IReadOnl
 // Policies are saved through ProjectPlanModule as soon as they change; this view keeps only what is selected.
 public sealed partial class ScheduleView : System.Windows.Controls.UserControl
 {
-    private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromSeconds(30) };
     private readonly Dictionary<Guid, Guid> _activePolicy = [];
     private readonly Dictionary<Guid, PolicyRow> _policyRows = [];
     private bool _inspectorCollapsed;
@@ -58,13 +57,9 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         CommandManager.AddPreviewExecutedHandler(_timeEditor, (_, e) => e.Handled =
             e.Command == ApplicationCommands.Paste || e.Command == ApplicationCommands.Cut);
         PreviewMouseLeftButtonDown += ScheduleView_PreviewMouseLeftButtonDown;
-        _tick.Tick += (_, _) => Refresh();
         IsVisibleChanged += (_, _) => {
             if (IsVisible) {
                 Refresh();
-                _tick.Start();
-            } else {
-                _tick.Stop();
             }
         };
         Timeline.EmptyClicked += Timeline_EmptyClicked;
@@ -74,6 +69,7 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         Timeline.PinDoubleClicked += Timeline_PinDoubleClicked;
     }
 
+    // The host refreshes the sidebar and this page together, also on its schedule clock tick.
     internal event EventHandler? PoliciesChanged;
 
     // The shared-times hint is closed once for every configuration; the file under the config folder remembers it.
@@ -210,12 +206,12 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
                     : policy == active ? TimelinePinRole.Active : TimelinePinRole.Sibling;
                 foreach (var day in policy.Days) {
                     foreach (var time in policy.Times) {
-                        var winner = policy.Enabled ? _preview!.WinnerAt(day, time) : null;
+                        var winner = policy.Enabled ? _preview!.SkippedFor(target, day, time) : null;
                         var tip = (role == TimelinePinRole.Other
                                 ? $"{target.Name}{(target.IsGroup ? "（组）" : "")} · " : string.Empty)
                             + $"{policy.Name} {SchedulePreview.TimeText(time)}"
                             + (policy.Enabled ? "" : "（已停用）")
-                            + (winner is null || winner.Id == target.Id ? "" : $"\n与「{winner.Name}」同时到点，将跳过")
+                            + (winner is null ? "" : $"\n与「{winner.Name}」同时到点，将跳过")
                             + (role == TimelinePinRole.Active ? "\n拖动调整 · 双击删除" : "");
                         pins.Add(new(target.Id, policy.Id, day, time, role, policy.Enabled, offset, tip));
                     }
@@ -506,7 +502,6 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         } catch (Exception exception) {
             _editFailed(operation, exception);
         }
-        Refresh();
         PoliciesChanged?.Invoke(this, EventArgs.Empty);
     }
 
