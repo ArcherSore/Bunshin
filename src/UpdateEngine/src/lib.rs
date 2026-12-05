@@ -56,7 +56,6 @@ struct Request
     installation: String,
     #[serde(default)]
     channel: Channel,
-    #[serde(default)]
     cdk: Option<String>,
 }
 
@@ -71,39 +70,25 @@ struct Project
 {
     name: String,
     version: String,
-    #[serde(default)]
     github: Option<String>,
-    #[serde(default)]
     mirrorchyan_rid: Option<String>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    mirrorchyan_multiplatform: Option<bool>,
 }
 
 #[derive(Deserialize)]
 struct MirrorChyanResponse
 {
     code: i64,
-    #[serde(default)]
-    msg: Option<String>,
-    #[serde(default)]
     data: Option<MirrorChyanData>,
 }
 
 #[derive(Deserialize)]
 struct MirrorChyanData
 {
-    #[serde(default)]
     version_name: Option<String>,
-    #[serde(default)]
     release_note: Option<String>,
-    #[serde(default)]
     cdk_expired_time: Option<i64>,
-    #[serde(default)]
     url: Option<String>,
-    #[serde(default)]
     sha256: Option<String>,
-    #[serde(default)]
     filesize: Option<u64>,
 }
 
@@ -123,12 +108,22 @@ impl MirrorChyanData
         let url = Url::parse(self.url.as_deref()?.trim()).ok()?;
         let sha256 = self.sha256.as_deref()?.trim();
         let size = self.filesize?;
-        if !https_download(&url) || sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_hexdigit())
-            || size == 0 || size > i64::MAX as u64 {
+        if !https_download(&url) || !is_sha256_hex(sha256) || size == 0 || size > i64::MAX as u64 {
             return None;
         }
         Some(MirrorChyanPackage { url: url.into(), size, sha256: sha256.to_ascii_lowercase() })
     }
+}
+
+fn is_sha256_hex(value: &str) -> bool
+{
+    value.len() == 64 && value.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Trim an optional string and treat blank as absent.
+fn non_blank(value: Option<&str>) -> Option<&str>
+{
+    value.map(str::trim).filter(|s| !s.is_empty())
 }
 
 fn https_download(url: &Url) -> bool
@@ -232,8 +227,8 @@ fn check(
     let project: Project = serde_json::from_str(source.trim_start_matches('\u{feff}'))
         .map_err(|_| invalid_source())?;
     let current = Version::parse(&project.version).ok_or_else(invalid_source)?;
-    let cdk = request.cdk.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let rid = match project.mirrorchyan_rid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let cdk = non_blank(request.cdk.as_deref());
+    let rid = match non_blank(project.mirrorchyan_rid.as_deref()) {
         Some(value) => Some(valid_rid(value).ok_or_else(invalid_source)?),
         None => None,
     };
@@ -250,23 +245,20 @@ fn check_result(
     current_version: &str, source: &str, update: Option<Value>, warning: Option<String>, cdk_status: CdkStatus,
 ) -> Value
 {
-    let mut object = serde_json::Map::new();
-    object.insert("protocolVersion".to_owned(), json!(1));
-    object.insert("type".to_owned(), json!("result"));
-    object.insert("operation".to_owned(), json!("check"));
-    object.insert("currentVersion".to_owned(), json!(current_version));
-    object.insert("source".to_owned(), json!(source));
-    object.insert("update".to_owned(), update.unwrap_or(Value::Null));
+    let mut result = json!({
+        "protocolVersion": 1, "type": "result", "operation": "check",
+        "currentVersion": current_version, "source": source, "update": update
+    });
     if let Some(warning) = warning.filter(|text| !text.is_empty()) {
-        object.insert("warning".to_owned(), json!(warning));
+        result["warning"] = json!(warning);
     }
     if let Some(seconds) = cdk_status.expires_at_unix_utc {
-        object.insert("cdkExpiresAtUnixUtc".to_owned(), json!(seconds));
+        result["cdkExpiresAtUnixUtc"] = json!(seconds);
     }
     if cdk_status.expired {
-        object.insert("cdkExpired".to_owned(), json!(true));
+        result["cdkExpired"] = json!(true);
     }
-    Value::Object(object)
+    result
 }
 
 fn update_version_label(update: Option<&Value>) -> &str
@@ -301,32 +293,6 @@ fn mirrorchyan_url(host: &str, rid: &str, channel: Channel, cdk: Option<&str>) -
     url.into()
 }
 
-fn sanitize_log_detail(detail: &str) -> String
-{
-    let trimmed = detail.trim();
-    if let Some(rest) = trimmed.strip_prefix("curl(")
-        && let Some(end) = rest.find(')')
-        && !rest[..end].is_empty()
-        && rest[..end].bytes().all(|b| b.is_ascii_digit()) {
-        return format!("curl({})", &rest[..end]);
-    }
-    if let Some(code) = trimmed.strip_prefix("http=")
-        && !code.is_empty()
-        && code.bytes().all(|b| b.is_ascii_digit()) {
-        return format!("http={code}");
-    }
-    match trimmed {
-        "oversized_response" => "oversized_response".to_owned(),
-        "non_json_response" => "non_json_response".to_owned(),
-        "check timeout exceeded" | "timeout" => "timeout".to_owned(),
-        _ if trimmed.contains("HTTPS") => "https_required".to_owned(),
-        _ if trimmed.contains("大小限制") => "oversized_response".to_owned(),
-        _ if trimmed.contains("UTF-8") => "invalid_utf8".to_owned(),
-        _ if trimmed.contains("请求地址无效") => "invalid_url".to_owned(),
-        _ => "transport_error".to_owned(),
-    }
-}
-
 fn fetch_mirrorchyan(
     operation: &str, rid: &str, channel: Channel, cdk: Option<&str>,
     fetch_http: &mut impl FnMut(&str) -> Result<HttpResponse, String>, log: &mut dyn FnMut(&str),
@@ -338,14 +304,10 @@ fn fetch_mirrorchyan(
         let http = match fetch_http(&url) {
             Ok(response) => response,
             Err(err) => {
-                log(&format!("{operation} host={host} error={}", sanitize_log_detail(&err)));
+                log(&format!("{operation} host={host} error={}", err));
                 continue;
             }
         };
-        if http.body.len() as u64 > MAX_RELEASE_BYTES {
-            log(&format!("{operation} host={host} http={} error=oversized_response", http.status));
-            continue;
-        }
         let parsed: MirrorChyanResponse = match serde_json::from_str(&http.body) {
             Ok(parsed) => parsed,
             Err(_) => {
@@ -367,41 +329,7 @@ fn fetch_mirrorchyan(
     last_response
 }
 
-fn sanitize_server_msg(msg: &str, cdk: Option<&str>) -> Option<String>
-{
-    let trimmed = msg.trim();
-    if trimmed.is_empty() || trimmed.len() > 80 || trimmed.chars().any(char::is_control) {
-        return None;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    for forbidden in ["://", "?", "&", "=", "/", "\\", "http:", "https:"] {
-        if lower.contains(forbidden) {
-            return None;
-        }
-    }
-    for keyword in ["cdk", "token", "secret", "sig", "sign", "signature", "password", "bearer", "authorization"] {
-        if lower.contains(keyword) {
-            return None;
-        }
-    }
-    if let Some(secret) = cdk.map(str::trim).filter(|s| !s.is_empty()) {
-        if lower.contains(&secret.to_ascii_lowercase()) {
-            return None;
-        }
-        let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
-        if !encoded.is_empty() && lower.contains(&encoded.to_ascii_lowercase()) {
-            return None;
-        }
-        for segment in secret.split(|c: char| !c.is_ascii_alphanumeric()) {
-            if segment.len() >= 4 && lower.contains(&segment.to_ascii_lowercase()) {
-                return None;
-            }
-        }
-    }
-    Some(trimmed.to_owned())
-}
-
-fn mirrorchyan_error_message(code: i64, msg: Option<&str>, cdk: Option<&str>) -> String
+fn mirrorchyan_error_message(code: i64) -> String
 {
     match code {
         1001 => "参数不正确，请检查配置".to_owned(),
@@ -416,10 +344,7 @@ fn mirrorchyan_error_message(code: i64, msg: Option<&str>, cdk: Option<&str>) ->
         8004 => "更新通道参数错误".to_owned(),
         1 => "服务异常，请稍后重试".to_owned(),
         c if c < 0 => "服务器错误，请联系技术支持".to_owned(),
-        other => match msg.and_then(|value| sanitize_server_msg(value, cdk)) {
-            Some(detail) => format!("未知错误 ({other}): {detail}"),
-            None => format!("未知错误 ({other})"),
-        },
+        other => format!("未知错误 ({other})"),
     }
 }
 
@@ -454,9 +379,6 @@ fn fetch_github_same_tag(
     }
     if !(200..300).contains(&response.status) {
         return TagLookup::Unreachable(format!("http={}", response.status));
-    }
-    if response.body.len() as u64 > MAX_RELEASE_BYTES {
-        return TagLookup::Unreachable("oversized_response".to_owned());
     }
     let release: Release = match serde_json::from_str(&response.body) {
         Ok(release) => release,
@@ -507,7 +429,7 @@ fn check_mirrorchyan(
             project, current, channel, "request_failed", None, None, CdkStatus::default(), fetch_http, log,
         );
     };
-    let warning = (parsed.code != 0).then(|| mirrorchyan_error_message(parsed.code, parsed.msg.as_deref(), cdk));
+    let warning = (parsed.code != 0).then(|| mirrorchyan_error_message(parsed.code));
     let cdk_status = CdkStatus::from_response(&parsed, cdk);
     if parsed.code == 8001 {
         return fallback_github_check(
@@ -569,7 +491,7 @@ fn check_mirrorchyan(
         }
         TagLookup::Unreachable(detail) => {
             log(&format!("check source=mirrorchyan fallback=no_download reason=github_unreachable detail={} target={version_name}",
-                sanitize_log_detail(&detail)));
+                detail));
             Ok(check_result(
                 &project.version, "mirrorchyan", Some(mirrorchyan_no_download_update(version_name, release_note)),
                 warning, cdk_status,
@@ -617,7 +539,7 @@ fn fetch_github_ok(
 ) -> Result<String, CheckError>
 {
     let response = fetch_http(url).map_err(|err| {
-        log(&format!("check host=api.github.com error={}", sanitize_log_detail(&err)));
+        log(&format!("check host=api.github.com error={}", err));
         ("network_error", "检查更新失败，请稍后重试。".to_owned())
     })?;
     if !(200..300).contains(&response.status) {
@@ -635,9 +557,6 @@ fn check_stable(
     let release_json = fetch_github_ok(
         &format!("https://api.github.com/repos/{repository}/releases/latest"), fetch_http, log)?;
     let invalid_release = || ("invalid_release", "GitHub Release 更新信息无效。".to_owned());
-    if release_json.len() as u64 > MAX_RELEASE_BYTES {
-        return Err(invalid_release());
-    }
     let release: Release = serde_json::from_str(&release_json).map_err(|_| invalid_release())?;
     if release.draft || release.prerelease {
         return Ok(None);
@@ -662,9 +581,6 @@ fn check_beta(
     for page in 1..=MAX_RELEASE_PAGES {
         let url = format!("https://api.github.com/repos/{repository}/releases?per_page={RELEASES_PER_PAGE}&page={page}");
         let release_json = fetch_github_ok(&url, fetch_http, log)?;
-        if release_json.len() as u64 > MAX_RELEASE_BYTES {
-            return Err(invalid_release());
-        }
         let releases: Vec<Release> = serde_json::from_str(&release_json).map_err(|_| invalid_release())?;
         let count = releases.len();
         for release in releases {
@@ -706,7 +622,7 @@ fn build_update(repository: &str, project_name: &str, release: &Release) -> Resu
     let digest = asset.digest.strip_prefix("sha256:").ok_or_else(|| {
         ("invalid_release", "更新包缺少有效的 SHA256 摘要。".to_owned())
     })?;
-    if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if !is_sha256_hex(digest) {
         return Err(("invalid_release", "更新包缺少有效的 SHA256 摘要。".to_owned()));
     }
     let download = Url::parse(&asset.browser_download_url).map_err(|_| invalid_release())?;

@@ -171,13 +171,12 @@ public partial class MainWindow
         RefreshUpdateNotes();
         UpdateUpdaterControls();
         _settings.CheckUpdate.Status = "正在检查更新…";
-        var hasRid = HasMirrorChyanRid;
-        var cdk = hasRid && _settings.MirrorChyanCdkValue.Length > 0 ? _settings.MirrorChyanCdkValue : null;
+        var cdk = CurrentCdk;
         var checkCdkRevision = _cdkRevision;
         try {
             using var scope = _logger.Scope("检查更新");
             var result = LogCheckResult(
-                await _checkForUpdate(_settings.SelectedUpdateChannel, cdk, _updateCancellation.Token), cdk);
+                await _checkForUpdate(_settings.SelectedUpdateChannel, cdk, _updateCancellation.Token));
             if (_exitInProgress) {
                 _updateCheckState = UpdateCheckState.Idle;
                 return;
@@ -195,11 +194,11 @@ public partial class MainWindow
             _logger.Debug("退出时取消了检查更新。");
             _updateCheckState = UpdateCheckState.Idle;
         } catch (Exception exception) {
-            var scrubbedMessage = LogCheckFailure(exception, cdk);
+            _logger.Warn($"检查更新失败{EngineDiagnostics(exception)}", exception);
             _updateCheckState = UpdateCheckState.CheckFailed;
             if (!_exitInProgress) {
                 _settings.CheckUpdate.Status = exception is IOException or InvalidDataException
-                    ? scrubbedMessage : "检查更新失败，请确认 Update Engine 可运行后重试。";
+                    ? exception.Message : "检查更新失败，请确认 Update Engine 可运行后重试。";
             }
         } finally {
             _updateCancellation.Dispose();
@@ -209,20 +208,16 @@ public partial class MainWindow
         }
     }
 
-    // Logs a finished check and returns it with the Engine's text scrubbed of the CDK.
-    private EngineCheckResult LogCheckResult(EngineCheckResult result, string? cdk)
+    private EngineCheckResult LogCheckResult(EngineCheckResult result)
     {
-        var warning = result.Warning is null ? null : UpdateEngineClient.ScrubSensitiveText(result.Warning, cdk);
-        var diagnostics = result.Diagnostics is null
-            ? null : UpdateEngineClient.ScrubSensitiveText(result.Diagnostics, cdk);
         _logger.Info($"检查更新完成{AppLogger.Field("current", result.CurrentVersion)}"
             + AppLogger.Field("target", result.Update?.Version)
             + AppLogger.Field("source", FormatUpdateSource(result.Source))
             + AppLogger.Field("download", result.Update is null ? null
                 : result.Update.Descriptor is { Length: > 0 } ? "available" : "unavailable")
-            + AppLogger.Field("warning", warning)
-            + AppLogger.Field("engine", diagnostics));
-        return result with { Warning = warning, Diagnostics = diagnostics };
+            + AppLogger.Field("warning", result.Warning)
+            + AppLogger.Field("engine", result.Diagnostics));
+        return result;
     }
 
     // Shows the CDK warning and expiry only when the check used the CDK saved now; otherwise drops the warning.
@@ -236,21 +231,6 @@ public partial class MainWindow
         _settings.MirrorChyanCdk.Status = HasMirrorChyanRid ? (result.Warning ?? "") : "";
         RefreshCdkExpiryDisplay();
         return result;
-    }
-
-    // Logs a failed check without the CDK and returns the scrubbed message.
-    private string LogCheckFailure(Exception exception, string? cdk)
-    {
-        var scrubbedMessage = UpdateEngineClient.ScrubSensitiveText(exception.Message, cdk);
-        var scrubbedDiagnostics = UpdateEngineClient.Diagnostics(exception) is { } diagnostics
-            ? UpdateEngineClient.ScrubSensitiveText(diagnostics, cdk) : null;
-        if (!string.Equals(scrubbedMessage, exception.Message, StringComparison.Ordinal)) {
-            _logger.Warn($"检查更新失败{AppLogger.Field("engine", scrubbedDiagnostics)}"
-                + $" ({exception.GetType().Name}: {scrubbedMessage})");
-        } else {
-            _logger.Warn($"检查更新失败{AppLogger.Field("engine", scrubbedDiagnostics)}", exception);
-        }
-        return scrubbedMessage;
     }
 
     private string? CurrentCdk =>
@@ -430,8 +410,7 @@ public partial class MainWindow
             var prepared = await _prepareUpdate(
                 descriptor, _settings.SelectedUpdateChannel, cdk, progress, cancellation);
             var source = AppLogger.Field("source", FormatUpdateSource(prepared.Source))
-                + AppLogger.Field("reason", prepared.Reason is null ? null
-                    : UpdateEngineClient.ScrubSensitiveText(prepared.Reason, cdk));
+                + AppLogger.Field("reason", prepared.Reason);
             if (prepared.UpToDate) {
                 // The source's latest version is not newer than this one; nothing was downloaded.
                 _logger.Info($"准备更新时已是最新版本{target}{source}");
@@ -479,7 +458,7 @@ public partial class MainWindow
         UpdateUpdaterControls();
         try {
             var result = ApplyCdkCheckResult(LogCheckResult(
-                await _checkForUpdate(_settings.SelectedUpdateChannel, cdk, operation.Token), cdk), checkCdkRevision);
+                await _checkForUpdate(_settings.SelectedUpdateChannel, cdk, operation.Token)), checkCdkRevision);
             if (_exitInProgress) {
                 return null;
             }
@@ -496,7 +475,7 @@ public partial class MainWindow
             _updateOperationStatus = "已取消，可重新下载。";
             return null;
         } catch (Exception exception) {
-            LogCheckFailure(exception, cdk);
+            _logger.Warn($"检查更新失败{EngineDiagnostics(exception)}", exception);
             _switchReason = SwitchFallbackReason;
             return _exitInProgress ? null : descriptor;
         } finally {
@@ -593,39 +572,26 @@ public partial class MainWindow
     internal static (bool Visible, string Text, SettingsValueTone Tone, TimeSpan? NextRefresh) FormatCdkExpiry(
         DateTimeOffset? expiresAtUtc, bool expired, DateTimeOffset nowUtc)
     {
-        if (expired) {
-            return (true, "CDK 已过期，请续费后重试", SettingsValueTone.Error, null);
-        }
-        if (expiresAtUtc is null) {
+        if (!expired && expiresAtUtc is null) {
             return (false, "", SettingsValueTone.Muted, null);
         }
-        var delta = expiresAtUtc.Value - nowUtc;
+        var delta = (expiresAtUtc ?? nowUtc) - nowUtc;
         var remaining = (long)Math.Floor(delta.TotalSeconds);
-        if (remaining <= 0) {
+        if (expired || remaining <= 0) {
             return (true, "CDK 已过期，请续费后重试", SettingsValueTone.Error, null);
         }
+        var (unitSeconds, unit, tone) = remaining switch {
+            >= 86400 => (86400L, "天", SettingsValueTone.Success),
+            >= 3600 => (3600L, "小时", SettingsValueTone.Warning),
+            >= 120 => (60L, "分钟", SettingsValueTone.Warning),
+            _ => (1L, "秒", SettingsValueTone.Warning)
+        };
+        var count = remaining / unitSeconds;
         // Re-check at the next displayed unit boundary, capped at 1 minute so clock/sleep jumps stay accurate.
-        static TimeSpan NextRefreshAfter(TimeSpan delta, long boundarySeconds)
-        {
-            var untilBoundary = delta - TimeSpan.FromSeconds(boundarySeconds) + TimeSpan.FromMilliseconds(1);
-            if (untilBoundary < TimeSpan.FromMilliseconds(1)) {
-                untilBoundary = TimeSpan.FromMilliseconds(1);
-            }
-            return untilBoundary > TimeSpan.FromMinutes(1) ? TimeSpan.FromMinutes(1) : untilBoundary;
-        }
-        if (remaining >= 86400) {
-            var days = remaining / 86400;
-            return (true, $"CDK 还有 {days} 天过期", SettingsValueTone.Success, NextRefreshAfter(delta, days * 86400));
-        }
-        if (remaining >= 3600) {
-            var hours = remaining / 3600;
-            return (true, $"CDK 还有 {hours} 小时过期", SettingsValueTone.Warning, NextRefreshAfter(delta, hours * 3600));
-        }
-        if (remaining >= 120) {
-            var minutes = remaining / 60;
-            return (true, $"CDK 还有 {minutes} 分钟过期", SettingsValueTone.Warning, NextRefreshAfter(delta, minutes * 60));
-        }
-        return (true, $"CDK 还有 {remaining} 秒过期", SettingsValueTone.Warning, NextRefreshAfter(delta, remaining));
+        var untilBoundary = delta - TimeSpan.FromSeconds(count * unitSeconds) + TimeSpan.FromMilliseconds(1);
+        var nextRefresh = untilBoundary < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1)
+            : untilBoundary > TimeSpan.FromMinutes(1) ? TimeSpan.FromMinutes(1) : untilBoundary;
+        return (true, $"CDK 还有 {count} {unit}过期", tone, nextRefresh);
     }
 
     private void RefreshCdkExpiryDisplay()

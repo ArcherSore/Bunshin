@@ -1,6 +1,6 @@
 use crate::{
     Channel, HttpResponse, MAX_MESSAGE_BYTES, MirrorChyanData, Project, TagLookup, error, fetch_github_same_tag,
-    fetch_mirrorchyan, files, mirrorchyan_error_message, repository, sanitize_log_detail, valid_rid, version::Version,
+    fetch_mirrorchyan, files, mirrorchyan_error_message, repository, valid_rid, version::Version,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,7 +22,6 @@ struct Request
     descriptor: String,
     #[serde(default)]
     channel: Channel,
-    #[serde(default)]
     cdk: Option<String>,
 }
 
@@ -122,11 +121,11 @@ fn run(
     let mut package = match candidate {
         Candidate::GitHub(descriptor) => github_candidate(&project, &current, descriptor).ok_or_else(stale)?,
         Candidate::MirrorChyan(candidate) => {
-            let rid = project.mirrorchyan_rid.as_deref().map(str::trim).and_then(valid_rid);
+            let rid = crate::non_blank(project.mirrorchyan_rid.as_deref()).and_then(valid_rid);
             let (Some(rid), 1, Some(_)) = (rid, candidate.schema, Version::parse(&candidate.tag)) else {
                 return Err(stale());
             };
-            let cdk = request.cdk.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let cdk = crate::non_blank(request.cdk.as_deref());
             match mirrorchyan_plan(&project, rid, &current, request.channel, cdk, &candidate.tag, &mut fetch, log)? {
                 Plan::UpToDate => {
                     return Ok(json!({"protocolVersion":1,"type":"result","operation":"prepare",
@@ -236,7 +235,7 @@ fn github_candidate(project: &Project, current: &Version, descriptor: Descriptor
         && target > *current
         && descriptor.name == crate::package_name(&project.name, &descriptor.tag)
         && descriptor.size != 0 && descriptor.size <= i64::MAX as u64
-        && descriptor.sha256.len() == 64 && descriptor.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        && crate::is_sha256_hex(&descriptor.sha256)
         && crate::https_download(&url);
     valid.then(|| Package { source: GITHUB, tag: descriptor.tag, url: descriptor.download_url, size: descriptor.size,
         sha256: descriptor.sha256.to_ascii_lowercase(), notes: None, reason: None })
@@ -270,7 +269,7 @@ fn mirrorchyan_plan(
     let (reason, log_reason) = match response.code {
         0 if latest.is_none() => ("Mirror酱 未提供有效的版本号".to_owned(), "unparseable_version"),
         0 => ("Mirror酱 未提供下载链接".to_owned(), "missing_download"),
-        code => (mirrorchyan_error_message(code, response.msg.as_deref(), cdk), "mirrorchyan_error"),
+        code => (mirrorchyan_error_message(code), "mirrorchyan_error"),
     };
     log(&format!("prepare fallback=github reason={log_reason} mirrorchyan_code={}", response.code));
     // A newer version Mirror酱 named is the one to download; without one the checked candidate stands.
@@ -301,7 +300,7 @@ fn github_package(
             Err(format!("{reason}，且 GitHub 上没有 {tag} 的更新包。"))
         }
         TagLookup::Unreachable(detail) => {
-            log(&format!("prepare host=api.github.com error={}", sanitize_log_detail(&detail)));
+            log(&format!("prepare host=api.github.com error={}", detail));
             Err(format!("{reason}，且 GitHub 暂时无法访问，请稍后重试。"))
         }
     }

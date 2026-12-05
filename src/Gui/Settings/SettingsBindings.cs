@@ -186,14 +186,12 @@ internal sealed class SettingsMaskedInput(
         if (string.Equals(next, _value, StringComparison.Ordinal)) {
             return false;
         }
-        var previous = _value;
         try {
             persist(next);
             _value = next;
             Status = "";
             Raise(nameof(Value));
         } catch (Exception) {
-            _value = previous;
             Status = "无法保存设置，已恢复原值，请重试。";
             Raise(nameof(Value));
             return false;

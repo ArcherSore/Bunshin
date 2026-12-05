@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
 
 namespace Updates;
 
@@ -22,7 +21,7 @@ public sealed record EnginePrepareResult(string? Reference, string? Version = nu
     public bool UpToDate => Reference is null;
 }
 
-public sealed partial class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout = null)
+public sealed class UpdateEngineClient(ProcessStartInfo start, TimeSpan? timeout = null)
 {
     // The Engine's file name in the package; UpdateEngine/Cargo.toml and the package scripts must agree.
     public const string FileName = "update-engine.exe";
@@ -36,31 +35,8 @@ public sealed partial class UpdateEngineClient(ProcessStartInfo start, TimeSpan?
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
-    [GeneratedRegex(@"https?://[^\s""'<>]+?\?[^\s""'<>]+|[^\s""'<>/?]+\?[^\s""'<>]*=[^\s""'<>]*",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex QueryUrlPattern();
-
     // What the Engine left behind when an operation failed, for the log only: Message stays what the user is shown.
     public static string? Diagnostics(Exception exception) => exception.Data[DiagnosticsKey] as string;
-
-    // Defense-in-depth scrubbing so a CDK or signed URL can never reach GUI logs, error text or diagnostic bundles.
-    public static string ScrubSensitiveText(string text, string? cdk = null)
-    {
-        if (string.IsNullOrEmpty(text)) {
-            return text;
-        }
-        var scrubbed = QueryUrlPattern().Replace(text, "[redacted-url]");
-        var secret = NormalizeCdk(cdk);
-        if (secret is null) {
-            return scrubbed;
-        }
-        scrubbed = scrubbed.Replace(secret, "[redacted]", StringComparison.OrdinalIgnoreCase);
-        var encoded = Uri.EscapeDataString(secret);
-        if (encoded.Length > 0 && !string.Equals(encoded, secret, StringComparison.OrdinalIgnoreCase)) {
-            scrubbed = scrubbed.Replace(encoded, "[redacted]", StringComparison.OrdinalIgnoreCase);
-        }
-        return scrubbed;
-    }
 
     public async Task<EngineCheckResult> CheckAsync(
         string installation, UpdateChannel channel, CancellationToken cancellation, string? cdk = null)
@@ -69,7 +45,7 @@ public sealed partial class UpdateEngineClient(ProcessStartInfo start, TimeSpan?
         var (result, stderr) = await RunAsync(new {
             protocolVersion = 1, operation = "check", installation = Path.GetFullPath(installation),
             channel = ChannelValue(channel), cdk = secret
-        }, "check", null, secret, cancellation);
+        }, "check", null, cancellation);
         var update = result.GetProperty("update");
         var warning = OptionalString(result, "warning", allowEmpty: true);
         return new EngineCheckResult(RequiredString(result, "currentVersion"), update.ValueKind == JsonValueKind.Null
@@ -77,7 +53,7 @@ public sealed partial class UpdateEngineClient(ProcessStartInfo start, TimeSpan?
                 OptionalString(update, "descriptor", allowEmpty: false),
                 OptionalString(update, "releaseUrl", allowEmpty: false)),
             OptionalSource(result, "source"),
-            warning is null ? null : ScrubSensitiveText(warning, secret),
+            warning,
             stderr,
             OptionalUnixTimestampUtc(result, "cdkExpiresAtUnixUtc"),
             OptionalBool(result, "cdkExpired"));
@@ -90,16 +66,14 @@ public sealed partial class UpdateEngineClient(ProcessStartInfo start, TimeSpan?
         var (result, _) = await RunAsync(new {
             protocolVersion = 1, operation = "prepare", installation = Path.GetFullPath(installation),
             descriptor, channel = ChannelValue(channel), cdk = secret
-        }, "prepare", progress, secret, cancellation);
+        }, "prepare", progress, cancellation);
         return RequiredString(result, "status") switch {
             "upToDate" => new EnginePrepareResult(null, Source: OptionalSource(result, "source")),
             "prepared" => new EnginePrepareResult(RequiredString(result, "reference"), RequiredString(result, "version"),
-                OptionalNotes(result), RequiredSource(result), Scrub(OptionalString(result, "reason", true), secret)),
+                OptionalNotes(result), RequiredSource(result), OptionalString(result, "reason", true)),
             _ => throw new InvalidDataException("Update Engine 返回了不完整的消息。")
         };
     }
-
-    private static string? Scrub(string? text, string? secret) => text is null ? null : ScrubSensitiveText(text, secret);
 
     private static UpdateSource RequiredSource(JsonElement root) =>
         OptionalSource(root, "source") ?? throw new InvalidDataException("Update Engine 返回了不完整的消息。");
@@ -125,24 +99,24 @@ public sealed partial class UpdateEngineClient(ProcessStartInfo start, TimeSpan?
     {
         _ = await RunAsync(new {
             protocolVersion = 1, operation = "install", installation = Path.GetFullPath(installation), reference, guiPid
-        }, "install", null, null, cancellation);
+        }, "install", null, cancellation);
     }
 
     private async Task<(JsonElement Result, string? Stderr)> RunAsync(object request, string operation,
-        IProgress<EngineProgress>? progress, string? secret, CancellationToken cancellation)
+        IProgress<EngineProgress>? progress, CancellationToken cancellation)
     {
         var trace = new EngineTrace();
         try {
-            var result = await RunProcessAsync(request, operation, progress, trace, secret, cancellation);
-            return (result, trace.Stderr is null ? null : ScrubSensitiveText(trace.Stderr, secret));
+            var result = await RunProcessAsync(request, operation, progress, trace, cancellation);
+            return (result, trace.Stderr);
         } catch (Exception exception) when (exception is not OperationCanceledException) {
-            exception.Data[DiagnosticsKey] = ScrubSensitiveText(trace.Describe(), secret);
+            exception.Data[DiagnosticsKey] = trace.Describe();
             throw;
         }
     }
 
     private async Task<JsonElement> RunProcessAsync(object request, string operation,
-        IProgress<EngineProgress>? progress, EngineTrace trace, string? secret, CancellationToken cancellation)
+        IProgress<EngineProgress>? progress, EngineTrace trace, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
         using var deadline = new CancellationTokenSource(timeout ?? operation switch {
@@ -197,7 +171,7 @@ public sealed partial class UpdateEngineClient(ProcessStartInfo start, TimeSpan?
                     var phase = RequiredString(message, "phase");
                     progress?.Report(phase == "source"
                         ? new EngineProgress(phase, 0, 0, 0, RequiredSource(message), RequiredString(message, "version"),
-                            OptionalNotes(message), Scrub(OptionalString(message, "reason", true), secret))
+                            OptionalNotes(message), OptionalString(message, "reason", true))
                         : new EngineProgress(phase,
                             phase == "download" ? message.GetProperty("bytes").GetInt64() : 0,
                             phase == "download" ? message.GetProperty("total").GetInt64() : 0,
@@ -218,7 +192,7 @@ public sealed partial class UpdateEngineClient(ProcessStartInfo start, TimeSpan?
             if (RequiredString(terminal, "type") == "error") {
                 trace.Code = terminal.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String
                     ? code.GetString() : null;
-                throw new IOException(ScrubSensitiveText(RequiredString(terminal, "message"), secret));
+                throw new IOException(RequiredString(terminal, "message"));
             }
             if (operation == "install" || process.ExitCode != 0 || RequiredString(terminal, "type") != "result"
                 || RequiredString(terminal, "operation") != operation) {

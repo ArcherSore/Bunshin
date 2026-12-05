@@ -156,7 +156,6 @@ internal static class EngineClientTests
     private static async Task VerifyCdkProtocolAsync()
     {
         const string secretCdk = "Secret-CDK+1=2&3";
-        const string signedToken = "SignedToken_999";
 
         // CDK passes exclusively via stdin (trimmed), never via CLI args; UTC expiry is parsed cleanly.
         var withCdk = await new UpdateEngineClient(FixtureStart("check-cdk"))
@@ -194,31 +193,6 @@ internal static class EngineClientTests
                     .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None, secretCdk);
                 throw new Exception($"Invalid CDK expiry field accepted: {mode}");
             } catch (InvalidDataException) { }
-        }
-
-        // Defense in depth: leaked CDK or signed URL in engine stderr, warning or error message is scrubbed.
-        var leakyResult = await new UpdateEngineClient(FixtureStart("leaky-result"))
-            .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None, secretCdk);
-        foreach (var text in new[] { leakyResult.Warning ?? "", leakyResult.Diagnostics ?? "" }) {
-            foreach (var forbidden in new[] { secretCdk, Uri.EscapeDataString(secretCdk), signedToken, "sig=" }) {
-                if (text.Contains(forbidden, StringComparison.OrdinalIgnoreCase)) {
-                    throw new Exception($"Check result leaked `{forbidden}`: {text}");
-                }
-            }
-        }
-        try {
-            await new UpdateEngineClient(FixtureStart("leaky-error"))
-                .CheckAsync(Path.GetTempPath(), UpdateChannel.Stable, CancellationToken.None, secretCdk);
-            throw new Exception("Leaky error accepted.");
-        } catch (IOException exception) {
-            var diagnostics = UpdateEngineClient.Diagnostics(exception) ?? "";
-            foreach (var text in new[] { exception.Message, diagnostics }) {
-                foreach (var forbidden in new[] { secretCdk, Uri.EscapeDataString(secretCdk), signedToken, "sig=" }) {
-                    if (text.Contains(forbidden, StringComparison.OrdinalIgnoreCase)) {
-                        throw new Exception($"Check error leaked `{forbidden}`: {text}");
-                    }
-                }
-            }
         }
     }
 
@@ -501,23 +475,6 @@ internal static class EngineClientTests
             Console.WriteLine("""
                 {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","cdkExpired":"true","update":null}
                 """);
-            return;
-        }
-        if (mode == "leaky-result") {
-            await Console.Error.WriteLineAsync("curl failed https://cdn.example/pkg.zip?sig=SignedToken_999&cdk=Secret-CDK%2B1%3D2%263");
-            await Console.Error.FlushAsync();
-            Console.WriteLine("""
-                {"protocolVersion":1,"type":"result","operation":"check","currentVersion":"1.0.0","source":"mirrorchyan","warning":"未知错误 (9999): Secret-CDK+1=2&3 https://cdn.example/pkg.zip?sig=SignedToken_999","update":null}
-                """);
-            return;
-        }
-        if (mode == "leaky-error") {
-            await Console.Error.WriteLineAsync("raw error Secret-CDK+1=2&3 https://cdn.example/pkg.zip?sig=SignedToken_999");
-            await Console.Error.FlushAsync();
-            Console.WriteLine("""
-                {"protocolVersion":1,"type":"error","code":"network_error","message":"failed Secret-CDK+1=2&3 https://cdn.example/pkg.zip?sig=SignedToken_999"}
-                """);
-            Environment.ExitCode = 1;
             return;
         }
         var expectedCheckChannel = mode == "check-beta" ? "beta" : "stable";

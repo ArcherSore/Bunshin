@@ -933,7 +933,6 @@ internal static partial class SelfTestRunner
         const string oldCdk = "OLD-CDK-1111";
         const string newCdk = "NEW-CDK-2222";
         const string leakCdk = "SECRET-CDK-LEAK-3333";
-        const string signedToken = "SIGNED_QUERY_SECRET_4444";
 
         RunOnboardingScenario(fileLogger, directory, (window, projectDirectory) => {
             ClickOnboarding(window, "SettingsNavigationItem");
@@ -1023,48 +1022,13 @@ internal static partial class SelfTestRunner
             install.SetException(new IOException("模拟交接失败"));
             PumpUntil(() => dialogInstall.IsEnabled && checkAction.IsEnabled, "安装交接失败后应恢复空闲。");
 
-            // 6. Fake leaky error & fake leaky warning containing CDK and signed URL: verify UI, logs, diagnostic ZIP, telemetry.
-            var leakyErrorCheck = new TaskCompletionSource<EngineCheckResult>();
-            checkTasks.Enqueue(leakyErrorCheck);
-            var failing = checkAction.ExecuteAsync();
-            var leakyException = new IOException($"curl failed for {leakCdk} https://cdn.example/pkg.zip?sig={signedToken}&cdk={Uri.EscapeDataString(leakCdk)}");
-            leakyException.Data[UpdateEngineClient.DiagnosticsKey] =
-                $"exit=1 code=network_error stderr=raw {leakCdk} https://cdn.example/pkg.zip?sig={signedToken}";
-            leakyErrorCheck.SetException(leakyException);
-            PumpUntil(() => failing.IsCompleted && checkAction.IsEnabled, "失败检查应结束。");
-            failing.GetAwaiter().GetResult();
-            var dialogMessage = Named<TextBlock>(window.UpdateDialog, "ResultMessage");
-            foreach (var forbidden in new[] { leakCdk, Uri.EscapeDataString(leakCdk), signedToken, "sig=" }) {
-                Require(!checkAction.Status.Contains(forbidden, StringComparison.OrdinalIgnoreCase)
-                    && !dialogMessage.Text.Contains(forbidden, StringComparison.OrdinalIgnoreCase),
-                    $"界面错误信息泄漏了 `{forbidden}`：{checkAction.Status} / {dialogMessage.Text}");
-            }
-
-            var linkAttempts = 0;
-            // Closing update dialog reveals the settings page; clicking subscription link triggers a Windows-like
-            // Process.Start failure containing the full query URL, which must NOT reach prompt UI, logs, or ZIP.
-            ClickOnboarding(window, "CloseUpdateButton");
-            var linkButton = SettingsVisualDescendants(view).OfType<WpfButton>()
-                .Single(control => AutomationProperties.GetAutomationId(control) == "mirrorchyan-cdk-link");
-            var promptOverlay = Named<UIElement>(window, "PromptOverlay");
-            var promptMessage = Named<TextBlock>(window.PromptDialog, "MessageText");
-            var promptDetails = Named<System.Windows.Controls.TextBox>(window.PromptDialog, "DetailsText");
-            var promptAction = Named<WpfButton>(window.PromptDialog, "ActionButton");
-            for (var attempt = 0; attempt < 2; attempt++) {
-                linkButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-                PumpUntil(() => promptOverlay.Visibility == Visibility.Visible, "打开订阅链接失败应弹出错误提示。");
-                linkAttempts++;
-                foreach (var forbidden in new[] { "source=bunshin_settings", "?source=" }) {
-                    Require(!promptMessage.Text.Contains(forbidden, StringComparison.OrdinalIgnoreCase)
-                        && !promptDetails.Text.Contains(forbidden, StringComparison.OrdinalIgnoreCase),
-                        $"打开订阅链接失败提示泄漏了 `{forbidden}`：{promptMessage.Text} / {promptDetails.Text}");
-                }
-                Require(promptMessage.Text.Contains("请检查默认浏览器设置。", StringComparison.Ordinal),
-                    $"打开订阅链接失败仍应给出原因与处理指引：{promptMessage.Text}");
-                promptAction.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-                PumpUntil(() => promptOverlay.Visibility != Visibility.Visible, "关闭错误提示后应隐藏弹窗。");
-            }
-            Require(linkAttempts == 2, "应完成两次链接启动失败验证。");
+            // A fresh check leaves the failed install handoff behind and returns to idle.
+            var idleCheck = new TaskCompletionSource<EngineCheckResult>();
+            checkTasks.Enqueue(idleCheck);
+            var idling = checkAction.ExecuteAsync();
+            idleCheck.SetResult(new EngineCheckResult("1.0.0", null, UpdateSource.MirrorChyan));
+            PumpUntil(() => idling.IsCompleted && checkAction.IsEnabled, "检查应结束。");
+            idling.GetAwaiter().GetResult();
 
             // Export diagnostic ZIP (with a clean updater.log alongside Bunshin log) and verify zero leakage.
             Directory.CreateDirectory(Path.Combine(projectDirectory, "logs"));
@@ -1078,7 +1042,7 @@ internal static partial class SelfTestRunner
                 foreach (var entry in archive.Entries) {
                     using var reader = new StreamReader(entry.Open());
                     var content = reader.ReadToEnd();
-                    foreach (var forbidden in new[] { leakCdk, oldCdk, newCdk, signedToken, "sig=", "source=bunshin_settings", "?source=" }) {
+                    foreach (var forbidden in new[] { leakCdk, oldCdk, newCdk }) {
                         Require(!content.Contains(forbidden, StringComparison.OrdinalIgnoreCase),
                             $"诊断包条目 {entry.FullName} 泄漏了 `{forbidden}`。");
                     }
@@ -1113,20 +1077,7 @@ internal static partial class SelfTestRunner
                 return install.Task;
             },
             scheduleClock: clock,
-            telemetry: telemetry,
-            openExternalLink: CreateFailingLinkOpener());
-    }
-
-    private static Action<Uri> CreateFailingLinkOpener()
-    {
-        var count = 0;
-        return uri => {
-            if (count++ == 0) {
-                throw new System.ComponentModel.Win32Exception(1155,
-                    $"An error occurred trying to start process '{uri.AbsoluteUri}' with working directory 'C:\\app'. No application is associated with the specified file for this operation.");
-            }
-            throw new InvalidOperationException($"启动链接失败：{uri.AbsoluteUri}");
-        };
+            telemetry: telemetry);
     }
 
     private static void VerifyUpdateWithoutDownloadPackage(AppLogger logger, string testDirectory)

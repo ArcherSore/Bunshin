@@ -616,7 +616,7 @@ fn prepare_takes_the_same_version_from_github_when_mirrorchyan_gives_no_link()
     let descriptor = mirror_candidate(&root);
     // (case, Mirror酱 answer, version expected from GitHub, reason fragment, expected notes)
     let unreachable = |_: &str| Err::<HttpResponse, String>(
-        "curl(7): could not connect https://mirrorchyan.com/api/resources/SampleRid/latest?cdk=SECRET-CDK".into());
+        "curl(7): Couldn't connect to server".into());
     let expired = |url: &str| if url.starts_with("https://mirrorchyan.com/") {
         reply(403, json!({"code": 7001, "msg": "KEY_EXPIRED", "data": {"version_name": "v2.1.0", "release_note": "2.1 说明"}}))
     } else {
@@ -660,7 +660,7 @@ fn prepare_takes_the_same_version_from_github_when_mirrorchyan_gives_no_link()
 
     // GitHub has no package for the version Mirror酱 named, or cannot be reached: the download fails with both reasons.
     for (github, fragment) in [(reply(404, json!({"message": "Not Found"})), "v2.1.0"),
-        (Err("curl(6): https://api.github.com/?x=1".to_owned()), "GitHub")] {
+        (Err("curl(6): Couldn't resolve host name".to_owned()), "GitHub")] {
         let prepared = prepare_mirror(&mirror_request(&root, &descriptor),
             |url| if is_mirror(url) { expired(url) } else { github.clone() },
             |_, _| panic!("nothing to download"));

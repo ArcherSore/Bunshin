@@ -132,12 +132,13 @@ fn run(
                 || e.is_couldnt_connect() || e.is_ssl_connect_error() || e.is_partial_file()
                 || e.is_operation_timedout() || e.is_send_error() || e.is_recv_error() || e.is_got_nothing())
             || (result.is_ok() && (status == 200 || status == 206) && bytes < request.size);
-        if (400..500).contains(&status) && (!transient || retries == 5) {
-            return Err(DownloadError::Rejected(status as u16));
-        }
         if !transient || retries == 5 {
-            return Err(format!("更新下载失败（HTTP {status}）：{}", result.err()
-                .map(|e| curl_error(&e)).unwrap_or_else(|| "更新包长度不符。".into())).into());
+            return Err(if (400..500).contains(&status) {
+                DownloadError::Rejected(status as u16)
+            } else {
+                format!("更新下载失败（HTTP {status}）：{}", result.err()
+                    .map(|e| curl_error(&e)).unwrap_or_else(|| "更新包长度不符。".into())).into()
+            });
         }
         let delay = retry_delay.saturating_mul(1 << retries);
         retries += 1;
@@ -151,7 +152,7 @@ fn run(
 
 pub(crate) fn interrupted(cancelled: &AtomicBool) -> Result<(), String>
 {
-    if cancelled.load(Ordering::Relaxed) { Err("已取消更新准备。".into()) } else { Ok(()) }
+    stop_if_cancelled(cancelled).map_err(|e| e.to_string())
 }
 
 fn allowed(url: &Url, allow_http: bool) -> bool
@@ -219,12 +220,11 @@ fn fetch_with(
     })();
     configured.map_err(|e| curl_error(&e))?;
     let result = easy.perform();
-    let status = easy.response_code().ok().and_then(|code| u16::try_from(code).ok());
+    let status = easy.response_code().map_err(|e| curl_error(&e));
     let fetch = easy.get_mut();
     if let Some(message) = fetch.error.take() { return Err(message); }
     result.map_err(|e| curl_error(&e))?;
-    let status = status.filter(|&code| code > 0)
-        .or_else(|| u16::try_from(fetch.status).ok().filter(|&code| code > 0))
+    let status = u16::try_from(status?).ok().filter(|&code| code > 0)
         .ok_or_else(|| "更新检查返回了无效的 HTTP 状态。".to_owned())?;
     let body = String::from_utf8(std::mem::take(&mut fetch.body))
         .map_err(|_| "响应内容不是有效的 UTF-8。".to_owned())?;

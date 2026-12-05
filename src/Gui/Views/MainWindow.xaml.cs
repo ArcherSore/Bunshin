@@ -42,7 +42,6 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
     private readonly Func<Task> _requestExitAsync;
     private readonly Func<Task> _endEnvironmentAsync;
     private readonly Func<string, Task> _installUpdateAsync;
-    private readonly Action<Uri> _openExternalLink;
     private ChildSessionSnapshot _sessionSnapshot = ChildSessionSnapshot.Empty;
     private WorkerCoordinatorSnapshot _workerSnapshot = WorkerCoordinatorSnapshot.Empty;
     private ProjectPlanModule? _projectPlan;
@@ -74,10 +73,9 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         AutostartTask? autostart = null, LaunchCommand? launchCommand = null,
         GuiTelemetry? telemetry = null, TimeProvider? scheduleClock = null, Action? quitAfterRun = null,
         DispatcherTimer? scheduleTimer = null, RunPresentation? presentation = null,
-        Themes.ThemeService? themeService = null, Action<Uri>? openExternalLink = null)
+        Themes.ThemeService? themeService = null)
     {
         _themes = themeService ?? ((App)System.Windows.Application.Current).Themes;
-        _openExternalLink = openExternalLink ?? LaunchExternalLink;
         _launchCommand = launchCommand ?? new LaunchCommand();
         _quitAfterRun = quitAfterRun;
         _presentation = presentation ?? new();
@@ -701,42 +699,14 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         return Task.CompletedTask;
     }
 
-    private static void LaunchExternalLink(Uri uri) =>
-        Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
-
     private void OpenTaskDescriptionLink(Uri uri)
     {
         try {
-            _openExternalLink(uri);
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
         } catch (Exception exception) {
-            var (reason, sanitized) = SanitizeLinkOpenFailure(exception, uri);
-            _logger.Warn($"打开链接失败{AppLogger.Field("error", exception.GetType().Name)}：{reason}");
-            ShowActionableError("无法打开链接", sanitized, "请检查默认浏览器设置。", offerLogDirectory: false);
+            _logger.Warn("打开任务说明链接失败。", exception);
+            ShowActionableError("无法打开链接", exception, "请检查默认浏览器设置。", offerLogDirectory: false);
         }
-    }
-
-    // Process.Start's Win32Exception embeds the full URL (including query parameters); strip it before logging or showing.
-    private (string Reason, Exception Sanitized) SanitizeLinkOpenFailure(Exception exception, Uri uri)
-    {
-        var baseException = exception.GetBaseException();
-        var win32 = baseException as Win32Exception;
-        var raw = win32 is { NativeErrorCode: not 0 }
-            ? new Win32Exception(win32.NativeErrorCode).Message
-            : baseException.Message;
-        var scrubbed = raw;
-        if (!string.IsNullOrEmpty(uri.Query)) {
-            var withoutQuery = uri.GetLeftPart(UriPartial.Path);
-            scrubbed = scrubbed
-                .Replace(uri.AbsoluteUri, withoutQuery, StringComparison.OrdinalIgnoreCase)
-                .Replace(uri.OriginalString, withoutQuery, StringComparison.OrdinalIgnoreCase)
-                .Replace(uri.Query, string.Empty, StringComparison.OrdinalIgnoreCase);
-        }
-        scrubbed = UpdateEngineClient.ScrubSensitiveText(scrubbed, CurrentCdk).Trim();
-        var reason = scrubbed.Length > 0 ? scrubbed : "无法启动默认浏览器。";
-        Exception sanitized = win32 is { NativeErrorCode: not 0 }
-            ? new Win32Exception(win32.NativeErrorCode, reason)
-            : new InvalidOperationException(reason);
-        return (reason, sanitized);
     }
 
     // A control can stay clickable for a moment after its state changes; "nothing happened" is then still in the log.
