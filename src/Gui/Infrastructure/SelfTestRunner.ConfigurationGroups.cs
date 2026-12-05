@@ -29,10 +29,22 @@ internal static partial class SelfTestRunner
         var header = rows.OfType<ConfigurationGroupHeader>().Single();
         Require(project.ConfigurationGroups.Single().MemberIds.Count == 0 && rows[0] == header
             && header.NameEditor.Visibility == Visibility.Visible, "新建空组应排在顶部并进入重命名。");
+        void KeepsExpandedTask(Action change, string message)
+        {
+            SetExpandedTask(window, "RealTask");
+            change();
+            Require(Equals(EditorField("_expandedTask").GetValue(window.TaskPlanEditor),
+                (Protocol.PlanItemKind.MaaTask, "RealTask")), message);
+        }
         header.NameEditor.Text = "早班";
-        Press(header.NameEditor, Key.Enter);
+        KeepsExpandedTask(() => Press(header.NameEditor, Key.Enter), "改组名不应收起当前任务的参数面板。");
         Press(header.ToggleButton, Key.F2);
         Require(header.NameEditor.Visibility == Visibility.Visible, "F2 应打开组名编辑器。");
+        header.NameEditor.Text = "  ";
+        Require(window.TaskPlanEditor.CommitFocusedConfigurationInput(unattended: true)
+            && project.ConfigurationGroups.Single().Name == "早班" && header.NameEditor.Visibility == Visibility.Collapsed,
+            "空白组名与空白配置名一样放弃修改，不得阻塞定时前的提交。");
+        Press(header.ToggleButton, Key.F2);
         header.NameEditor.Text = "取消";
         Press(header.NameEditor, Key.Escape);
         Require(project.ConfigurationGroups.Single().Name == "早班" && header.NameEditor.Visibility == Visibility.Collapsed,
@@ -48,7 +60,9 @@ internal static partial class SelfTestRunner
         static MenuItem Item(ItemsControl parent, string name) =>
             parent.Items.OfType<MenuItem>().Single(item => item.Name == name);
         var menu = OpenMenu(active);
-        InvokeConfigurationMenuItem(Item(menu, "MoveToConfigurationGroupMenuItem").Items.OfType<MenuItem>().First());
+        KeepsExpandedTask(() => InvokeConfigurationMenuItem(
+            Item(menu, "MoveToConfigurationGroupMenuItem").Items.OfType<MenuItem>().First()),
+            "移动配置进组不应收起当前任务的参数面板。");
         menu.IsOpen = false;
         list.Rows.Measure(new System.Windows.Size(256, double.PositiveInfinity));
         list.Rows.Arrange(new Rect(0, 0, 256, list.Rows.DesiredSize.Height));

@@ -44,30 +44,31 @@ public sealed partial class TaskPlanEditor
             id = Project!.CreateConfigurationGroup(withConfiguration);
             _logger.Info($"已新建配置组{AppLogger.Field("name", ConfigurationGroupName(id))}"
                 + (withConfiguration is { } member ? AppLogger.Field("member", ConfigurationName(member)) : ""));
-        });
+        }, groupsOnly: true);
         return changed ? id : null;
     }
 
+    // A blank name abandons the edit, as for a configuration name.
     internal bool RenameConfigurationGroup(Guid id, string name, bool unattended) =>
-        ChangeConfiguration(() => {
+        string.IsNullOrWhiteSpace(name) ? Project is not null && Editable : ChangeConfiguration(() => {
             var from = ConfigurationGroupName(id);
             Project!.RenameConfigurationGroup(id, name);
             if (from != name.Trim()) {
                 _logger.Info($"已重命名配置组{AppLogger.Field("from", from)}{AppLogger.Field("to", name.Trim())}");
             }
-        }, unattended ? System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw : null);
+        }, unattended ? System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw : null, groupsOnly: true);
 
     internal bool DeleteConfigurationGroup(Guid id) => ChangeConfiguration(() => {
         var name = ConfigurationGroupName(id);
         Project!.DeleteConfigurationGroup(id);
         _logger.Info($"已删除配置组{AppLogger.Field("name", name)}");
-    });
+    }, groupsOnly: true);
 
     internal bool MoveConfigurationToGroup(Guid id, Guid? groupId) => ChangeConfiguration(() => {
         Project!.MoveConfigurationToGroup(id, groupId);
         _logger.Info($"已移动配置{AppLogger.Field("name", ConfigurationName(id))}"
             + AppLogger.Field("to", groupId is { } group ? ConfigurationGroupName(group) : "未分组"));
-    });
+    }, groupsOnly: true);
 
     private string ConfigurationGroupName(Guid id) => Project!.ConfigurationGroups.Single(g => g.Id == id).Name;
 
@@ -138,8 +139,9 @@ public sealed partial class TaskPlanEditor
     }
 
     // An unattended activation supplies its own failure reporting, without a dialog nobody can answer.
+    // Configuration groups change only the sidebar, so the shown plan and its expanded task stay as they are.
     internal bool ChangeConfiguration(Action change, Action<Exception>? unattendedFailure = null,
-        bool allowInvalidDraft = false)
+        bool allowInvalidDraft = false, bool groupsOnly = false)
     {
         try {
             if (!CanChangeConfiguration(allowInvalidDraft)) {
@@ -149,7 +151,11 @@ public sealed partial class TaskPlanEditor
             var project = Project!;
             var previous = project.ActiveConfigurationId;
             change();
-            RenderConfigurationChange(project.ActiveConfigurationId != previous);
+            if (groupsOnly) {
+                ConfigurationsRendered?.Invoke(this, project);
+            } else {
+                RenderConfigurationChange(project.ActiveConfigurationId != previous);
+            }
             return true;
         } catch (Exception exception) {
             if (unattendedFailure is not null) {

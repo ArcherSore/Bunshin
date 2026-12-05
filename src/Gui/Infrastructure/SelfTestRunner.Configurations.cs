@@ -153,13 +153,18 @@ internal static partial class SelfTestRunner
         }, applicationDirectory: preferences);
         WithPlanWindow(logger, testDirectory, project, (window, _) => {
             InvokeEditor(window, "RenderTaskPlan");
+            window.Sidebar.IsCollapsed = false;
             var header = window.Sidebar.ConfigurationList.Rows.Children.OfType<Views.ConfigurationGroupHeader>().Single();
             Require(ConfigurationRows(window).Select(row => row.Id)
                 .SequenceEqual([project.Configurations[2].Id, project.Configurations[1].Id]),
                 "重开窗口应保留未分组顺序，含激活配置的折叠组仍应隐藏成员。");
+            Require(window.Sidebar.HomeNavigationItem.Visibility == System.Windows.Visibility.Visible
+                && window.Sidebar.Home == window.Sidebar.HomeNavigationItem,
+                "激活配置被折叠隐藏时，侧栏仍应提供返回首页的入口。");
             ClickConfigurationButton(header.ToggleButton);
-            Require(ConfigurationRows(window).Any(row => row.Id == project.ActiveConfigurationId),
-                "展开后应重新显示激活配置。");
+            Require(ConfigurationRows(window).Any(row => row.Id == project.ActiveConfigurationId)
+                && window.Sidebar.HomeNavigationItem.Visibility == System.Windows.Visibility.Collapsed,
+                "展开后应重新显示激活配置，并由它充当首页入口。");
         }, applicationDirectory: preferences);
     }
 

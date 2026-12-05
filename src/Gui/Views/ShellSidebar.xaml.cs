@@ -153,7 +153,9 @@ public partial class ShellSidebar : System.Windows.Controls.UserControl
         var showList = !IsCollapsed && ConfigurationList.ActiveConfigurationId is not null;
         ConfigurationCaption.Visibility = showList ? Visibility.Visible : Visibility.Collapsed;
         ConfigurationList.Visibility = showList ? Visibility.Visible : Visibility.Collapsed;
-        HomeNavigationItem.Visibility = showList ? Visibility.Collapsed : Visibility.Visible;
+        // A folded group can hide the active row, which would leave no way back home.
+        HomeNavigationItem.Visibility = showList && ConfigurationList.ActiveButton is not null
+            ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void RefreshCompactUpdateMarker() => UpdateNavigationCornerDot.Visibility =
