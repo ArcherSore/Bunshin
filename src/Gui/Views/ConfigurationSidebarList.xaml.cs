@@ -220,7 +220,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     {
         var active = configuration.Id == ActiveConfigurationId;
         var scheduled = configuration.SchedulePolicies.Count != 0;
-        var state = scheduled ? _schedule?.ListState(configuration) : null;
+        var state = scheduled ? _schedule?.ListState(configuration.Id) : null;
         var reason = _lockReason switch {
             LockReason.RunActive => "任务运行中，配置已锁定",
             null => null,

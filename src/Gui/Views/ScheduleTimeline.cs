@@ -15,12 +15,12 @@ using WpfToolTip = System.Windows.Controls.ToolTip;
 
 namespace Gui.Views;
 
-// Active: a time of the policy being edited. Sibling: another policy of the same configuration. Other: another
-// configuration, which can only be selected here.
+// Active: a time of the policy being edited. Sibling: another policy of the same target, drawn like Active. Other:
+// another configuration or group, which can only be selected here.
 internal enum TimelinePinRole { Active, Sibling, Other }
 
-internal sealed record TimelinePin(Guid ConfigurationId, Guid PolicyId, DayOfWeek Day, TimeOnly Time,
-    TimelinePinRole Role, bool Enabled, bool Skipped, double Offset, string Tip);
+internal sealed record TimelinePin(Guid TargetId, Guid PolicyId, DayOfWeek Day, TimeOnly Time,
+    TimelinePinRole Role, bool Enabled, double Offset, string Tip);
 
 // One week, Monday first, 24 hours across. Drawn in OnRender so many points stay cheap. Clicking an empty track picks
 // a time in 15-minute steps; dragging an active point moves it in 5-minute steps; exact minutes go through the editor.
@@ -37,11 +37,9 @@ internal sealed class ScheduleTimeline : FrameworkElement
     private static readonly DependencyProperty GridBrushProperty = RegisterBrush("GridBrush");
     private static readonly DependencyProperty TrackBrushProperty = RegisterBrush("TrackBrush");
     private static readonly DependencyProperty NowBrushProperty = RegisterBrush("NowBrush");
-    private static readonly DependencyProperty WarningBrushProperty = RegisterBrush("WarningBrush");
     private static readonly DependencyProperty MutedBrushProperty = RegisterBrush("MutedBrush");
     private static readonly DependencyProperty AxisBrushProperty = RegisterBrush("AxisBrush");
     private static readonly DependencyProperty SelectedBrushProperty = RegisterBrush("SelectedBrush");
-    private static readonly DependencyProperty SiblingBrushProperty = RegisterBrush("SiblingBrush");
     private static readonly DependencyProperty OtherBrushProperty = RegisterBrush("OtherBrush");
     private static readonly DependencyProperty DisabledBrushProperty = RegisterBrush("DisabledBrush");
     private static readonly DependencyProperty AccentSurfaceBrushProperty = RegisterBrush("AccentSurfaceBrush");
@@ -63,11 +61,9 @@ internal sealed class ScheduleTimeline : FrameworkElement
         SetResourceReference(GridBrushProperty, "Brush.Timeline.Grid");
         SetResourceReference(TrackBrushProperty, "Brush.Timeline.Track");
         SetResourceReference(NowBrushProperty, "Brush.Timeline.Now");
-        SetResourceReference(WarningBrushProperty, "Brush.Timeline.Skipped");
         SetResourceReference(MutedBrushProperty, "Brush.Text.Muted");
         SetResourceReference(AxisBrushProperty, "Brush.Text.Disabled");
         SetResourceReference(SelectedBrushProperty, "Brush.Timeline.Selected");
-        SetResourceReference(SiblingBrushProperty, "Brush.Timeline.Sibling");
         SetResourceReference(OtherBrushProperty, "Brush.Timeline.Other");
         SetResourceReference(DisabledBrushProperty, "Brush.Timeline.Inactive");
         SetResourceReference(AccentSurfaceBrushProperty, "Brush.Schedule.AccentSurface");
@@ -173,7 +169,7 @@ internal sealed class ScheduleTimeline : FrameworkElement
 
         // Clip endpoint markers to the time grid. Nearby points remain selectable through their original hit regions.
         dc.PushClip(new RectangleGeometry(new Rect(Gutter, AxisHeight, TrackWidth, RowHeight * 7)));
-        foreach (var pin in _pins.OrderBy(pin => pin.Skipped ? 3 : pin.Role switch {
+        foreach (var pin in _pins.OrderBy(pin => pin.Role switch {
             TimelinePinRole.Other => 0, TimelinePinRole.Sibling => 1, _ => 2 })) {
             DrawPin(dc, pin);
         }
@@ -236,11 +232,7 @@ internal sealed class ScheduleTimeline : FrameworkElement
             dc.PushOpacity(0.3);
         }
         if (pin.Enabled) {
-            var brush = BrushFor(pin.Skipped ? WarningBrushProperty : pin.Role switch {
-                TimelinePinRole.Active => SelectedBrushProperty,
-                TimelinePinRole.Sibling => SiblingBrushProperty,
-                _ => OtherBrushProperty
-            });
+            var brush = BrushFor(pin.Role == TimelinePinRole.Other ? OtherBrushProperty : SelectedBrushProperty);
             dc.DrawRoundedRectangle(brush, null, rect, 3, 3);
         } else {
             rect.Inflate(-0.5, -0.5);

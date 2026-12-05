@@ -188,15 +188,7 @@ public partial class MainWindow
             ShowNewConfiguration(TaskPlanEditor.DuplicateConfiguration(id)));
         duplicate.Name = "DuplicateConfigurationMenuItem";
         menu.Items.Add(duplicate);
-        var preview = CreateSidebarSchedulePreview(project);
-        var schedule = preview.ListState(configuration);
-        var editSchedule = menu.Item("设置定时", Symbol.Clock16, schedule.Outcome is not null ? schedule.Text : null, () => {
-            DismissSidebarOverlay();
-            ScheduleView.ShowConfiguration(id);
-            SwitchSection(MainSection.Schedule);
-        });
-        editSchedule.Name = "ScheduleConfigurationMenuItem";
-        menu.Items.Add(editSchedule);
+        menu.Items.Add(ScheduleMenuItem(menu, project, id, "ScheduleConfigurationMenuItem"));
         menu.Items.Add(new Separator());
         var move = menu.Item("移到组", Symbol.Folder16);
         move.Name = "MoveToConfigurationGroupMenuItem";
@@ -236,6 +228,7 @@ public partial class MainWindow
         var rename = menu.Item("重命名", Symbol.Edit16, "F2", () => Sidebar.ConfigurationList.BeginRename(id));
         rename.Name = "RenameConfigurationGroupMenuItem";
         menu.Items.Add(rename);
+        menu.Items.Add(ScheduleMenuItem(menu, _projectPlan, id, "ScheduleConfigurationGroupMenuItem"));
         menu.Items.Add(new Separator());
         var delete = menu.Item("删除组", Symbol.Delete16, action: () => {
             if (TaskPlanEditor.DeleteConfigurationGroup(id)) PrependUngrouped(group.MemberIds);
@@ -243,6 +236,20 @@ public partial class MainWindow
         delete.Name = "DeleteConfigurationGroupMenuItem";
         menu.Items.Add(delete);
         ShowConfigurationMenu(menu, anchor);
+    }
+
+    // Opens the schedule page on a configuration or a group; the note is the target's next scheduled run.
+    private System.Windows.Controls.MenuItem ScheduleMenuItem(ConfigurationMenu menu, ProjectPlanModule project,
+        Guid id, string name)
+    {
+        var schedule = CreateSidebarSchedulePreview(project).ListState(id);
+        var item = menu.Item("设置定时", Symbol.Clock16, schedule.Outcome is not null ? schedule.Text : null, () => {
+            DismissSidebarOverlay();
+            ScheduleView.ShowTarget(id);
+            SwitchSection(MainSection.Schedule);
+        });
+        item.Name = name;
+        return item;
     }
 
     private void ShowConfigurationMenu(ConfigurationMenu menu, WpfButton anchor)
