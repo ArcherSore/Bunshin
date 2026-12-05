@@ -574,7 +574,7 @@ fn prepare_from_mirrorchyan_takes_a_fresh_link_and_the_latest_version()
         std::fs::write(path, &bytes).map_err(|e| e.to_string().into())
     });
     assert_eq!(requests, ["https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable\
-        &os=windows&arch=amd64&cdk=SECRET-CDK"]);
+        &os=win&arch=x86_64&cdk=SECRET-CDK"]);
     let result = &prepared.result;
     assert_eq!((&result["status"], &result["version"], &result["notes"], &result["source"]),
         (&json!("prepared"), &json!("v2.1.0"), &json!("2.1 说明"), &json!("mirrorchyan")), "{result}");

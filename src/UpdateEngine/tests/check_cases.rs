@@ -349,7 +349,7 @@ fn mirrorchyan_request_params_and_up_to_date_skip_github_even_without_github_fie
         }}))
     });
     assert_eq!(urls, [
-        "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64"
+        "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=win&arch=x86_64"
     ]);
     assert_eq!(stable_up_to_date["type"], "result", "{stable_up_to_date}");
     assert_eq!(stable_up_to_date["source"], "mirrorchyan");
@@ -363,7 +363,7 @@ fn mirrorchyan_request_params_and_up_to_date_skip_github_even_without_github_fie
         ok(&json!({"code": 0, "msg": "success", "data": {"version_name": "v2.10.0-beta.3"}}))
     });
     assert_eq!(beta_urls, [
-        "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=beta&os=windows&arch=amd64"
+        "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=beta&os=win&arch=x86_64"
     ]);
     assert_eq!(beta_up_to_date["source"], "mirrorchyan");
     assert!(beta_up_to_date["update"].is_null());
@@ -394,8 +394,8 @@ fn mirrorchyan_request_params_and_up_to_date_skip_github_even_without_github_fie
 fn mirrorchyan_primary_backup_failover_and_non_2xx_business_errors()
 {
     let install = Installation::with_rid("v2.10.0", "SampleRid");
-    let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
-    let backup_url = "https://mirrorchyan.net/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
+    let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=win&arch=x86_64";
+    let backup_url = "https://mirrorchyan.net/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=win&arch=x86_64";
 
     // Primary transport error -> tries mirrorchyan.net and uses backup response.
     let mut urls = Vec::new();
@@ -474,7 +474,7 @@ fn mirrorchyan_primary_backup_failover_and_non_2xx_business_errors()
 fn mirrorchyan_download_info_makes_mirrorchyan_the_source_and_any_missing_field_falls_back_to_github()
 {
     let install = Installation::with_rid("v2.9.0", "SampleRid");
-    let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
+    let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=win&arch=x86_64";
     let tag_url = "https://api.github.com/repos/owner/repo/releases/tags/v2.10.0";
     let complete = json!({
         "version_name": "v2.10.0",
@@ -550,8 +550,8 @@ fn mirrorchyan_download_info_makes_mirrorchyan_the_source_and_any_missing_field_
 fn mirrorchyan_new_version_distinguishes_github_404_missing_package_and_unreachable()
 {
     let install = Installation::with_rid("v2.9.0", "SampleRid");
-    let primary_stable = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
-    let primary_beta = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=beta&os=windows&arch=amd64";
+    let primary_stable = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=win&arch=x86_64";
+    let primary_beta = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=beta&os=win&arch=x86_64";
     let tag_210 = "https://api.github.com/repos/owner/repo/releases/tags/v2.10.0";
     let latest_url = "https://api.github.com/repos/owner/repo/releases/latest";
 
@@ -641,8 +641,8 @@ fn mirrorchyan_new_version_distinguishes_github_404_missing_package_and_unreacha
 fn mirrorchyan_unavailable_falls_back_to_github_and_fails_only_when_both_fail()
 {
     let install = Installation::with_rid("v2.9.0", "SampleRid");
-    let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
-    let backup_url = "https://mirrorchyan.net/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
+    let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=win&arch=x86_64";
+    let backup_url = "https://mirrorchyan.net/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=win&arch=x86_64";
     let latest_url = "https://api.github.com/repos/owner/repo/releases/latest";
 
     // (a) Both domains request failed -> falls back to GitHub check.
@@ -742,8 +742,8 @@ fn mirrorchyan_unavailable_falls_back_to_github_and_fails_only_when_both_fail()
 fn check_logs_source_fallback_reason_and_error_code_without_query_urls()
 {
     let install = Installation::with_rid("v2.9.0", "SampleRid");
-    let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
-    let backup_url = "https://mirrorchyan.net/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
+    let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=win&arch=x86_64";
+    let backup_url = "https://mirrorchyan.net/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=win&arch=x86_64";
     let tag_url = "https://api.github.com/repos/owner/repo/releases/tags/v2.10.0";
     let latest_url = "https://api.github.com/repos/owner/repo/releases/latest";
 
@@ -814,8 +814,8 @@ fn check_logs_source_fallback_reason_and_error_code_without_query_urls()
 fn leak_paths_scrub_raw_curl_errors_and_unknown_business_messages_before_cdk()
 {
     let install = Installation::with_rid("v2.9.0", "SampleRid");
-    let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
-    let backup_url = "https://mirrorchyan.net/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64";
+    let primary_url = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=win&arch=x86_64";
+    let backup_url = "https://mirrorchyan.net/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=win&arch=x86_64";
     let tag_url = "https://api.github.com/repos/owner/repo/releases/tags/v2.10.0";
     let secret_cdk = "SECRET_CDK_LEAK_42";
     let signed_token = "SIGNED_TOKEN_LEAK_99";
@@ -869,7 +869,7 @@ fn check_passes_cdk_in_mirrorchyan_query_returns_utc_expiry_and_downloads_from_m
 {
     let install = Installation::with_rid("v2.9.0", "SampleRid");
     let raw_cdk = "  cdk-alpha+beta=1&2  ";
-    let expected_primary = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64&cdk=cdk-alpha%2Bbeta%3D1%262";
+    let expected_primary = "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=win&arch=x86_64&cdk=cdk-alpha%2Bbeta%3D1%262";
 
     // Blank CDK does not append cdk query parameter and does not emit expiry.
     let mut blank_urls = Vec::new();
@@ -878,7 +878,7 @@ fn check_passes_cdk_in_mirrorchyan_query_returns_utc_expiry_and_downloads_from_m
         ok(&json!({"code": 0, "msg": "success", "data": {"version_name": "v2.9.0", "cdk_expired_time": 1_800_000_000}}))
     });
     assert_eq!(blank_urls, [
-        "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64"
+        "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=win&arch=x86_64"
     ]);
     assert!(blank_res.get("cdkExpiresAtUnixUtc").is_none(), "{blank_res}");
     assert!(blank_res.get("cdkExpired").is_none(), "{blank_res}");
@@ -940,10 +940,10 @@ fn mirrorchyan_error_codes_and_7001_expiry_work_for_update_available_and_up_to_d
     let install = Installation::with_rid("v2.9.0", "SampleRid");
     let cdk = "MySecretCdk-987654";
     let primary_url = format!(
-        "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64&cdk={cdk}"
+        "https://mirrorchyan.com/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=win&arch=x86_64&cdk={cdk}"
     );
     let backup_url = format!(
-        "https://mirrorchyan.net/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=windows&arch=amd64&cdk={cdk}"
+        "https://mirrorchyan.net/api/resources/SampleRid/latest?user_agent=Bunshin&channel=stable&os=win&arch=x86_64&cdk={cdk}"
     );
     let tag_url = "https://api.github.com/repos/owner/repo/releases/tags/v2.10.0";
     let latest_url = "https://api.github.com/repos/owner/repo/releases/latest";

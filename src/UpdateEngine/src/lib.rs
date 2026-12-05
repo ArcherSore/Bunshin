@@ -44,8 +44,8 @@ impl Channel
 
 const MIRRORCHYAN_HOSTS: [&str; 2] = ["mirrorchyan.com", "mirrorchyan.net"];
 const MIRRORCHYAN_USER_AGENT: &str = "Bunshin";
-const MIRRORCHYAN_OS: &str = "windows";
-const MIRRORCHYAN_ARCH: &str = "amd64";
+const MIRRORCHYAN_OS: &str = "win";
+const MIRRORCHYAN_ARCH: &str = "x86_64";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
