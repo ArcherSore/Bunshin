@@ -20,42 +20,54 @@ public sealed record SchedulePolicy
     public bool FiresAt(DayOfWeek day, TimeOnly time) => Enabled && Days.Contains(day) && Times.Contains(time);
 }
 
+// The owner of a schedule policy list is a configuration or a configuration group; their ids never collide.
 public sealed partial class ProjectPlanModule
 {
-    public IReadOnlyList<SchedulePolicy> GetSchedulePolicies(Guid configurationId) =>
-        FindConfiguration(configurationId).SchedulePolicies;
+    public IReadOnlyList<SchedulePolicy> GetSchedulePolicies(Guid ownerId) =>
+        ConfigurationGroups.SingleOrDefault(group => group.Id == ownerId)?.SchedulePolicies
+        ?? FindConfiguration(ownerId).SchedulePolicies;
 
-    public SchedulePolicy AddSchedulePolicy(Guid configurationId, string name)
+    public SchedulePolicy AddSchedulePolicy(Guid ownerId, string name)
     {
-        var configuration = FindConfiguration(configurationId);
         var policy = new SchedulePolicy {
             Id = Guid.NewGuid(), Name = name, Enabled = true, Times = [new TimeOnly(8, 0)],
             Days = [DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday, DayOfWeek.Thursday, DayOfWeek.Friday]
         };
-        SaveConfiguration(configuration with { SchedulePolicies = [.. configuration.SchedulePolicies, policy] });
+        SaveSchedulePolicies(ownerId, [.. GetSchedulePolicies(ownerId), policy]);
         return policy;
     }
 
-    public void UpdateSchedulePolicy(Guid configurationId, SchedulePolicy policy)
+    public void UpdateSchedulePolicy(Guid ownerId, SchedulePolicy policy)
     {
-        var configuration = FindConfiguration(configurationId);
-        var policies = configuration.SchedulePolicies.ToList();
+        var policies = GetSchedulePolicies(ownerId).ToList();
         var index = policies.FindIndex(item => item.Id == policy.Id);
         if (index < 0) {
-            throw new InvalidDataException("该任务配置中没有此定时策略。");
+            throw new InvalidDataException("该配置或组中没有此定时策略。");
         }
         policies[index] = policy;
-        SaveConfiguration(configuration with { SchedulePolicies = policies });
+        SaveSchedulePolicies(ownerId, policies);
     }
 
-    public bool DeleteSchedulePolicy(Guid configurationId, Guid policyId)
+    public bool DeleteSchedulePolicy(Guid ownerId, Guid policyId)
     {
-        var configuration = FindConfiguration(configurationId);
-        var policies = configuration.SchedulePolicies.Where(item => item.Id != policyId).ToArray();
-        if (policies.Length == configuration.SchedulePolicies.Count) {
+        var existing = GetSchedulePolicies(ownerId);
+        var policies = existing.Where(item => item.Id != policyId).ToArray();
+        if (policies.Length == existing.Count) {
             return false;
         }
-        SaveConfiguration(configuration with { SchedulePolicies = policies });
+        SaveSchedulePolicies(ownerId, policies);
         return true;
+    }
+
+    private void SaveSchedulePolicies(Guid ownerId, IReadOnlyList<SchedulePolicy> policies)
+    {
+        if (ConfigurationGroups.Any(group => group.Id == ownerId)) {
+            SaveConfig(_config with {
+                ConfigurationGroups = ConfigurationGroups.Select(group =>
+                    group.Id == ownerId ? group with { SchedulePolicies = policies } : group).ToArray()
+            });
+        } else {
+            SaveConfiguration(FindConfiguration(ownerId) with { SchedulePolicies = policies });
+        }
     }
 }

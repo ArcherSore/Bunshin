@@ -161,6 +161,8 @@ internal static partial class SelfTestRunner
         new(Group.Project, nameof(VerifySchedulePage), c => VerifySchedulePage(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyInvalidSchedulePolicies),
             c => VerifyInvalidSchedulePolicies(c.Directory, c.Project)),
+        new(Group.Project, nameof(VerifyConfigurationGroupSchedulePolicies),
+            c => VerifyConfigurationGroupSchedulePolicies(c.Directory, c.Project)),
         new(Group.Project, nameof(VerifyLegacyConfigFile), c => VerifyLegacyConfigFile(c.Directory)),
         new(Group.Project, nameof(VerifyConfigurationGroupFallback),
             c => VerifyConfigurationGroupFallback(c.Directory, c.Project)),
