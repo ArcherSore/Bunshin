@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
+using Gui.Runtime;
 using ProjectModel;
 using WpfButton = System.Windows.Controls.Button;
 using WpfDragEventArgs = System.Windows.DragEventArgs;
@@ -27,6 +28,8 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     private readonly Dictionary<Guid, (Guid? Group, int Index)> _placement = [];
     private IReadOnlyList<TaskConfiguration> _configurations = [];
     private IReadOnlyList<ConfigurationGroup> _groups = [];
+    private HashSet<Guid> _groupMembers = [];
+    private GroupRunState? _groupRun;
     private SchedulePreview? _schedule;
     private bool _homeActive;
     private bool _running;
@@ -58,6 +61,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     internal event EventHandler<(Guid Id, int Index)>? MoveRequested;
     internal event EventHandler<(Guid Id, WpfButton Anchor)>? GroupMenuRequested;
     internal event EventHandler<Guid>? GroupCollapseToggled;
+    internal event EventHandler<Guid>? GroupRunToggled;
     internal event EventHandler<Guid>? GroupAddRequested;
     // Position counts the target section's members after the dragged item has left its old place.
     internal event EventHandler<(Guid Id, Guid? GroupId, int Position)>? DropRequested;
@@ -103,6 +107,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
             var folded = collapsed.Contains(group.Id);
             header.Show(group.Name, folded);
             ordered.Add(header);
+            header.ShowRun(group.RunMembers(configurations).Any(), _groupRun?.GroupId == group.Id ? _groupRun : null);
             members.UnionWith(group.MemberIds);
             for (var index = 0; index < group.MemberIds.Count; index++) {
                 _placement[group.MemberIds[index]] = (group.Id, index);
@@ -115,6 +120,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
                 }
             }
         }
+        _groupMembers = members;
         _ungroupedRows.Clear();
         foreach (var configuration in configurations.Where(c => !members.Contains(c.Id))) {
             var row = _rows[configuration.Id];
@@ -156,6 +162,15 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         RefreshRows();
     }
 
+    internal void ShowGroupRun(GroupRunState? run)
+    {
+        if (run == _groupRun) return;
+        _groupRun = run;
+        foreach (var group in _groups) {
+            _headers[group.Id].ShowRun(group.RunMembers(_configurations).Any(), run?.GroupId == group.Id ? run : null);
+        }
+    }
+
     internal void ApplyLock(bool editable, LockReason? reason)
     {
         if (_editable == editable && _lockReason == reason) {
@@ -190,6 +205,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         var header = new ConfigurationGroupHeader { Id = id };
         var button = header.ToggleButton;
         button.Click += (_, _) => GroupCollapseToggled?.Invoke(this, id);
+        header.RunButton.Click += (_, _) => GroupRunToggled?.Invoke(this, id);
         header.AddButton.PreviewMouseLeftButtonDown += (_, e) => e.Handled = !CanEdit();
         header.AddButton.Click += (_, _) => GroupAddRequested?.Invoke(this, id);
         button.PreviewMouseLeftButtonDown += (_, e) => {
@@ -253,7 +269,8 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
             _ => "运行环境处理中，配置暂时锁定"
         };
         row.Show(configuration.Name, _homeActive && active, _running && active, scheduled,
-            state is { Outcome: not null } next ? $"下次定时 {next.Text}" : null, _editable, active || _editable, reason);
+            state is { Outcome: not null } next ? $"下次定时 {next.Text}" : null, _editable, active || _editable, reason,
+            skippedByGroup: _groupMembers.Contains(configuration.Id) && !configuration.ParticipatesInGroupRun);
     }
 
     private ConfigurationSidebarRow CreateRow(Guid id)

@@ -59,6 +59,8 @@ internal sealed class RuntimeEnvironment
     // Raised when Ending or EndUnconfirmed changes, on the thread running the end.
     internal event EventHandler? StateChanged;
     internal event Action? Ended;
+    // Raised once the user has confirmed ending the environment, before the end waits for the gate.
+    internal event Action? ManualEndAccepted;
 
     internal Task RunExclusiveAsync(Func<Task> operation) => RunGatedAsync(operation, refuseWhileClosing: true);
 
@@ -190,6 +192,7 @@ internal sealed class RuntimeEnvironment
             var generation = _closingGeneration;
             if (await ConfirmEndAsync(confirm) is { } refused) return refused;
             _manualEnd = ManualEndStage.Accepted;
+            ManualEndAccepted?.Invoke();
             var result = EnvironmentEndResult.Ended;
             await RunExclusiveAsync(async () => {
                 if (generation != _closingGeneration) throw new OperationCanceledException("退出已取代排队的结束请求。");

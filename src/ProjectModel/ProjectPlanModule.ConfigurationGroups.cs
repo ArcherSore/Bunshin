@@ -48,6 +48,14 @@ public sealed partial class ProjectPlanModule
         SaveConfig(_config with { ConfigurationGroups = groups });
     }
 
+    public void SetParticipatesInGroupRun(Guid configurationId, bool participates)
+    {
+        var configuration = FindConfiguration(configurationId);
+        if (configuration.ParticipatesInGroupRun != participates) {
+            SaveConfiguration(configuration with { ParticipatesInGroupRun = participates });
+        }
+    }
+
     public void MoveConfigurationGroup(Guid id, int position)
     {
         var groups = ConfigurationGroups.ToList();

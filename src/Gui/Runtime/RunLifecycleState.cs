@@ -15,7 +15,7 @@ internal enum NoticeKind { NotStarted, StartUnknown, EndUnconfirmed, Faulted, Su
 
 internal sealed record InputVersion(Guid ConfigurationId, long ProjectVersion, long EditVersion);
 internal sealed record RunIntent(Guid Id, RunSource Source, string OperationName, InputVersion Input,
-    string ConfigurationName, bool QuitAfterRun = false, RunKey? RetryOf = null);
+    string ConfigurationName, bool QuitAfterRun = false, RunKey? RetryOf = null, bool KeepEnvironment = false);
 internal sealed record SendRecord(Submission Identity, SendBoundary Boundary = SendBoundary.BeforeBody,
     WorkerRequestEvidence? Wire = null, string? RejectionCode = null, Exception? Error = null);
 internal sealed record Confirmation(QueryId? InFlight = null, int Failures = 0, long Timer = 0, TimeSpan? Due = null);

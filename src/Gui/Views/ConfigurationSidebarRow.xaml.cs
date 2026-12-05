@@ -11,9 +11,11 @@ public partial class ConfigurationSidebarRow : System.Windows.Controls.UserContr
     internal string ConfigurationName => NameLabel.Text;
 
     internal void Show(string name, bool active, bool running, bool scheduled, string? schedule,
-        bool editable, bool selectable, string? lockReason)
+        bool editable, bool selectable, string? lockReason, bool skippedByGroup = false)
     {
         NameLabel.Text = name;
+        // A member left out of its group's run is shown faded.
+        NameLabel.Opacity = skippedByGroup ? 0.5 : 1;
         SelectButton.Tag = Id;
         SelectButton.IsActive = active;
         SelectButton.IsEnabled = selectable;
@@ -21,6 +23,9 @@ public partial class ConfigurationSidebarRow : System.Windows.Controls.UserContr
         ScheduleIndicator.Tag = scheduled;
         RunningIndicator.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         var detail = running ? $"{name}，运行中" : name;
+        if (skippedByGroup) {
+            detail += "，不参与组运行";
+        }
         if (scheduled) {
             detail += $"，{schedule ?? "已设定时"}";
         }
