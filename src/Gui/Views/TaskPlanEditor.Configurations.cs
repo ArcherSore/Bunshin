@@ -153,6 +153,7 @@ public sealed partial class TaskPlanEditor
             change();
             if (groupsOnly) {
                 ConfigurationsRendered?.Invoke(this, project);
+                RefreshConfigurationValidity(project);
             } else {
                 RenderConfigurationChange(project.ActiveConfigurationId != previous);
             }

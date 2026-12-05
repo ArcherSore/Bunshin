@@ -161,11 +161,29 @@ internal static partial class SelfTestRunner
             Require(window.Sidebar.HomeNavigationItem.Visibility == System.Windows.Visibility.Visible
                 && window.Sidebar.Home == window.Sidebar.HomeNavigationItem,
                 "激活配置被折叠隐藏时，侧栏仍应提供返回首页的入口。");
+            var sidebar = window.Sidebar;
+            sidebar.Measure(new System.Windows.Size(Views.ShellSidebar.DefaultWidth, 800));
+            sidebar.Arrange(new System.Windows.Rect(0, 0, Views.ShellSidebar.DefaultWidth, 800));
+            var home = sidebar.HomeNavigationItem;
+            Require(home.TranslatePoint(new System.Windows.Point(0, home.ActualHeight), sidebar).Y
+                <= header.TranslatePoint(default, sidebar).Y + PixelTolerance,
+                "返回首页的入口不得遮住首个组标题。");
             ClickConfigurationButton(header.ToggleButton);
             Require(ConfigurationRows(window).Any(row => row.Id == project.ActiveConfigurationId)
                 && window.Sidebar.HomeNavigationItem.Visibility == System.Windows.Visibility.Collapsed,
                 "展开后应重新显示激活配置，并由它充当首页入口。");
         }, applicationDirectory: preferences);
+        var damaged = Path.Combine(testDirectory, "sidebar-damaged.json");
+        File.WriteAllText(damaged, "{");
+        var unreadable = ProjectPlanModule.Open(projectDirectory, damaged);
+        WithPlanWindow(logger, testDirectory, unreadable, (window, _) => {
+            InvokeEditor(window, "RenderTaskPlan");
+            var warning = (System.Windows.UIElement)window.TaskPlanEditor.FindName("ProjectValidationBorder");
+            Require(warning.Visibility == System.Windows.Visibility.Visible, "配置文件损坏时首页应提示无法读取。");
+            ClickConfigurationButton(window.Sidebar.NewGroupButton);
+            Require(unreadable.ConfigurationGroups.Count == 1 && warning.Visibility == System.Windows.Visibility.Collapsed,
+                "新建组保存成功后，首页的无法读取提示应随之消失。");
+        });
     }
 
     // The added-tasks badge counts additions to the shown configuration, never ones made to another list.
