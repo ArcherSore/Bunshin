@@ -183,7 +183,7 @@ internal static partial class SelfTestRunner
             ClickConfigurationButton(window.Sidebar.NewGroupButton);
             Require(unreadable.ConfigurationGroups.Count == 1 && warning.Visibility == System.Windows.Visibility.Collapsed,
                 "新建组保存成功后，首页的无法读取提示应随之消失。");
-        });
+        }, applicationDirectory: preferences);
     }
 
     // The added-tasks badge counts additions to the shown configuration, never ones made to another list.
