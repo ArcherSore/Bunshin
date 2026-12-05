@@ -122,7 +122,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
             _placement[configuration.Id] = (null, _ungroupedRows.Count);
             _ungroupedRows.Add(row);
         }
-        if (groups.Count != 0 && _ungroupedRows.Count != 0) {
+        if (groups.Count != 0) {
             ordered.Add(_ungroupedCaption);
         }
         ordered.AddRange(_ungroupedRows);
@@ -445,7 +445,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
                 return After(previous);
             } else if (y < top + child.ActualHeight) {
                 return child is ConfigurationGroupHeader header ? EndOfGroup(header)
-                    : new DropPoint(null, 0, _ungroupedRows[0], false);
+                    : new DropPoint(null, 0, child, true);
             }
             previous = child;
         }
