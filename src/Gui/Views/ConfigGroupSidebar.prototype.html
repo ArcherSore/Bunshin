@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<!--
+  PROTOTYPE, throwaway. 配置组侧边栏的三种画法，用 ?variant=A|B|C 切换（底部浮条或 ← → 键）。
+  只回答“长什么样”，运行是假的：每项 4 秒，换场 1.5 秒。规格见 ADR 0023。
+  双击用浏览器打开即可。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PROTOTYPE · 配置组侧边栏</title>
+<style>
+:root {
+  --surface:#FFFFFF; --subdued:#FAFAFA; --popover:#FFFFFF;
+  --text:rgba(0,0,0,.90); --secondary:rgba(0,0,0,.72); --muted:rgba(0,0,0,.60); --disabled:rgba(0,0,0,.47);
+  --border:rgba(0,0,0,.12); --rail-border:rgba(0,0,0,.08); --hover:rgba(0,0,0,.05); --active:rgba(0,0,0,.10);
+  --primary:#257DE0; --primary-fg:#1757AC; --success:#10A122; --success-fg:#006C10; --error-fg:#C42B1C;
+  --card:rgba(0,0,0,.035);
+}
+:root[data-theme=dark] {
+  --surface:#1F1F1F; --subdued:#1F1F1F; --popover:#303030;
+  --text:rgba(255,255,255,.93); --secondary:rgba(255,255,255,.75); --muted:rgba(255,255,255,.57); --disabled:rgba(255,255,255,.40);
+  --border:rgba(255,255,255,.08); --rail-border:rgba(255,255,255,.10); --hover:rgba(255,255,255,.075); --active:rgba(255,255,255,.15);
+  --primary:#257DE0; --primary-fg:#6AABF1; --success:#10A122; --success-fg:#53C556; --error-fg:#FF99A4;
+  --card:rgba(255,255,255,.035);
+}
+* { box-sizing:border-box; }
+html,body { margin:0; height:100%; background:#888; font:14px "Microsoft YaHei UI","Segoe UI",sans-serif; color:var(--text); }
+body { display:flex; align-items:center; justify-content:center; }
+.sb, .rp { flex:none; }
+.btn, .plan-h * { white-space:nowrap; }
+.app { width:min(1280px, calc(100vw - 24px)); height:min(780px, calc(100vh - 72px)); display:flex; background:var(--surface); box-shadow:0 8px 40px rgba(0,0,0,.35); position:relative; overflow:hidden; user-select:none; }
+svg { width:16px; height:16px; flex:none; stroke:currentColor; fill:none; stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round; }
+
+/* ---------- sidebar (copied from ShellSidebar.xaml) ---------- */
+.sb { width:288px; background:var(--subdued); border-right:1px solid var(--rail-border); display:flex; flex-direction:column; padding:0 8px 8px; }
+.sb-head { height:44px; display:flex; align-items:center; padding:0 8px; gap:8px; }
+.logo { width:24px; height:24px; border-radius:6px; background:linear-gradient(135deg,#e2533a,#7a2a1a); }
+.word { font:20px Georgia,"Times New Roman",serif; flex:1; }
+.row { height:32px; border-radius:8px; padding:0 8px; display:flex; align-items:center; gap:12px; cursor:default; position:relative; }
+.row:hover { background:var(--hover); }
+.row.active, .row.menu-open { background:var(--active); }
+.row .ico { color:var(--muted); display:flex; }
+.row:hover .ico { color:var(--text); }
+.label { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.trail { color:var(--muted); display:flex; align-items:center; gap:6px; white-space:nowrap; }
+.dot { width:7px; height:7px; border-radius:50%; background:var(--success); }
+.run-ind { color:var(--success-fg); display:flex; align-items:center; gap:6px; }
+.caption { display:flex; align-items:center; height:24px; margin:20px 0 6px; padding:0 4px 0 8px; color:var(--muted); }
+.caption .label { flex:1; }
+.ibtn { width:24px; height:24px; border-radius:6px; display:flex; align-items:center; justify-content:center; color:var(--muted); cursor:pointer; }
+.ibtn:hover { background:var(--active); color:var(--text); }
+.ibtn.disabled { opacity:.35; pointer-events:none; }
+.caption .ibtn { visibility:hidden; }
+.caption:hover .ibtn { visibility:visible; }
+#list { flex:1; overflow-y:auto; margin:0 -8px; padding:0 8px; }
+.faded .label { opacity:.42; }
+.rename { flex:1; min-width:0; font:inherit; color:var(--text); background:var(--surface); border:1px solid var(--primary); border-radius:4px; padding:2px 4px; outline:none; }
+.drop-before { box-shadow:inset 0 2px 0 var(--primary); }
+.drop-into { background:var(--primary-surface, rgba(37,125,224,.15)) !important; }
+.drop-end { height:24px; border-radius:6px; }
+.drop-end.drop-before { box-shadow:inset 0 2px 0 var(--primary); }
+.util { border-top:1px solid var(--rail-border); padding-top:8px; margin-top:4px; }
+
+/* group header: progress when idle-hover, buttons on hover */
+.gh .acts { display:none; gap:2px; margin-right:-4px; }
+.gh:hover .acts, .gh.menu-open .acts { display:flex; }
+.gh:hover .prog, .gh.menu-open .prog { display:none; }
+.prog { color:var(--muted); font-variant-numeric:tabular-nums; }
+.chev { transition:transform .12s; color:var(--muted); display:flex; }
+.collapsed .chev { transform:rotate(-90deg); }
+
+/* Variant A: section captions like Claude Desktop's "Bunshin ⌄" */
+.vA .gh { height:28px; margin-top:10px; gap:4px; color:var(--muted); }
+.vA .gh .label { flex:none; max-width:170px; }
+.vA .gh .spacer { flex:1; }
+.vA .gh:hover { background:transparent; color:var(--text); }
+.vA .gh .chev svg { width:14px; height:14px; }
+.vA .loose-cap { height:28px; margin-top:10px; padding:0 8px; display:flex; align-items:center; color:var(--muted); }
+
+/* Variant B: folder rows, members indented to the label */
+.vB .gh { gap:6px; }
+.vB .gh .folder { color:var(--muted); display:flex; }
+.vB .member { padding-left:52px; }
+.vB .gap { height:6px; }
+
+/* Variant C: bold header, guide line along members */
+.vC .gh { font-weight:600; gap:6px; }
+.vC .gh .chev svg { width:12px; height:12px; }
+.vC .members { position:relative; margin-left:15px; padding-left:9px; border-left:1px solid var(--rail-border); }
+.vC .member { padding-left:8px; }
+.vC .gap { height:8px; }
+
+/* ---------- main + right panel (simplified) ---------- */
+main { flex:1; display:flex; flex-direction:column; min-width:0; }
+.mh { height:44px; border-bottom:1px solid var(--rail-border); display:flex; align-items:center; padding:0 20px; gap:8px; }
+.mh .muted { color:var(--muted); }
+.mc { padding:28px 32px; }
+.plan-h { display:flex; align-items:center; gap:10px; margin-bottom:14px; }
+.plan-h b { font-weight:500; font-size:16px; }
+.plan-h .sp { flex:1; }
+.btn { height:32px; padding:0 12px; border-radius:6px; background:var(--card); border:1px solid var(--border); display:flex; align-items:center; gap:6px; cursor:pointer; color:var(--text); }
+.btn:hover { background:var(--active); }
+.btn.dis { opacity:.5; pointer-events:none; }
+.task { background:var(--card); border-radius:8px; padding:12px 16px; margin-bottom:8px; display:flex; gap:10px; align-items:center; color:var(--secondary); }
+.chk { width:14px; height:14px; border-radius:3px; background:var(--primary); }
+.rp { width:320px; border-left:1px solid var(--rail-border); }
+.rs { padding:16px 18px; border-bottom:1px solid var(--rail-border); }
+.rs h4 { margin:0 0 10px; font-weight:500; font-size:14px; }
+.kv { display:flex; align-items:center; gap:8px; height:28px; color:var(--secondary); }
+.kv .v { margin-left:auto; color:var(--muted); }
+.log { max-height:400px; overflow:auto; font-size:13px; }
+.log div { padding:3px 0; color:var(--secondary); display:flex; gap:8px; }
+.log .t { color:var(--muted); font-variant-numeric:tabular-nums; }
+.log .ok { color:var(--success-fg); } .log .bad { color:var(--error-fg); }
+
+/* ---------- context menu (ConfigurationMenu) ---------- */
+.menu { position:absolute; z-index:20; min-width:196px; background:var(--popover); border:1px solid var(--border); border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,.18); padding:4px; }
+.mi { height:32px; border-radius:6px; padding:0 10px; display:flex; align-items:center; gap:10px; color:var(--text); cursor:default; position:relative; }
+.mi svg { color:var(--muted); }
+.mi:hover { background:var(--hover); }
+.mi .note { margin-left:auto; color:var(--muted); font-size:12px; }
+.mi.danger { color:var(--error-fg); } .mi.danger svg { color:var(--error-fg); }
+.mi.dis { opacity:.45; pointer-events:none; }
+.mi .check { width:16px; display:flex; }
+.sep { height:1px; background:var(--border); margin:4px 6px; }
+.mi > .menu { display:none; left:100%; top:-5px; }
+.mi:hover > .menu { display:block; }
+
+.toast { position:absolute; right:340px; bottom:24px; background:var(--popover); border:1px solid var(--border); border-radius:8px; padding:8px 14px; box-shadow:0 4px 16px rgba(0,0,0,.15); color:var(--secondary); opacity:0; transition:opacity .2s; pointer-events:none; }
+.toast.on { opacity:1; }
+
+/* ---------- prototype switcher (not part of the design) ---------- */
+.proto { position:fixed; left:50%; bottom:14px; transform:translateX(-50%); z-index:50; display:flex; align-items:center; gap:10px; background:#111; color:#fff; border-radius:999px; padding:6px 10px; font:13px "Segoe UI","Microsoft YaHei UI",sans-serif; box-shadow:0 6px 20px rgba(0,0,0,.45); }
+.proto button { background:#2a2a2a; color:#fff; border:0; border-radius:999px; height:28px; min-width:28px; padding:0 10px; cursor:pointer; font:inherit; }
+.proto button:hover { background:#3b3b3b; }
+.proto .lbl { min-width:150px; text-align:center; font-weight:600; }
+.proto label { display:flex; gap:4px; align-items:center; cursor:pointer; }
+.proto .div { width:1px; height:18px; background:#444; }
+.state { position:fixed; right:12px; bottom:60px; z-index:50; width:340px; max-height:60vh; overflow:auto; background:#111; color:#9fe39f; font:11px Consolas,monospace; padding:10px; border-radius:8px; white-space:pre; display:none; }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sb">
+    <div class="sb-head"><div class="logo"></div><div class="word">Bunshin</div>
+      <span class="ibtn"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6 3v10"/></svg></span></div>
+    <div class="row" data-act="new-config"><span class="ico"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></span><span class="label">新建配置</span></div>
+    <div class="row" data-act="stub" data-msg="打开「定时」页"><span class="ico"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg></span><span class="label">定时</span><span class="trail">明天 08:00</span></div>
+    <div class="caption"><span class="label">配置</span>
+      <span class="ibtn" data-act="new-group" title="新建组"><svg viewBox="0 0 16 16"><path d="M2 5.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6.5a1 1 0 0 0-1-1H8L6.5 4H3a1 1 0 0 0-1 1.5z"/><path d="M8 7.5v3.5M6.25 9.25h3.5"/></svg></span></div>
+    <div id="list"></div>
+    <div class="util">
+      <div class="row"><span class="ico"><svg viewBox="0 0 16 16"><path d="M8 3v7M5 7.5 8 10.5l3-3M3.5 13h9"/></svg></span><span class="label">更新</span></div>
+      <div class="row"><span class="ico"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M6.5 6.5a1.5 1.5 0 1 1 2 1.4c-.4.2-.5.5-.5.9M8 10.8v.1"/></svg></span><span class="label">帮助</span></div>
+      <div class="row"><span class="ico"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2"/><path d="M8 2.5v1.5M8 12v1.5M2.5 8H4M12 8h1.5M4.1 4.1l1 1M10.9 10.9l1 1M4.1 11.9l1-1M10.9 5.1l1-1"/></svg></span><span class="label">设置</span></div>
+    </div>
+  </aside>
+  <main>
+    <div class="mh"><span id="mh-name"></span><span class="muted"><svg viewBox="0 0 16 16"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg></span></div>
+    <div class="mc">
+      <div class="plan-h"><b>执行计划</b><span class="muted" style="color:var(--muted)">3 / 3 项</span><span class="sp"></span>
+        <span class="btn" id="main-run"></span>
+        <span class="btn dis"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>添加任务</span></div>
+      <div class="task"><span class="chk"></span>启动QQ大厅 <span style="margin-left:auto;color:var(--muted)" id="qq"></span></div>
+      <div class="task"><span class="chk"></span>领取每日奖励</div>
+      <div class="task"><span class="chk"></span>日常副本</div>
+    </div>
+  </main>
+  <section class="rp">
+    <div class="rs"><h4>桌面分身</h4>
+      <div class="kv"><span id="env"></span></div>
+      <div class="kv">下次运行<span class="v">明天 08:00 · QQ 小号</span></div></div>
+    <div class="rs" style="border:0"><h4>运行动态</h4><div class="log" id="log"></div></div>
+  </section>
+  <div class="toast" id="toast"></div>
+</div>
+
+<div class="proto">
+  <button data-p="prev">←</button><span class="lbl" id="vlbl"></span><button data-p="next">→</button>
+  <span class="div"></span>
+  <label title="下一项结果为失败，看组是否继续"><input type="checkbox" id="fail">下一项失败</label>
+  <button data-p="theme">明/暗</button>
+  <button data-p="state">状态</button>
+  <button data-p="reset">重置</button>
+</div>
+<pre class="state" id="state"></pre>
+
+<script>
+const VARIANTS = { A:'分区标题', B:'文件夹行', C:'引导线' };
+const KEYS = Object.keys(VARIANTS);
+const qs = new URLSearchParams(location.search);
+let variant = KEYS.includes(qs.get('variant')) ? qs.get('variant') : 'A';
+document.documentElement.dataset.theme = qs.get('theme') === 'dark' ? 'dark' : 'light';
+
+const I = {
+  play:'<svg viewBox="0 0 16 16"><path d="M5 3.5v9l7-4.5z" fill="currentColor" stroke="none"/></svg>',
+  stop:'<svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor" stroke="none"/></svg>',
+  plus:'<svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>',
+  chev:'<svg viewBox="0 0 16 16"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg>',
+  folder:'<svg viewBox="0 0 16 16"><path d="M2 5.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6.5a1 1 0 0 0-1-1H8L6.5 4H3a1 1 0 0 0-1 1.5z"/></svg>',
+  clock:'<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg>',
+  edit:'<svg viewBox="0 0 16 16"><path d="M10.5 3.5l2 2L6 12H4v-2z"/></svg>',
+  copy:'<svg viewBox="0 0 16 16"><rect x="5" y="5" width="8" height="8" rx="1.5"/><path d="M3 10.5V4a1 1 0 0 1 1-1h6.5"/></svg>',
+  del:'<svg viewBox="0 0 16 16"><path d="M3.5 4.5h9M6.5 4.5V3h3v1.5M5 4.5l.5 8.5h5l.5-8.5"/></svg>',
+  move:'<svg viewBox="0 0 16 16"><path d="M2 5.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6.5a1 1 0 0 0-1-1H8L6.5 4H3a1 1 0 0 0-1 1.5z"/><path d="M6.5 9.25h3.5M8.5 7.5l1.5 1.75L8.5 11"/></svg>',
+  out:'<svg viewBox="0 0 16 16"><path d="M9.5 4.5h3v8h-3M3.5 8.5h6M6 6l-2.5 2.5L6 11"/></svg>',
+  tick:'<svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg>',
+  arrow:'<svg viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg>',
+};
+
+let S, timers = [], seq = 10;
+function seed() {
+  return {
+    configs: {
+      a:{name:'小号A', qq:'123456789', part:true, sched:false},
+      b:{name:'小号B', qq:'234567891', part:true, sched:true},
+      c:{name:'小号C（已冻结）', qq:'345678912', part:false, sched:false},
+      w:{name:'周末活动号', qq:'456789123', part:true, sched:false},
+      d:{name:'一键日常', qq:'987654321', part:true, sched:true},
+      t:{name:'测试配置', qq:'—', part:true, sched:false},
+    },
+    groups: [
+      {id:'g1', name:'QQ 小号', collapsed:false, members:['a','b','c'], sched:'每天 08:00'},
+      {id:'g2', name:'周末活动', collapsed:true, members:['w'], sched:null},
+    ],
+    loose: ['d','t'],
+    active: 'd', run: null, env: 'none', renaming: null, log: [],
+  };
+}
+S = seed();
+
+const $ = s => document.querySelector(s);
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const groupOf = id => S.groups.find(g => g.members.includes(id));
+const now = () => new Date().toTimeString().slice(0, 8);
+function log(text, cls = '') { S.log.unshift({t: now(), text, cls}); }
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 1800); }
+
+/* ---------------- rendering ---------------- */
+function configRow(id, member) {
+  const c = S.configs[id], g = groupOf(id);
+  const runningHere = S.run && S.active === id;
+  let trail = '';
+  if (runningHere && S.run.phase === 'running') trail = '<span class="run-ind"><span class="dot"></span>运行中</span>';
+  else if (runningHere && S.run.phase === 'switching') trail = '<span>换场中</span>';
+  else if (c.sched) trail = `<span class="ico" title="有定时">${I.clock}</span>`;
+  const label = S.renaming === id ? `<input class="rename" data-rename="${id}" value="${esc(c.name)}">` : `<span class="label">${esc(c.name)}</span>`;
+  const cls = ['row', 'cfg', member ? 'member' : '', S.active === id ? 'active' : '', g && !c.part ? 'faded' : ''].join(' ');
+  return `<div class="${cls}" data-cfg="${id}" draggable="true">${label}<span class="trail">${trail}</span></div>`;
+}
+
+function groupTrail(g) {
+  const mine = S.run && S.run.kind === 'group' && S.run.gid === g.id;
+  const runnable = g.members.some(id => S.configs[id].part);
+  const busyElsewhere = S.run && !mine;
+  const prog = mine ? `<span class="prog">${S.run.i + 1}/${S.run.queue.length}</span>` : '';
+  const runBtn = mine
+    ? `<span class="ibtn" data-act="stop-group" title="停止整组">${I.stop}</span>`
+    : `<span class="ibtn ${!runnable || busyElsewhere ? 'disabled' : ''}" data-act="run-group" data-g="${g.id}" title="运行整组">${I.play}</span>`;
+  const addBtn = `<span class="ibtn ${S.run ? 'disabled' : ''}" data-act="add-in-group" data-g="${g.id}" title="在组中新建配置">${I.plus}</span>`;
+  return `${prog}<span class="acts">${runBtn}${addBtn}</span>`;
+}
+
+function groupHeader(g) {
+  const name = S.renaming === g.id ? `<input class="rename" data-rename="${g.id}" value="${esc(g.name)}">` : `<span class="label">${esc(g.name)}</span>`;
+  const col = g.collapsed ? 'collapsed' : '';
+  if (variant === 'A')
+    return `<div class="row gh ${col}" data-g="${g.id}" draggable="true">${name}<span class="chev">${I.chev}</span><span class="spacer"></span><span class="trail">${groupTrail(g)}</span></div>`;
+  if (variant === 'B')
+    return `<div class="row gh ${col}" data-g="${g.id}" draggable="true"><span class="chev">${I.chev}</span><span class="folder">${I.folder}</span>${name}<span class="trail">${groupTrail(g)}</span></div>`;
+  return `<div class="row gh ${col}" data-g="${g.id}" draggable="true"><span class="chev">${I.chev}</span>${name}<span class="trail">${groupTrail(g)}</span></div>`;
+}
+
+function renderList() {
+  let h = `<div class="v${variant}">`;
+  for (const g of S.groups) {
+    h += groupHeader(g);
+    if (!g.collapsed) {
+      const rows = g.members.map(id => configRow(id, true)).join('');
+      h += variant === 'C' ? (rows ? `<div class="members">${rows}</div>` : '') : rows;
+    }
+    if (variant !== 'A') h += '<div class="gap"></div>';
+  }
+  if (variant === 'A' && S.groups.length && S.loose.length) h += '<div class="loose-cap">未分组</div>';
+  h += S.loose.map(id => configRow(id, false)).join('');
+  h += '<div class="drop-end" data-dropend="1"></div></div>';
+  $('#list').innerHTML = h;
+  const input = $('#list .rename');
+  if (input) { input.focus(); input.select(); }
+}
+
+function render() {
+  renderList();
+  const c = S.configs[S.active];
+  $('#mh-name').textContent = c.name;
+  $('#qq').textContent = 'QQ ' + c.qq;
+  $('#main-run').innerHTML = S.run ? `${I.stop}停止` : `${I.play}运行`;
+  const envText = { none:['', '未启动'], ready:['var(--success)', '已启动'], running:['var(--success)', '运行中'], switching:['var(--muted)', '换场中'] }[S.env];
+  $('#env').innerHTML = `${envText[0] ? `<span class="dot" style="background:${envText[0]}"></span>` : ''}${envText[1]}`;
+  $('#log').innerHTML = S.log.length ? S.log.map(l => `<div><span class="t">${l.t}</span><span class="${l.cls}">${esc(l.text)}</span></div>`).join('') : '<div>暂无运行动态</div>';
+  $('#vlbl').textContent = `${variant}（${VARIANTS[variant]}）`;
+  $('#state').textContent = JSON.stringify({variant, run:S.run, active:S.active, groups:S.groups, loose:S.loose,
+    participate:Object.fromEntries(Object.entries(S.configs).map(([k, v]) => [v.name, v.part]))}, null, 2);
+}
+
+/* ---------------- fake runs ---------------- */
+function later(fn, ms) { timers.push(setTimeout(() => { fn(); render(); }, ms)); }
+function clearRun() { timers.forEach(clearTimeout); timers = []; }
+
+function runGroup(gid) {
+  if (S.run) { toast('运行环境忙，已跳过'); return; }
+  const g = S.groups.find(x => x.id === gid);
+  const queue = g.members.filter(id => S.configs[id].part);
+  if (!queue.length) return;
+  S.run = {kind:'group', gid, queue, i:0, phase:'running'};
+  log(`开始运行组「${g.name}」，共 ${queue.length} 项`);
+  step();
+}
+function runSingle() {
+  S.run = {kind:'single', queue:[S.active], i:0, phase:'running'};
+  step();
+}
+function step() {
+  const r = S.run, id = r.queue[r.i], name = S.configs[id].name;
+  S.active = id; S.env = 'running';
+  log(`「${name}」开始运行`);
+  later(() => {
+    const ok = !$('#fail').checked; $('#fail').checked = false;
+    const last = r.i === r.queue.length - 1;
+    log(`「${name}」${ok ? '成功' : '失败'}${!ok && !last ? '，继续下一项' : ''}`, ok ? 'ok' : 'bad');
+    if (!last) {
+      r.phase = 'switching'; S.env = 'switching';
+      log('换场：结束旧分身，准备新分身');
+      later(() => { r.i++; r.phase = 'running'; step(); }, 1500);
+    } else {
+      if (r.kind === 'group') log(`组「${S.groups.find(g => g.id === r.gid)?.name}」运行结束，保留分身`);
+      S.run = null; S.env = 'ready';
+    }
+  }, 4000);
+}
+function stopRun() {
+  if (!S.run) return;
+  clearRun();
+  const left = S.run.queue.length - S.run.i - 1;
+  log(S.run.kind === 'group' && left > 0 ? `已停止，剩余 ${left} 项不再执行` : '已停止', 'bad');
+  S.run = null; S.env = 'ready';
+}
+
+/* ---------------- edits ---------------- */
+function removeEverywhere(id) {
+  S.loose = S.loose.filter(x => x !== id);
+  S.groups.forEach(g => g.members = g.members.filter(x => x !== id));
+}
+function containerOf(id) { const g = groupOf(id); return g ? g.members : S.loose; }
+function newConfig(gid) {
+  const id = 'n' + (++seq), n = Object.keys(S.configs).length + 1;
+  S.configs[id] = {name:`配置 ${n}`, qq:'—', part:true, sched:false};
+  if (gid) { const g = S.groups.find(x => x.id === gid); g.members.push(id); g.collapsed = false; }
+  else S.loose.push(id);
+  S.active = id; S.renaming = id;
+}
+function newGroup(withCfg) {
+  const id = 'g' + (++seq);
+  S.groups.push({id, name:'新建组', collapsed:false, members:[], sched:null});
+  if (withCfg) { removeEverywhere(withCfg); S.groups.at(-1).members.push(withCfg); }
+  S.renaming = id;
+}
+function moveTo(id, gid) {
+  removeEverywhere(id);
+  if (gid) S.groups.find(g => g.id === gid).members.push(id);
+  else S.loose.unshift(id);
+}
+
+/* ---------------- menus ---------------- */
+let menuEl = null, menuRow = null;
+function closeMenu() { menuEl?.remove(); menuEl = null; menuRow?.classList.remove('menu-open'); menuRow = null; }
+function mi(icon, text, act, opts = {}) {
+  return `<div class="mi ${opts.danger ? 'danger' : ''} ${opts.dis ? 'dis' : ''}" data-mact="${act || ''}" ${opts.arg ? `data-arg="${opts.arg}"` : ''}>${icon ? icon : '<span class="check"></span>'}<span>${text}</span>${opts.note ? `<span class="note">${opts.note}</span>` : ''}${opts.sub || ''}</div>`;
+}
+function openMenu(row, x, y) {
+  closeMenu();
+  let h = '';
+  if (row.dataset.g) {
+    const g = S.groups.find(x => x.id === row.dataset.g);
+    const mine = S.run && S.run.kind === 'group' && S.run.gid === g.id;
+    const runnable = g.members.some(id => S.configs[id].part);
+    h += mine ? mi(I.stop, '停止整组', 'stop-group') : mi(I.play, '运行整组', 'run-group', {dis: !runnable || !!S.run});
+    h += mi(I.edit, '重命名', 'rename', {note:'F2'});
+    h += mi(I.clock, '设置定时', 'schedule', {note: g.sched || ''});
+    h += '<div class="sep"></div>' + mi(I.del, '删除组', 'del-group', {danger:true, dis: mine});
+  } else {
+    const id = row.dataset.cfg, g = groupOf(id), c = S.configs[id];
+    if (S.run) { toast('任务运行中，配置已锁定'); return; }
+    let sub = '<div class="menu">';
+    for (const x of S.groups) sub += mi(g === x ? I.tick : '', esc(x.name), 'move', {arg:x.id, dis: g === x});
+    sub += '<div class="sep"></div>' + mi('', '新建组…', 'move-new') + '</div>';
+    h += mi(I.edit, '重命名', 'rename', {note:'F2'});
+    h += mi(I.copy, '创建副本', 'dup');
+    h += mi(I.clock, '设置定时', 'schedule', {note: c.sched ? '每天 12:00' : ''});
+    h += '<div class="sep"></div>';
+    h += mi(I.move, '移到组', '', {sub, note:`<span style="display:flex">${I.arrow}</span>`});
+    if (g) {
+      h += mi(I.out, '移出组', 'move-out');
+      h += mi(c.part ? I.tick : '', '参与组运行', 'toggle-part');
+    }
+    h += '<div class="sep"></div>' + mi(I.del, '删除', 'del', {danger:true, dis: Object.keys(S.configs).length <= 1});
+  }
+  menuEl = document.createElement('div');
+  menuEl.className = 'menu'; menuEl.innerHTML = h;
+  const app = $('#app').getBoundingClientRect();
+  menuEl.style.left = (x - app.left) + 'px'; menuEl.style.top = (y - app.top) + 'px';
+  menuEl.dataset.target = row.dataset.g || row.dataset.cfg;
+  $('#app').appendChild(menuEl);
+  menuRow = row; row.classList.add('menu-open');
+}
+function menuAction(act, arg) {
+  const target = menuEl.dataset.target;
+  closeMenu();
+  const isGroup = S.groups.some(g => g.id === target);
+  switch (act) {
+    case 'run-group': runGroup(target); break;
+    case 'stop-group': stopRun(); break;
+    case 'rename': S.renaming = target; break;
+    case 'schedule': toast(`打开「定时」页，选中「${isGroup ? S.groups.find(g => g.id === target).name : S.configs[target].name}」`); break;
+    case 'del-group': {
+      const g = S.groups.find(x => x.id === target);
+      S.loose = [...g.members, ...S.loose]; S.groups = S.groups.filter(x => x !== g);
+      toast(`已删除组「${g.name}」，配置移到未分组`); break;
+    }
+    case 'dup': {
+      const id = 'n' + (++seq), list = containerOf(target);
+      S.configs[id] = {...S.configs[target], name:S.configs[target].name + ' 副本', sched:false};
+      list.splice(list.indexOf(target) + 1, 0, id); S.active = id; break;
+    }
+    case 'move': moveTo(target, arg); break;
+    case 'move-new': newGroup(target); break;
+    case 'move-out': moveTo(target, null); break;
+    case 'toggle-part': S.configs[target].part = !S.configs[target].part; break;
+    case 'del': removeEverywhere(target); delete S.configs[target]; if (S.active === target) S.active = S.loose[0] || S.groups.find(g => g.members.length)?.members[0]; break;
+  }
+  render();
+}
+
+/* ---------------- events ---------------- */
+document.addEventListener('click', e => {
+  const m = e.target.closest('.mi');
+  if (m && menuEl?.contains(m)) { if (m.dataset.mact) menuAction(m.dataset.mact, m.dataset.arg); return; }
+  if (menuEl && !menuEl.contains(e.target)) closeMenu();
+  const p = e.target.closest('[data-p]');
+  if (p) return proto(p.dataset.p);
+  const a = e.target.closest('[data-act]');
+  if (a) {
+    e.stopPropagation();
+    const act = a.dataset.act;
+    if (act === 'run-group') runGroup(a.dataset.g);
+    else if (act === 'stop-group') stopRun();
+    else if (act === 'add-in-group') newConfig(a.dataset.g);
+    else if (act === 'new-group') newGroup();
+    else if (act === 'new-config') { if (S.run) return toast('任务运行中，配置已锁定'); newConfig(); }
+    else if (act === 'stub') toast(a.dataset.msg);
+    return render();
+  }
+  if (e.target.closest('.rename')) return;
+  const gh = e.target.closest('.gh');
+  if (gh) { const g = S.groups.find(x => x.id === gh.dataset.g); g.collapsed = !g.collapsed; return render(); }
+  const row = e.target.closest('.cfg');
+  if (row) { if (S.run) return toast('任务运行中，配置已锁定'); S.active = row.dataset.cfg; render(); }
+});
+$('#main-run').addEventListener('click', () => { S.run ? stopRun() : runSingle(); render(); });
+document.addEventListener('contextmenu', e => {
+  const row = e.target.closest('.gh, .cfg');
+  if (!row) return;
+  e.preventDefault(); openMenu(row, e.clientX, e.clientY);
+});
+function commitRename(input, keep) {
+  const id = input.dataset.rename, v = input.value.trim();
+  if (keep && v) { const g = S.groups.find(x => x.id === id); if (g) g.name = v; else S.configs[id].name = v; }
+  S.renaming = null; render();
+}
+document.addEventListener('keydown', e => {
+  if (e.target.classList?.contains('rename')) {
+    if (e.key === 'Enter') commitRename(e.target, true);
+    if (e.key === 'Escape') commitRename(e.target, false);
+    return;
+  }
+  if (e.key === 'Escape') closeMenu();
+  if (e.key === 'ArrowLeft') proto('prev');
+  if (e.key === 'ArrowRight') proto('next');
+});
+document.addEventListener('focusout', e => { if (e.target.classList?.contains('rename') && e.target.isConnected && S.renaming) commitRename(e.target, true); });
+
+/* drag: configs into / out of groups and reorder; groups reorder among groups */
+let drag = null;
+document.addEventListener('dragstart', e => {
+  const r = e.target.closest('.cfg, .gh');
+  if (!r || S.run) { e.preventDefault(); return; }
+  drag = r.dataset.cfg ? {cfg:r.dataset.cfg} : {g:r.dataset.g};
+  e.dataTransfer.effectAllowed = 'move';
+});
+function clearDrop() { document.querySelectorAll('.drop-before,.drop-into').forEach(x => x.classList.remove('drop-before', 'drop-into')); }
+function dropTarget(e) {
+  const t = e.target.closest('.cfg, .gh, [data-dropend]');
+  if (!t || !drag) return null;
+  if (drag.g && !t.classList.contains('gh')) return null;
+  return t;
+}
+document.addEventListener('dragover', e => {
+  const t = dropTarget(e); clearDrop();
+  if (!t) return;
+  e.preventDefault();
+  t.classList.add(drag.cfg && t.classList.contains('gh') ? 'drop-into' : 'drop-before');
+});
+document.addEventListener('drop', e => {
+  const t = dropTarget(e); clearDrop();
+  if (!t) return;
+  e.preventDefault();
+  if (drag.g) {
+    const from = S.groups.findIndex(g => g.id === drag.g), g = S.groups.splice(from, 1)[0];
+    S.groups.splice(S.groups.findIndex(x => x.id === t.dataset.g), 0, g);
+  } else if (t.classList.contains('gh')) {
+    moveTo(drag.cfg, t.dataset.g);
+  } else if (t.dataset.dropend) {
+    removeEverywhere(drag.cfg); S.loose.push(drag.cfg);
+  } else if (t.dataset.cfg !== drag.cfg) {
+    removeEverywhere(drag.cfg);
+    const list = containerOf(t.dataset.cfg);
+    list.splice(list.indexOf(t.dataset.cfg), 0, drag.cfg);
+  }
+  drag = null; render();
+});
+document.addEventListener('dragend', () => { drag = null; clearDrop(); });
+
+/* prototype bar */
+function proto(cmd) {
+  if (cmd === 'prev' || cmd === 'next') {
+    const i = KEYS.indexOf(variant);
+    variant = KEYS[(i + (cmd === 'next' ? 1 : KEYS.length - 1)) % KEYS.length];
+  }
+  if (cmd === 'theme') document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  if (cmd === 'state') { const s = $('#state'); s.style.display = s.style.display === 'block' ? 'none' : 'block'; }
+  if (cmd === 'reset') { clearRun(); S = seed(); }
+  const u = new URL(location); u.searchParams.set('variant', variant); u.searchParams.set('theme', document.documentElement.dataset.theme);
+  history.replaceState(null, '', u);
+  closeMenu(); render();
+}
+render();
+</script>
+</body>
+</html>

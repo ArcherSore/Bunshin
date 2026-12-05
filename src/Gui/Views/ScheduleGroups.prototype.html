@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<!--
+  PROTOTYPE, throwaway. 「定时」页如何适配配置组，?variant=A|B|C 切换（底部浮条或 ← → 键）。
+  侧边栏固定用已选的 A（分区标题）。同刻冲突按侧边栏从上到下的顺序计算（ADR 0023 / 0011）。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PROTOTYPE · 定时页适配配置组</title>
+<style>
+:root {
+  --surface:#FFFFFF; --subdued:#FAFAFA; --popover:#FFFFFF;
+  --text:rgba(0,0,0,.90); --secondary:rgba(0,0,0,.72); --muted:rgba(0,0,0,.60);
+  --border:rgba(0,0,0,.12); --rail-border:rgba(0,0,0,.08); --hover:rgba(0,0,0,.05); --active:rgba(0,0,0,.10);
+  --card:rgba(0,0,0,.035); --field:rgba(0,0,0,.05); --secondary-btn:rgba(0,0,0,.05);
+  --primary:#257DE0; --link:#1757AC;
+  --pin-active:#191919; --pin-sibling:rgba(0,0,0,.45); --pin-other:rgba(0,0,0,.18); --pin-member:#257DE0; --pin-warn:#E8A020;
+  --warn-surface:#FBF1DC; --warn-fg:#8A5A00; --day-on:#191919; --day-on-text:#fff;
+  --grid-weekday:rgba(0,0,0,.035);
+}
+:root[data-theme=dark] {
+  --surface:#1F1F1F; --subdued:#1F1F1F; --popover:#303030;
+  --text:rgba(255,255,255,.93); --secondary:rgba(255,255,255,.75); --muted:rgba(255,255,255,.57);
+  --border:rgba(255,255,255,.08); --rail-border:rgba(255,255,255,.10); --hover:rgba(255,255,255,.075); --active:rgba(255,255,255,.15);
+  --card:rgba(255,255,255,.035); --field:rgba(255,255,255,.05); --secondary-btn:rgba(255,255,255,.15);
+  --link:#6AABF1;
+  --pin-active:#EEEEEE; --pin-sibling:rgba(255,255,255,.5); --pin-other:rgba(255,255,255,.2); --pin-member:#6AABF1; --pin-warn:#E8A020;
+  --warn-surface:rgba(232,160,32,.15); --warn-fg:#F5C26B; --day-on:#EEEEEE; --day-on-text:#191919;
+  --grid-weekday:rgba(255,255,255,.03);
+}
+* { box-sizing:border-box; }
+html,body { margin:0; height:100%; background:#888; font:14px "Microsoft YaHei UI","Segoe UI",sans-serif; color:var(--text); }
+body { display:flex; align-items:center; justify-content:center; }
+.app { width:min(1440px, calc(100vw - 24px)); height:min(900px, calc(100vh - 72px)); display:flex; background:var(--surface); box-shadow:0 8px 40px rgba(0,0,0,.35); position:relative; overflow:hidden; user-select:none; }
+svg { width:16px; height:16px; flex:none; stroke:currentColor; fill:none; stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round; }
+
+/* sidebar: variant A from ConfigGroupSidebar.prototype.html */
+.sb { flex:none; width:288px; background:var(--subdued); border-right:1px solid var(--rail-border); display:flex; flex-direction:column; padding:0 8px 8px; }
+.sb-head { height:44px; display:flex; align-items:center; padding:0 8px; gap:8px; }
+.logo { width:24px; height:24px; border-radius:6px; background:linear-gradient(135deg,#e2533a,#7a2a1a); }
+.word { font:20px Georgia,serif; flex:1; }
+.row { height:32px; border-radius:8px; padding:0 8px; display:flex; align-items:center; gap:12px; cursor:default; }
+.row:hover { background:var(--hover); }
+.row.active { background:var(--active); }
+.ico { color:var(--muted); display:flex; }
+.label { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.trail { color:var(--muted); display:flex; align-items:center; gap:6px; white-space:nowrap; }
+.caption { height:24px; margin:20px 0 6px; padding:0 8px; color:var(--muted); display:flex; align-items:center; }
+.gh { height:28px; margin-top:10px; gap:4px; color:var(--muted); }
+.gh .label { flex:none; }
+.gh:hover { background:transparent; color:var(--text); }
+.faded .label { opacity:.42; }
+.loose-cap { height:28px; margin-top:10px; padding:0 8px; display:flex; align-items:center; color:var(--muted); }
+#sblist { flex:1; overflow:auto; }
+.util { border-top:1px solid var(--rail-border); padding-top:8px; }
+
+/* page chrome */
+main { flex:1; min-width:0; display:flex; flex-direction:column; }
+.mh { height:44px; flex:none; border-bottom:1px solid var(--rail-border); display:flex; align-items:center; gap:10px; padding:0 20px; font-size:13px; }
+.mh .muted { color:var(--muted); }
+.page { flex:1; overflow:auto; }
+.inner { max-width:1024px; padding:32px 32px 120px; margin:0 auto; }
+.banner { display:flex; align-items:baseline; gap:12px; margin-bottom:26px; flex-wrap:wrap; }
+.banner b { font-size:16px; font-weight:500; }
+.banner .muted { color:var(--muted); }
+.banner .members { color:var(--muted); font-size:13px; }
+
+/* timeline */
+.tl { position:relative; margin-left:48px; }
+.tl-axis { position:relative; height:18px; font-size:11px; color:var(--muted); }
+.tl-axis span { position:absolute; transform:translateX(-50%); }
+.tl-axis span:first-child { transform:none; } .tl-axis span:last-child { transform:translateX(-100%); }
+.tl-grid { position:relative; border:1px solid var(--rail-border); }
+.tl-row { height:29px; border-bottom:1px solid var(--rail-border); position:relative; }
+.tl-row:last-child { border-bottom:0; }
+.tl-row.wd { background:var(--grid-weekday); }
+.tl-row .day { position:absolute; left:-48px; top:6px; color:var(--secondary); }
+.tl-row.today .day { font-weight:700; color:var(--text); }
+.vline { position:absolute; top:0; bottom:0; width:1px; background:var(--rail-border); }
+.now { position:absolute; top:0; bottom:0; width:2px; background:var(--primary); }
+.pin { position:absolute; top:6px; width:6px; height:17px; border-radius:3px; transform:translateX(-50%); cursor:pointer; }
+.pin.active { background:var(--pin-active); }
+.pin.sibling { background:var(--pin-sibling); }
+.pin.other { background:var(--pin-other); }
+.pin.member { background:var(--pin-member); }
+.pin.skip { background:var(--pin-warn); }
+.pin.off { background:transparent !important; border:1px dashed var(--muted); }
+.pin.group-pin { width:10px; border-radius:4px; }
+.pin.group-pin::after { content:attr(data-n); position:absolute; top:-12px; left:50%; transform:translateX(-50%); font-size:9px; color:var(--muted); }
+.legend { display:flex; flex-wrap:wrap; gap:16px; margin:12px 0 0 48px; font-size:12px; color:var(--muted); }
+.legend span { display:flex; align-items:center; gap:6px; }
+.legend i { width:6px; height:12px; border-radius:3px; display:inline-block; }
+.divider { height:1px; background:var(--border); margin:24px 0; }
+
+/* focus row */
+.focus-row { display:flex; align-items:center; gap:10px; margin-bottom:8px; }
+.picker { height:32px; display:flex; align-items:center; gap:6px; padding:0 8px; margin-left:-8px; border-radius:8px; cursor:pointer; font-size:14px; max-width:260px; }
+.picker:hover { background:var(--hover); }
+.picker .chev { color:var(--muted); display:flex; }
+.count { color:var(--muted); }
+.sp { flex:1; }
+.btn2 { height:32px; padding:0 12px; border-radius:8px; background:var(--secondary-btn); display:flex; align-items:center; gap:6px; cursor:pointer; white-space:nowrap; }
+.btn2:hover { filter:brightness(.95); }
+.chain { color:var(--muted); font-size:13px; margin:-2px 0 12px; display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.chain .arrow { opacity:.6; }
+.chain .off { text-decoration:line-through; opacity:.7; }
+.tag { font-size:11px; padding:1px 6px; border-radius:4px; background:var(--field); color:var(--muted); }
+
+/* policy card (Inspector) */
+.prow { height:44px; border-radius:12px; padding:0 12px; display:flex; align-items:center; gap:12px; cursor:pointer; }
+.prow:hover { background:var(--hover); }
+.prow .sum { color:var(--muted); }
+.card { background:var(--card); border-radius:12px; padding:8px 8px 16px 12px; margin-bottom:4px; }
+.card-head { display:flex; align-items:center; gap:8px; height:36px; }
+.switch { width:32px; height:18px; border-radius:9px; background:var(--pin-other); position:relative; cursor:pointer; flex:none; }
+.switch::after { content:''; position:absolute; top:3px; left:3px; width:12px; height:12px; border-radius:50%; background:#fff; transition:left .12s; }
+.switch.on { background:var(--primary); }
+.switch.on::after { left:17px; }
+.pname { font-weight:500; padding:0 6px; }
+.iconbtn { width:28px; height:28px; border-radius:8px; display:flex; align-items:center; justify-content:center; color:var(--muted); cursor:pointer; }
+.iconbtn:hover { background:var(--hover); color:var(--text); }
+.field { display:flex; margin:12px 0 0 44px; gap:8px; align-items:flex-start; }
+.field .fl { width:40px; color:var(--muted); padding-top:6px; }
+.days { display:flex; gap:4px; align-items:center; flex-wrap:wrap; }
+.dchip { width:32px; height:32px; border-radius:8px; display:flex; align-items:center; justify-content:center; cursor:pointer; }
+.dchip:hover { background:var(--secondary-btn); }
+.dchip.on { background:var(--day-on); color:var(--day-on-text); }
+.presets { margin-left:12px; padding:2px; border-radius:8px; background:var(--field); display:flex; gap:2px; }
+.preset { height:28px; padding:0 11px; border-radius:6px; display:flex; align-items:center; color:var(--muted); cursor:pointer; border:1px solid transparent; }
+.preset.on { background:var(--surface); border-color:var(--border); color:var(--text); }
+.tchip { height:28px; padding:0 8px 0 10px; border-radius:8px; background:var(--field); display:flex; align-items:center; gap:8px; }
+.tchip .x { color:var(--muted); cursor:pointer; }
+.addt { height:28px; padding:0 10px; border-radius:8px; background:var(--field); display:flex; align-items:center; gap:6px; cursor:pointer; }
+.warn { margin:8px 0 0 44px; padding:6px 12px; border-radius:8px; background:var(--warn-surface); color:var(--warn-fg); font-size:13px; display:flex; gap:8px; align-items:center; }
+.note { margin:8px 0 0 44px; color:var(--muted); font-size:13px; }
+
+/* picker menu */
+.menu { position:absolute; z-index:20; min-width:240px; background:var(--popover); border:1px solid var(--border); border-radius:12px; box-shadow:0 8px 28px rgba(0,0,0,.2); padding:6px; max-height:420px; overflow:auto; }
+.mi { padding:6px 10px; border-radius:8px; cursor:pointer; display:flex; gap:8px; align-items:flex-start; }
+.mi:hover { background:var(--hover); }
+.mi .t { font-weight:500; }
+.mi .n { font-size:12px; color:var(--muted); margin-top:1px; }
+.mi .n.warn-t { color:var(--warn-fg); }
+.mi.sel .t { font-weight:700; }
+.mi.indent { padding-left:30px; }
+.mi .gi { color:var(--muted); display:flex; margin-top:2px; }
+.msec { font-size:12px; color:var(--muted); padding:8px 10px 4px; }
+.msep { height:1px; background:var(--border); margin:4px 6px; }
+
+/* variant C: object list column */
+.cwrap { display:flex; gap:28px; }
+.olist { flex:none; width:230px; border-right:1px solid var(--rail-border); padding-right:12px; }
+.olist .cap { color:var(--muted); font-size:13px; margin:2px 8px 8px; }
+.orow { min-height:40px; border-radius:8px; padding:4px 8px; cursor:pointer; display:flex; flex-direction:column; justify-content:center; }
+.orow:hover { background:var(--hover); }
+.orow.sel { background:var(--active); }
+.orow .ot { display:flex; align-items:center; gap:6px; }
+.orow .on { font-size:12px; color:var(--muted); }
+.orow .on.warn-t { color:var(--warn-fg); }
+.orow.member { padding-left:22px; }
+.orow.gcap { min-height:30px; color:var(--muted); margin-top:6px; }
+.orow.gcap.sel { color:var(--text); }
+.cmain { flex:1; min-width:0; }
+.inner.wide { max-width:1280px; }
+.count, .fl, .preset, .pname { white-space:nowrap; }
+.field .fl { flex:none; }
+
+.toast { position:absolute; right:24px; bottom:24px; background:var(--popover); border:1px solid var(--border); border-radius:8px; padding:8px 14px; box-shadow:0 4px 16px rgba(0,0,0,.15); color:var(--secondary); opacity:0; transition:opacity .2s; pointer-events:none; }
+.toast.on { opacity:1; }
+.proto { position:fixed; left:50%; bottom:14px; transform:translateX(-50%); z-index:50; display:flex; align-items:center; gap:10px; background:#111; color:#fff; border-radius:999px; padding:6px 10px; font:13px "Segoe UI","Microsoft YaHei UI",sans-serif; box-shadow:0 6px 20px rgba(0,0,0,.45); }
+.proto button { background:#2a2a2a; color:#fff; border:0; border-radius:999px; height:28px; min-width:28px; padding:0 10px; cursor:pointer; font:inherit; }
+.proto button:hover { background:#3b3b3b; }
+.proto .lbl { min-width:190px; text-align:center; font-weight:600; }
+.proto .div { width:1px; height:18px; background:#444; }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sb">
+    <div class="sb-head"><div class="logo"></div><div class="word">Bunshin</div></div>
+    <div class="row"><span class="ico"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></span><span class="label">新建配置</span></div>
+    <div class="row active"><span class="ico"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg></span><span class="label">定时</span><span class="trail" id="sb-next"></span></div>
+    <div class="caption">配置</div>
+    <div id="sblist"></div>
+    <div class="util">
+      <div class="row"><span class="label">更新</span></div><div class="row"><span class="label">帮助</span></div><div class="row"><span class="label">设置</span></div>
+    </div>
+  </aside>
+  <main>
+    <div class="mh"><span>定时</span><span class="muted">○ 桌面分身未启动</span></div>
+    <div class="page"><div class="inner" id="page"></div></div>
+  </main>
+  <div class="toast" id="toast"></div>
+</div>
+<div class="proto">
+  <button data-p="prev">←</button><span class="lbl" id="vlbl"></span><button data-p="next">→</button>
+  <span class="div"></span><button data-p="theme">明/暗</button><button data-p="reset">重置</button>
+</div>
+
+<script>
+const VARIANTS = { A:'下拉合并', B:'时间轴标出组成员', C:'左侧对象列表' };
+const KEYS = Object.keys(VARIANTS);
+const qs = new URLSearchParams(location.search);
+let variant = KEYS.includes(qs.get('variant')) ? qs.get('variant') : 'A';
+document.documentElement.dataset.theme = qs.get('theme') === 'dark' ? 'dark' : 'light';
+const DAYS = ['一','二','三','四','五','六','日'];
+const I = {
+  chev:'<svg viewBox="0 0 16 16"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg>',
+  up:'<svg viewBox="0 0 16 16"><path d="m4.5 9.5 3.5-3.5 3.5 3.5"/></svg>',
+  plus:'<svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>',
+  del:'<svg viewBox="0 0 16 16"><path d="M3.5 4.5h9M6.5 4.5V3h3v1.5M5 4.5l.5 8.5h5l.5-8.5"/></svg>',
+  warn:'<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5.2v3.3M8 10.6v.1"/></svg>',
+  folder:'<svg viewBox="0 0 16 16"><path d="M2 5.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6.5a1 1 0 0 0-1-1H8L6.5 4H3a1 1 0 0 0-1 1.5z"/></svg>',
+  clock:'<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg>',
+};
+
+let S, seq = 100;
+const P = (name, days, times, enabled = true) => ({id:'p' + (++seq), name, days, times, enabled});
+function seed() {
+  return {
+    configs: {
+      a:{name:'小号A', part:true, policies:[]},
+      b:{name:'小号B', part:true, policies:[P('午间', [0,1,2,3,4,5,6], ['12:00']), P('和组同刻', [0,1,2,3,4], ['08:00'])]},
+      c:{name:'小号C（已冻结）', part:false, policies:[]},
+      w:{name:'周末活动号', part:true, policies:[]},
+      d:{name:'一键日常', part:true, policies:[P('早班', [0,1,2,3,4], ['08:00']), P('晚班', [0,1,2,3,4,5,6], ['20:00'])]},
+      t:{name:'测试配置', part:true, policies:[]},
+    },
+    groups: [
+      {id:'g1', name:'QQ 小号', members:['a','b','c'], policies:[P('早班', [0,1,2,3,4], ['08:00']), P('周末', [5,6], ['09:30'])]},
+      {id:'g2', name:'周末活动', members:['w'], policies:[P('活动', [5], ['10:00'], false)]},
+    ],
+    loose: ['d','t'],
+    focus: 'g1', expanded: null,
+  };
+}
+S = seed(); S.expanded = S.groups[0].policies[0].id;
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 1800); }
+
+/* objects in sidebar order: group header position counts for the group */
+function objects() {
+  const list = [];
+  for (const g of S.groups) {
+    list.push({id:g.id, kind:'group', name:g.name, policies:g.policies, g});
+    for (const m of g.members) list.push({id:m, kind:'config', name:S.configs[m].name, policies:S.configs[m].policies, inGroup:g});
+  }
+  for (const m of S.loose) list.push({id:m, kind:'config', name:S.configs[m].name, policies:S.configs[m].policies});
+  return list;
+}
+const obj = id => objects().find(o => o.id === id);
+const runnable = o => o.kind !== 'group' || o.g.members.some(m => S.configs[m].part);
+const fires = (p, day, time) => p.enabled && p.days.includes(day) && p.times.includes(time);
+function winnerAt(day, time) { return objects().find(o => runnable(o) && o.policies.some(p => fires(p, day, time))); }
+function conflictsOf(o) {
+  const out = [];
+  for (const p of o.policies) if (p.enabled) for (const d of p.days) for (const t of p.times) {
+    const w = winnerAt(d, t);
+    if (w && w.id !== o.id) out.push({p, d, t, w});
+  }
+  return out;
+}
+const dayText = days => {
+  const s = [...days].sort().join();
+  if (s === '0,1,2,3,4,5,6') return '每天'; if (s === '0,1,2,3,4') return '工作日'; if (s === '5,6') return '周末';
+  return days.length ? '周' + [...days].sort().map(d => DAYS[d]).join('、') : '未选星期';
+};
+function nowParts() { const n = new Date(); return {day:(n.getDay() + 6) % 7, min:n.getHours() * 60 + n.getMinutes()}; }
+const toMin = t => +t.slice(0, 2) * 60 + +t.slice(3);
+function nextOf(o) {
+  const {day, min} = nowParts(); let best = null;
+  for (let k = 0; k < 8 && !best; k++) {
+    const d = (day + k) % 7;
+    const times = o.policies.filter(p => p.enabled && p.days.includes(d)).flatMap(p => p.times)
+      .filter(t => k > 0 || toMin(t) > min).sort();
+    for (const t of times) { if (winnerAt(d, t)?.id === o.id) { best = {k, d, t}; break; } }
+  }
+  return best;
+}
+const whenText = n => (n.k === 0 ? '今天' : n.k === 1 ? '明天' : '周' + DAYS[n.d]) + ' ' + n.t;
+function listState(o) {
+  if (o.kind === 'group' && !runnable(o)) return {text:'没有参与的配置', warn:true};
+  const c = conflictsOf(o);
+  const n = nextOf(o);
+  if (c.length) return {text:`${dayText([...new Set(c.map(x => x.d))])} ${[...new Set(c.map(x => x.t))].join('、')} 将跳过`, warn:true};
+  return {text: n ? whenText(n) : '未安排', warn:false};
+}
+function globalNext() {
+  let best = null;
+  for (const o of objects()) { const n = nextOf(o); if (n && (!best || n.k * 1440 + toMin(n.t) < best.n.k * 1440 + toMin(best.n.t))) best = {o, n}; }
+  return best;
+}
+
+/* ---------------- rendering ---------------- */
+function renderSidebar() {
+  let h = '';
+  for (const g of S.groups) {
+    h += `<div class="row gh"><span class="label">${esc(g.name)}</span><span class="ico">${I.chev}</span></div>`;
+    for (const m of g.members) { const c = S.configs[m]; h += `<div class="row ${c.part ? '' : 'faded'}"><span class="label">${esc(c.name)}</span><span class="trail">${c.policies.length ? `<span class="ico">${I.clock}</span>` : ''}</span></div>`; }
+  }
+  h += '<div class="loose-cap">未分组</div>';
+  for (const m of S.loose) { const c = S.configs[m]; h += `<div class="row"><span class="label">${esc(c.name)}</span><span class="trail">${c.policies.length ? `<span class="ico">${I.clock}</span>` : ''}</span></div>`; }
+  $('#sblist').innerHTML = h;
+  const gn = globalNext(); $('#sb-next').textContent = gn ? whenText(gn.n) : '';
+}
+
+function chainHtml(o) {
+  if (o.kind !== 'group') return o.inGroup ? `<div class="chain">属于组「${esc(o.inGroup.name)}」，组定时到点时也会随组运行</div>` : '';
+  const on = o.g.members.filter(m => S.configs[m].part), off = o.g.members.filter(m => !S.configs[m].part);
+  if (!on.length) return '<div class="chain">组里没有参与运行的配置，到点会跳过</div>';
+  return `<div class="chain">依次运行 ${on.map(m => esc(S.configs[m].name)).join(' <span class="arrow">→</span> ')}${off.length ? `<span>·</span><span>不参与：${off.map(m => esc(S.configs[m].name)).join('、')}</span>` : ''}</div>`;
+}
+
+function banner() {
+  const gn = globalNext();
+  if (!gn) return `<div class="banner"><b>本周</b><span class="muted">下次运行</span><span>没有启用的定时</span></div>`;
+  const pol = gn.o.policies.filter(p => fires(p, gn.n.d, gn.n.t)).map(p => p.name).join('、');
+  let extra = '';
+  if (gn.o.kind === 'group' && variant !== 'A') {
+    const on = gn.o.g.members.filter(m => S.configs[m].part).map(m => S.configs[m].name);
+    extra = `<span class="members">依次运行 ${on.map(esc).join(' → ')}</span>`;
+  }
+  return `<div class="banner"><b>本周</b><span class="muted">下次运行</span><span>${whenText(gn.n)} · ${esc(gn.o.name)} · ${esc(pol)}</span>${extra}</div>`;
+}
+
+function timeline() {
+  const objs = objects(), focus = obj(S.focus), {day:today, min} = nowParts();
+  const memberIds = focus.kind === 'group' ? focus.g.members : [];
+  const lane = objs.length <= 1 ? 0 : Math.min(7, 28 / (objs.length - 1));
+  let rows = '';
+  for (let d = 0; d < 7; d++) {
+    const at = t => objs.flatMap(o => o.policies.filter(p => p.days.includes(d) && p.times.includes(t)).map(p => p.id));
+    objs.forEach((o, i) => {
+      for (const p of o.policies) if (p.days.includes(d)) for (const t of p.times) {
+        const same = at(t), off = same.length > 1 ? (same.indexOf(p.id) - (same.length - 1) / 2) * 8 : 0;
+        const w = p.enabled ? winnerAt(d, t) : null;
+        const skipped = w && w.id !== o.id;
+        let role = o.id === S.focus ? 'active' : 'other';
+        if (variant === 'B' && role === 'other' && memberIds.includes(o.id)) role = 'member';
+        const cls = ['pin', role, p.enabled ? '' : 'off', variant === 'B' && o.kind === 'group' ? 'group-pin' : ''].join(' ');
+        const n = o.kind === 'group' ? o.g.members.filter(m => S.configs[m].part).length : '';
+        const tip = `${o.name}${o.kind === 'group' ? '（组）' : ''} · ${p.name} ${t}${p.enabled ? '' : '（已停用）'}${skipped ? `\n与「${w.name}」同时到点，将跳过` : ''}`;
+        pinsHtml.push(`<div class="${cls}" data-n="${n}" data-focus="${o.id}" data-pol="${p.id}" title="${esc(tip)}" style="left:calc(${toMin(t) / 1440 * 100}% + ${off}px)"></div>`);
+      }
+    });
+    rows += `<div class="tl-row ${d < 5 ? 'wd' : ''} ${d === today ? 'today' : ''}"><span class="day">周${DAYS[d]}</span>${pinsHtml.splice(0).join('')}${d === today ? `<div class="now" style="left:${min / 1440 * 100}%"></div>` : ''}</div>`;
+  }
+  const lines = [6, 12, 18].map(h => `<div class="vline" style="left:${h / 24 * 100}%"></div>`).join('');
+  const legend = [
+    ['var(--pin-active)', '当前选中'],
+    ...(variant === 'B' && focus.kind === 'group' ? [['var(--pin-member)', '组内配置自己的定时']] : []),
+    ['var(--pin-other)', '其他'], ['transparent;border:1px dashed var(--muted)', '已停用'],
+  ].map(([c, t]) => `<span><i style="background:${c}"></i>${t}</span>`).join('');
+  return `<div class="tl"><div class="tl-axis"><span style="left:0">0:00</span><span style="left:25%">6:00</span><span style="left:50%">12:00</span><span style="left:75%">18:00</span><span style="left:100%">24:00</span></div>
+    <div class="tl-grid">${lines}${rows}</div></div><div class="legend">${legend}</div>`;
+}
+const pinsHtml = [];
+
+function policyBlock(o) {
+  let h = '';
+  for (const p of o.policies) {
+    if (p.id !== S.expanded) {
+      h += `<div class="prow" data-expand="${p.id}"><span class="switch ${p.enabled ? 'on' : ''}" data-toggle="${p.id}"></span><span class="pname">${esc(p.name)}</span><span class="sum">${dayText(p.days)} · ${p.times.join('、')}</span></div>`;
+      continue;
+    }
+    const sorted = [...p.days].sort().join();
+    const preset = (k, v) => `<span class="preset ${sorted === v ? 'on' : ''}" data-preset="${v}">${k}</span>`;
+    h += `<div class="card"><div class="card-head"><span class="switch ${p.enabled ? 'on' : ''}" data-toggle="${p.id}"></span><span class="pname">${esc(p.name)}</span><span class="sp"></span>
+        <span class="iconbtn" data-delpol="${p.id}" title="删除这条定时">${I.del}</span><span class="iconbtn" data-collapse="1" title="收起">${I.up}</span></div>
+      <div class="field"><span class="fl">星期</span><div class="days">${DAYS.map((x, i) => `<span class="dchip ${p.days.includes(i) ? 'on' : ''}" data-day="${i}">${x}</span>`).join('')}
+        <span class="presets">${preset('工作日', '0,1,2,3,4')}${preset('周末', '5,6')}${preset('每天', '0,1,2,3,4,5,6')}</span></div></div>
+      <div class="field"><span class="fl">时间</span><div class="days">${p.times.map(t => `<span class="tchip">${t}<span class="x" data-deltime="${t}">✕</span></span>`).join('')}
+        <span class="addt" data-addtime="1">${I.plus}添加时间</span></div></div>`;
+    const bucket = (list, keyOf) => { const m = new Map(); for (const c of list) { const k = keyOf(c) + '|' + c.t; if (!m.has(k)) m.set(k, {c, days:[]}); m.get(k).days.push(c.d); } return [...m.values()]; };
+    for (const {c, days} of bucket(conflictsOf(o).filter(x => x.p === p), c => c.w.id)) {
+      h += `<div class="warn">${I.warn}${dayText([...new Set(days)])} ${c.t} 与「${esc(c.w.name)}」同时到点，${o.kind === 'group' ? '本组' : '本配置'}将跳过</div>`;
+    }
+    const losers = new Map();
+    for (const other of objects()) if (other.id !== o.id) {
+      for (const {c, days} of bucket(conflictsOf(other).filter(x => x.w.id === o.id && fires(p, x.d, x.t)), () => other.id)) {
+        const k = dayText([...new Set(days)]) + ' ' + c.t;
+        if (!losers.has(k)) losers.set(k, []);
+        losers.get(k).push(`「${esc(other.name)}」`);
+      }
+    }
+    for (const [k, names] of losers) h += `<div class="warn">${I.warn}${k} 同时到点的${names.join('')}将跳过</div>`;
+    h += '</div>';
+  }
+  if (!o.policies.length) h += `<div class="note">点击时间轴创建第一条定时</div>`;
+  return h;
+}
+
+function focusRow(o, withPicker) {
+  const n = o.policies.length, on = o.policies.filter(p => p.enabled).length;
+  const name = `${o.kind === 'group' && variant !== 'A' ? `<span class="tag">组</span>` : ''}<span class="label">${esc(o.name)}</span>`;
+  const head = withPicker ? `<span class="picker" id="picker">${o.kind === 'group' ? `<span class="ico">${I.folder}</span>` : ''}${name}<span class="chev">${I.chev}</span></span>`
+                          : `<span style="font-weight:500;display:flex;gap:6px;align-items:center">${name}</span>`;
+  return `<div class="focus-row">${head}<span class="sp"></span>
+    <span class="btn2" data-newpol="1">${I.plus}新建定时</span></div>${variant === 'A' ? '' : chainHtml(o)}`;
+}
+
+function objectList() {
+  let h = '<div class="olist"><div class="cap">定时对象</div>';
+  const row = (o, cls) => { const st = listState(o); return `<div class="orow ${cls} ${S.focus === o.id ? 'sel' : ''}" data-focus="${o.id}"><span class="ot">${o.kind === 'group' ? `<span class="ico">${I.folder}</span>` : ''}<span class="label">${esc(o.name)}</span></span><span class="on ${st.warn ? 'warn-t' : ''}">${esc(st.text)}</span></div>`; };
+  for (const g of S.groups) {
+    h += row(obj(g.id), '');
+    for (const m of g.members) h += row(obj(m), 'member');
+  }
+  h += '<div class="cap" style="margin-top:12px">未分组</div>';
+  for (const m of S.loose) h += row(obj(m), '');
+  return h + '</div>';
+}
+
+function render() {
+  renderSidebar();
+  const o = obj(S.focus);
+  let h = banner() + timeline() + '<div class="divider"></div>';
+  if (variant === 'C') {
+    h = banner() + timeline() + '<div class="divider"></div>' + `<div class="cwrap">${objectList()}<div class="cmain">${focusRow(o, false)}${policyBlock(o)}</div></div>`;
+  } else {
+    h += focusRow(o, true) + policyBlock(o);
+  }
+  $('#page').innerHTML = h;
+  $('#page').classList.toggle('wide', variant === 'C');
+  $('#vlbl').textContent = `${variant}（${VARIANTS[variant]}）`;
+}
+
+/* ---------------- picker menu ---------------- */
+let menuEl = null;
+function closeMenu() { menuEl?.remove(); menuEl = null; }
+function openPicker(anchor) {
+  closeMenu();
+  const item = (o, cls) => { const st = listState(o); return `<div class="mi ${cls} ${S.focus === o.id ? 'sel' : ''}" data-focus="${o.id}">${o.kind === 'group' ? `<span class="gi">${I.folder}</span>` : ''}<div><div class="t">${esc(o.name)}</div><div class="n ${st.warn ? 'warn-t' : ''}">${esc(st.text)}</div></div></div>`; };
+  let h = '';
+  if (variant === 'B') {
+    h += '<div class="msec">配置组</div>';
+    for (const g of S.groups) h += item(obj(g.id), '');
+    h += '<div class="msep"></div><div class="msec">配置</div>';
+    for (const g of S.groups) for (const m of g.members) h += item(obj(m), '');
+    for (const m of S.loose) h += item(obj(m), '');
+  } else {
+    for (const g of S.groups) { h += item(obj(g.id), ''); for (const m of g.members) h += item(obj(m), 'indent'); }
+    h += '<div class="msep"></div>';
+    for (const m of S.loose) h += item(obj(m), '');
+  }
+  menuEl = document.createElement('div'); menuEl.className = 'menu'; menuEl.innerHTML = h;
+  const r = anchor.getBoundingClientRect(), app = $('#app').getBoundingClientRect();
+  menuEl.style.left = (r.left - app.left) + 'px'; menuEl.style.top = (r.bottom - app.top + 4) + 'px';
+  $('#app').appendChild(menuEl);
+}
+
+/* ---------------- events ---------------- */
+function focusObj(id) { S.focus = id; const o = obj(id); S.expanded = o.policies[0]?.id ?? null; }
+function editing() { const o = obj(S.focus); return o.policies.find(p => p.id === S.expanded); }
+document.addEventListener('click', e => {
+  const t = e.target;
+  if (t.closest('[data-p]')) return proto(t.closest('[data-p]').dataset.p);
+  if (t.closest('#picker')) { menuEl ? closeMenu() : openPicker(t.closest('#picker')); return; }
+  const f = t.closest('[data-focus]');
+  if (f) { closeMenu(); focusObj(f.dataset.focus); if (f.dataset.pol) S.expanded = f.dataset.pol; return render(); }
+  if (menuEl && !menuEl.contains(t)) closeMenu();
+  const o = obj(S.focus), p = editing();
+  if (t.closest('[data-toggle]')) { const pol = o.policies.find(x => x.id === t.closest('[data-toggle]').dataset.toggle); pol.enabled = !pol.enabled; return render(); }
+  if (t.closest('[data-expand]')) { S.expanded = t.closest('[data-expand]').dataset.expand; return render(); }
+  if (t.closest('[data-collapse]')) { S.expanded = null; return render(); }
+  if (t.closest('[data-delpol]')) { o.policies.splice(o.policies.indexOf(p), 1); S.expanded = o.policies[0]?.id ?? null; return render(); }
+  if (t.closest('[data-newpol]')) { const np = P('定时 ' + (o.policies.length + 1), [0,1,2,3,4,5,6], ['09:00']); o.policies.push(np); S.expanded = np.id; return render(); }
+  if (p && t.closest('[data-day]')) { const d = +t.closest('[data-day]').dataset.day; p.days = p.days.includes(d) ? p.days.filter(x => x !== d) : [...p.days, d]; return render(); }
+  if (p && t.closest('[data-preset]')) { p.days = t.closest('[data-preset]').dataset.preset.split(',').map(Number); return render(); }
+  if (p && t.closest('[data-deltime]')) { p.times = p.times.filter(x => x !== t.closest('[data-deltime]').dataset.deltime); return render(); }
+  if (p && t.closest('[data-addtime]')) {
+    const v = prompt('时间（HH:MM）', '08:00'); if (v && /^\d\d:\d\d$/.test(v) && !p.times.includes(v)) { p.times.push(v); p.times.sort(); } return render();
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeMenu();
+  if (e.key === 'ArrowLeft') proto('prev');
+  if (e.key === 'ArrowRight') proto('next');
+});
+function proto(cmd) {
+  if (cmd === 'prev' || cmd === 'next') { const i = KEYS.indexOf(variant); variant = KEYS[(i + (cmd === 'next' ? 1 : KEYS.length - 1)) % KEYS.length]; }
+  if (cmd === 'theme') document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  if (cmd === 'reset') { S = seed(); S.expanded = S.groups[0].policies[0].id; }
+  const u = new URL(location); u.searchParams.set('variant', variant); u.searchParams.set('theme', document.documentElement.dataset.theme);
+  history.replaceState(null, '', u); closeMenu(); render();
+}
+render();
+</script>
+</body>
+</html>
