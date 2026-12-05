@@ -46,11 +46,29 @@ public partial class MainWindow
         return result;
     }
 
+    // Stopping ends the group at once, whatever its member is doing. A member that has been submitted is stopped as
+    // soon as the Stop control would allow it; a member being prepared is never submitted.
     internal void RequestGroupStop()
     {
         if (_lifecycle.Orchestration.Group is not { } group) return;
-        _lifecycle.SetGroup(group with { StopRequested = true });
-        StopRunButton_Click(this, new RoutedEventArgs());
+        EndGroupRun(group, "已停止");
+        _groupMemberStop = group.Member;
+        StopGroupMemberWhenStoppable();
+    }
+
+    // A Run whose group was stopped, until it is stopped or settles. Checked on every runtime refresh.
+    private RunKey? _groupMemberStop;
+
+    private void StopGroupMemberWhenStoppable()
+    {
+        if (_groupMemberStop is not { } key) return;
+        if (_lifecycle.Orchestration.Lifecycle.Runs.GetValueOrDefault(key) is not { Settled: false }) {
+            _groupMemberStop = null;
+        } else if (CurrentControls.Action is RuntimeAction.Stop { Enabled: true }
+            && _workerSnapshot.WorkerSnapshot?.ActiveRun?.RunId == key.RunId) {
+            _groupMemberStop = null;
+            StopRunButton_Click(this, new RoutedEventArgs());
+        }
     }
 
     private async Task<ScheduledRunResult> StartGroupInGateAsync(GroupRunState start, ScheduledSettlement? previous,
@@ -61,8 +79,19 @@ public partial class MainWindow
         if (admission.Refused is { } refused) return refused;
         _lifecycle.SetGroup(start);
         // Once admitted, the group owns the opportunity whatever becomes of its members.
-        var first = await RunMembersInGateAsync(start.RunId, exitGeneration, admission.HadSession, policyTime);
+        var first = await DriveGroupAsync(start.RunId, null,
+            () => RunMembersInGateAsync(start.RunId, exitGeneration, admission.HadSession, policyTime));
         return new(ScheduledRunDisposition.Admitted, first.RunId, first.Reason);
+    }
+
+    // Each step of the driver ends with a newly submitted member or with the group over, however it leaves.
+    private async Task<T> DriveGroupAsync<T>(Guid runId, RunKey? member, Func<Task<T>> step)
+    {
+        try {
+            return await step();
+        } finally {
+            if (Owns(runId, out var state) && state.Member == member) EndGroupRun(state, "已中止");
+        }
     }
 
     // Holds the gate from one member to the next until a member is submitted; an invalid member or a failed
@@ -72,10 +101,6 @@ public partial class MainWindow
     {
         var result = new ScheduledRunResult(ScheduledRunDisposition.Busy, Reason: GroupStoppedReason);
         while (Owns(runId, out var state)) {
-            if (state.StopRequested) {
-                EndGroupRun(state, "已停止");
-                break;
-            }
             var id = state.Members[state.Index];
             var label = GroupLabel(state.Mode);
             var name = ConfigurationName(id) ?? id.ToString();
@@ -89,23 +114,23 @@ public partial class MainWindow
                 var changed = await ChangeOverAsync(project!, id, name, attempt!, hadSession, exitGeneration,
                     $"启动「{name}」（{(policyTime is null ? progress : $"{policyTime}，{progress}")}）",
                     keepEnvironment: state.Mode == GroupRunMode.Manual || !last, label,
-                    () => !Owns(runId, out var current) || current.StopRequested);
+                    stopRequested: () => !Owns(runId, out _),
+                    // The stop check just before leaves the group owned here.
+                    submitting: key => _lifecycle.SetGroup(_lifecycle.Orchestration.Group! with { Member = key }));
                 result = changed.Result;
                 if (result.RunId.HasValue) {
-                    _ = FollowGroupMemberAsync(runId, _lifecycle.Orchestration.Scheduled!.Key, exitGeneration);
+                    if (Owns(runId, out var current)) _ = FollowGroupMemberAsync(runId, current.Member!.Value, exitGeneration);
                     break;
                 }
                 if (changed.OldSessionUnconfirmed || result.Disposition == ScheduledRunDisposition.Busy
                     || ScheduledStartClosing(exitGeneration)) {
-                    if (Owns(runId, out var current)) {
-                        EndGroupRun(current, result.Reason == GroupStoppedReason ? "已停止" : "已中止");
-                    }
+                    if (Owns(runId, out var current)) EndGroupRun(current, "已中止");
                     break;
                 }
             }
             policyTime = null;
             hadSession = _sessionManager.HasChildSession;
-            if (!Owns(runId, out var now) || now.StopRequested) continue;
+            if (!Owns(runId, out var now)) break;
             if (last) {
                 EndGroupRun(now, "已结束");
                 break;
@@ -115,26 +140,27 @@ public partial class MainWindow
         return result;
     }
 
-    private async Task FollowGroupMemberAsync(Guid runId, RunKey key, int exitGeneration)
-    {
-        var terminal = await SettledAsync(key);
-        if (!Owns(runId, out var state)) return;
-        if (state.StopRequested || terminal == RunState.Cancelled) {
-            EndGroupRun(state, "已停止");
-            return;
-        }
-        if (state.Index == state.Members.Length - 1) {
-            EndGroupRun(state, "已结束");
-            return;
-        }
-        _lifecycle.SetGroup(state with { Index = state.Index + 1 });
-        try {
-            // Queued, so the gap between members cannot be taken by a start that would otherwise yield.
-            await _environment.RunExclusiveAsync(() => NextMemberInGateAsync(runId, exitGeneration));
-        } catch (OperationCanceledException) when (ScheduledStartClosing(exitGeneration)) {
-            if (Owns(runId, out var current)) EndGroupRun(current, "已中止");
-        }
-    }
+    private Task FollowGroupMemberAsync(Guid runId, RunKey key, int exitGeneration) =>
+        DriveGroupAsync(runId, key, async () => {
+            var settled = await SettledAsync(key);
+            if (!Owns(runId, out var state)) return true;
+            if (settled?.TerminalState == RunState.Cancelled) {
+                EndGroupRun(state, "已停止");
+                return true;
+            }
+            if (state.Index == state.Members.Length - 1) {
+                EndGroupRun(state, "已结束");
+                return true;
+            }
+            _lifecycle.SetGroup(state with { Index = state.Index + 1 });
+            try {
+                // Queued, so the gap between members cannot be taken by a start that would otherwise yield.
+                await _environment.RunExclusiveAsync(() => NextMemberInGateAsync(runId, exitGeneration));
+            } catch (OperationCanceledException) when (ScheduledStartClosing(exitGeneration)) {
+                // The step's end below finishes the group.
+            }
+            return true;
+        });
 
     private async Task NextMemberInGateAsync(Guid runId, int exitGeneration)
     {
@@ -149,16 +175,17 @@ public partial class MainWindow
         await RunMembersInGateAsync(runId, exitGeneration, _sessionManager.HasChildSession);
     }
 
-    // Completes with the Run's terminal state, or null when it settled without one.
-    private Task<RunState?> SettledAsync(RunKey key)
+    // Completes once the Run has settled, or once its faulted Worker leaves the result unconfirmed: the reducer
+    // reports that as "任务未能确认结束" and no later evidence settles it.
+    private Task<TrackedRun?> SettledAsync(RunKey key)
     {
-        var settled = new TaskCompletionSource<RunState?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var settled = new TaskCompletionSource<TrackedRun?>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Check()
         {
             var run = _lifecycle.Orchestration.Lifecycle.Runs.GetValueOrDefault(key);
-            if (run is { Settled: false }) return;
+            if (run is { Settled: false, SeenFaulted: false }) return;
             _lifecycle.Changed -= Check;
-            settled.SetResult(run?.TerminalState);
+            settled.SetResult(run);
         }
         _lifecycle.Changed += Check;
         Check();

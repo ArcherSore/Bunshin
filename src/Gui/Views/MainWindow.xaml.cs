@@ -1104,6 +1104,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         ReevaluateOnboarding();
         ObserveRunRecords();
         ApplyRuntimeControls(CurrentControls);
+        StopGroupMemberWhenStoppable();
     }
 
     private string ActiveConfigurationName => _projectPlan is { } project

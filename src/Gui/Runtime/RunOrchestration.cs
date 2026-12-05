@@ -8,9 +8,10 @@ namespace Gui.Runtime;
 
 internal enum CleanupStage { None, Pending, WaitingForGate, Finished }
 internal enum GroupRunMode { Manual, Scheduled }
-// One run of a whole configuration group. Members are frozen when it starts; Index is the current member.
+// One run of a whole configuration group. Members are frozen when it starts; Index is the current member and
+// Member the Run most recently submitted for one.
 internal sealed record GroupRunState(Guid RunId, Guid GroupId, string Name, GroupRunMode Mode,
-    ImmutableArray<Guid> Members, int Index, bool StopRequested = false);
+    ImmutableArray<Guid> Members, int Index, RunKey? Member = null);
 internal sealed record ScheduledSettlement(RunKey Key, string Name,
     CleanupStage Cleanup = CleanupStage.None, Exception? Failure = null)
 {

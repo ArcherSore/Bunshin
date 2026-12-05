@@ -299,10 +299,11 @@ public partial class MainWindow
     private sealed record ChangeOverResult(ScheduledRunResult Result, bool OldSessionUnconfirmed);
 
     // Activates the configuration, confirms the old Child Session ended, prepares a new one and submits the Run.
-    // A group passes stopRequested, checked where a priority request would also prevent the submission.
+    // A group passes stopRequested, checked where a priority request would also prevent the submission, and learns
+    // the submitted Run's key through submitting.
     private async Task<ChangeOverResult> ChangeOverAsync(ProjectPlanModule project, Guid configurationId, string name,
         RunStartAttempt attempt, bool hadSession, int exitGeneration, string startLine, bool keepEnvironment,
-        string label = ScheduleLabel, Func<bool>? stopRequested = null)
+        string label = ScheduleLabel, Func<bool>? stopRequested = null, Action<RunKey>? submitting = null)
     {
         Guid? submitted = null;
         var endingOldSession = false;
@@ -336,6 +337,7 @@ public partial class MainWindow
                         ?? throw new InvalidOperationException("Worker 快照已失效。");
                     var key = new RunKey(worker.WorkerInstanceId, attempt.RunId);
                     submitted = attempt.RunId;
+                    submitting?.Invoke(key);
                     await SubmitRunAsync(CreateRunIntent(RunSource.Scheduled, configurationId, name)
                         with { KeepEnvironment = keepEnvironment }, key, attempt);
                 }

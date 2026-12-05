@@ -137,6 +137,7 @@ internal static partial class SelfTestRunner
             FinishGroupMember(f, AcceptGroupMember(f, 0), RunState.Succeeded);
             PumpUntil(() => preparingC, "应开始准备 C。");
             f.Window.RequestGroupStop();
+            Require(f.Window.CurrentGroupRun is null, "准备中点停止整组应立即结束整组。");
             releaseStopped.SetResult();
             PumpUntil(() => f.Window.CurrentGroupRun is null, "准备中停止后整组应结束。");
             logger.EntryWritten -= Record;
@@ -146,6 +147,45 @@ internal static partial class SelfTestRunner
             if (name != "丙") return;
             preparingC = true;
             await releaseStopped.Task;
+        });
+
+        // Stopping after A's start was sent but before its reply still stops A once it runs.
+        WithGroupRun(logger, Path.Combine(directory, "stop-starting"), f => {
+            _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
+            var a = AcceptGroupMember(f, 0, beforeReply: () => {
+                f.Window.RequestGroupStop();
+                Require(f.Window.CurrentGroupRun is null, "提交中点停止整组应立即结束整组。");
+            });
+            var stop = Task.Run(() => WorkerCoordinatorSelfTest.ReadRequestAsync(a.Pipe, ProtocolOperations.RunStop, f.Token));
+            PumpUntil(() => stop.IsCompleted, "回执后应停止已提交的 A。");
+            Require(ProtocolJson.Deserialize<RunStopRequest>(stop.Result.Data).RunId == a.Run.RunId
+                && f.Prepared.SequenceEqual([f.A]), "停止整组后不应继续执行 A 或准备 C。");
+        });
+
+        // A Worker that faults with A still active leaves A's result unconfirmed: the group changes over to C.
+        WithGroupRun(logger, Path.Combine(directory, "faulted"), f => {
+            _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
+            var a = AcceptGroupMember(f, 0);
+            var faulted = WorkerCoordinatorSelfTest.CreateSnapshot(a.Record, 0) with {
+                StateRevision = 3, WorkerState = WorkerState.Faulted, RunState = RunState.Running, ActiveRun = a.Run
+            };
+            Task.Run(() => a.Pipe.WriteAsync(StateEvent(faulted), f.Token)).GetAwaiter().GetResult();
+            FinishGroupMember(f, AcceptGroupMember(f, 1), RunState.Succeeded);
+            PumpUntil(() => f.Window.CurrentGroupRun is null, "C 结束后整组应结束。");
+            Require(f.Prepared.SequenceEqual([f.A, f.C]) && f.Wts.LogoffAttempts.SequenceEqual([f.SessionId]),
+                "故障成员的结果无法确认时应换场继续下一项。");
+        });
+
+        // A Windows failure between members ends the group instead of leaving it busy.
+        WithGroupRun(logger, Path.Combine(directory, "wts-failure"), f => {
+            _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
+            var a = AcceptGroupMember(f, 0);
+            f.Wts.QueryFails = true;
+            FinishGroupMember(f, a, RunState.Succeeded);
+            PumpUntil(() => f.Window.CurrentGroupRun is null, "换场前查询分身失败后整组应结束。");
+            f.Wts.QueryFails = false;
+            Require(f.Prepared.SequenceEqual([f.A]) && f.Activity.Contains("整组「日常组」已中止"),
+                "续跑失败时应中止剩余项并记明。");
         });
 
         // The old environment cannot be confirmed ended before C: the group stops there.
@@ -245,7 +285,7 @@ internal static partial class SelfTestRunner
     }
 
     // Waits for the member's new Worker, accepts its start and reports it running.
-    private static GroupMember AcceptGroupMember(GroupRunFixture f, int index)
+    private static GroupMember AcceptGroupMember(GroupRunFixture f, int index, Action? beforeReply = null)
     {
         PumpUntil(() => f.Workers.Count > index && f.Workers[index].IsCompleted, $"第 {index + 1} 项应启动新的 Worker。");
         var (pipe, record) = f.Workers[index].GetAwaiter().GetResult();
@@ -256,6 +296,7 @@ internal static partial class SelfTestRunner
         var running = WorkerCoordinatorSelfTest.CreateSnapshot(record, 0) with {
             StateRevision = 2, RunState = RunState.Running, ActiveRun = run
         };
+        beforeReply?.Invoke();
         Task.Run(async () => {
             await pipe.WriteAsync(StateEvent(running), f.Token);
             await pipe.WriteAsync(WireEnvelope.Response(ProtocolOperations.RunStart, request.Result.RequestId!.Value,
