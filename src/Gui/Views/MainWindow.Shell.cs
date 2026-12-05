@@ -168,5 +168,5 @@ public partial class MainWindow
     }
 
     private SchedulePreview CreateSidebarSchedulePreview(ProjectModel.ProjectPlanModule project) =>
-        new(project.Configurations, ScheduleInvalidReason, _scheduleClock.GetLocalNow().DateTime);
+        new(ScheduleTargets(project), ScheduleInvalidReason, _scheduleClock.GetLocalNow().DateTime);
 }

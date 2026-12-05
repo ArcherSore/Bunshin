@@ -44,6 +44,11 @@ public partial class MainWindow
             _settings.TrySaveCollapsedConfigurationGroups(_collapsedConfigurationGroups);
             RefreshSidebarSchedule();
         };
+        list.DropRequested += (_, request) => DropSidebarConfiguration(request.Id, request.GroupId, request.Position);
+        list.GroupMoveRequested += (_, request) => {
+            if (TaskPlanEditor.CanChangeConfiguration()) TaskPlanEditor.MoveConfigurationGroup(request.Id, request.Position);
+        };
+        list.GroupAddRequested += (_, id) => AddConfigurationToSidebarGroup(id);
         list.GroupMenuRequested += (_, request) => OpenConfigurationGroupMenu(request.Id, request.Anchor);
         list.GroupRunToggled += (_, id) => ToggleGroupRun(id);
         Sidebar.NewGroupRequested += (_, _) => CreateSidebarGroup(null);
@@ -90,10 +95,12 @@ public partial class MainWindow
         return SidebarConfigurations(project).Select(c => c.Id).Where(id => !members.Contains(id));
     }
 
-    private void PrependUngrouped(IReadOnlyList<Guid> ids)
+    private void PlaceUngrouped(IReadOnlyList<Guid> ids, int position = 0)
     {
         if (ids.Count == 0) return;
-        _sidebarConfigurationOrder = [.. ids, .. UngroupedSidebarOrder(_projectPlan!).Where(id => !ids.Contains(id))];
+        var order = UngroupedSidebarOrder(_projectPlan!).Where(id => !ids.Contains(id)).ToList();
+        order.InsertRange(position, ids);
+        _sidebarConfigurationOrder = order;
         _settings.TrySaveSidebarConfigurationOrder(_sidebarConfigurationOrder);
         RefreshSidebarSchedule();
     }
@@ -110,21 +117,44 @@ public partial class MainWindow
         }
     }
 
-    private void MoveConfigurationToSidebarGroup(Guid id, Guid? target)
+    private void MoveConfigurationToSidebarGroup(Guid id, Guid? target, int? position = null)
     {
-        if (!TaskPlanEditor.MoveConfigurationToGroup(id, target)) return;
+        if (!TaskPlanEditor.MoveConfigurationToGroup(id, target, position)) return;
         if (target is { } group) {
             if (Sidebar.IsCollapsed) {
                 ShowSidebar(collapsed: false);
             }
-            if (_collapsedConfigurationGroups.Remove(group)) {
-                _settings.TrySaveCollapsedConfigurationGroups(_collapsedConfigurationGroups);
-                RefreshSidebarSchedule();
-            }
+            ExpandSidebarGroup(group);
         } else {
-            PrependUngrouped([id]);
+            PlaceUngrouped([id], position ?? 0);
         }
         Sidebar.ConfigurationList.RevealConfiguration(id);
+    }
+
+    private void ExpandSidebarGroup(Guid group)
+    {
+        if (_collapsedConfigurationGroups.Remove(group)) {
+            _settings.TrySaveCollapsedConfigurationGroups(_collapsedConfigurationGroups);
+            RefreshSidebarSchedule();
+        }
+    }
+
+    private void DropSidebarConfiguration(Guid id, Guid? group, int position)
+    {
+        if (_projectPlan is not { } project || !TaskPlanEditor.CanChangeConfiguration()) return;
+        if (group is null && !project.ConfigurationGroups.Any(g => g.MemberIds.Contains(id))) {
+            MoveSidebarConfiguration(id, position);
+        } else {
+            MoveConfigurationToSidebarGroup(id, group, position);
+        }
+    }
+
+    private void AddConfigurationToSidebarGroup(Guid group)
+    {
+        if (!TaskPlanEditor.CreateEmptyConfiguration(group)) return;
+        ExpandSidebarGroup(group);
+        ShowNewConfiguration(true);
+        Sidebar.ConfigurationList.RevealConfiguration(_projectPlan!.ActiveConfigurationId);
     }
 
     private void OpenNewConfigurationMenu(WpfButton anchor)
@@ -190,15 +220,7 @@ public partial class MainWindow
             ShowNewConfiguration(TaskPlanEditor.DuplicateConfiguration(id)));
         duplicate.Name = "DuplicateConfigurationMenuItem";
         menu.Items.Add(duplicate);
-        var preview = CreateSidebarSchedulePreview(project);
-        var schedule = preview.ListState(configuration);
-        var editSchedule = menu.Item("设置定时", Symbol.Clock16, schedule.Outcome is not null ? schedule.Text : null, () => {
-            DismissSidebarOverlay();
-            ScheduleView.ShowConfiguration(id);
-            SwitchSection(MainSection.Schedule);
-        });
-        editSchedule.Name = "ScheduleConfigurationMenuItem";
-        menu.Items.Add(editSchedule);
+        menu.Items.Add(ScheduleMenuItem(menu, project, id, "ScheduleConfigurationMenuItem"));
         menu.Items.Add(new Separator());
         var move = menu.Item("移到组", Symbol.Folder16);
         move.Name = "MoveToConfigurationGroupMenuItem";
@@ -255,9 +277,10 @@ public partial class MainWindow
         rename.Name = "RenameConfigurationGroupMenuItem";
         rename.IsEnabled = editable;
         menu.Items.Add(rename);
+        menu.Items.Add(ScheduleMenuItem(menu, _projectPlan, id, "ScheduleConfigurationGroupMenuItem"));
         menu.Items.Add(new Separator());
         var delete = menu.Item("删除组", Symbol.Delete16, action: () => {
-            if (TaskPlanEditor.DeleteConfigurationGroup(id)) PrependUngrouped(group.MemberIds);
+            if (TaskPlanEditor.DeleteConfigurationGroup(id)) PlaceUngrouped(group.MemberIds);
         }, destructive: true);
         delete.Name = "DeleteConfigurationGroupMenuItem";
         delete.IsEnabled = editable && !running;
@@ -272,6 +295,20 @@ public partial class MainWindow
         } else {
             _ = TryStartGroupRunAsync(id, GroupRunMode.Manual);
         }
+    }
+
+    // Opens the schedule page on a configuration or a group; the note is the target's next scheduled run.
+    private System.Windows.Controls.MenuItem ScheduleMenuItem(ConfigurationMenu menu, ProjectPlanModule project,
+        Guid id, string name)
+    {
+        var schedule = CreateSidebarSchedulePreview(project).ListState(id);
+        var item = menu.Item("设置定时", Symbol.Clock16, schedule.Outcome is not null ? schedule.Text : null, () => {
+            DismissSidebarOverlay();
+            ScheduleView.ShowTarget(id);
+            SwitchSection(MainSection.Schedule);
+        });
+        item.Name = name;
+        return item;
     }
 
     private void ShowConfigurationMenu(ConfigurationMenu menu, WpfButton anchor)

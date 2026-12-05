@@ -35,13 +35,15 @@ public sealed partial class ProjectPlanModule
         SaveConfig(_config with { ConfigurationGroups = ConfigurationGroups.Where(g => g != group).ToArray() });
     }
 
-    public void MoveConfigurationToGroup(Guid configurationId, Guid? groupId)
+    // The position counts members of the target group after the configuration has left its old place; none appends.
+    public void MoveConfigurationToGroup(Guid configurationId, Guid? groupId, int? position = null)
     {
         var groups = WithoutGroupMember(configurationId);
         if (groupId is { } target) {
             var index = groups.FindIndex(g => g.Id == target);
-            var group = groups[index];
-            groups[index] = group with { MemberIds = [.. group.MemberIds, configurationId] };
+            var members = groups[index].MemberIds.ToList();
+            members.Insert(position ?? members.Count, configurationId);
+            groups[index] = groups[index] with { MemberIds = members };
         }
         SaveConfig(_config with { ConfigurationGroups = groups });
     }
@@ -52,6 +54,15 @@ public sealed partial class ProjectPlanModule
         if (configuration.ParticipatesInGroupRun != participates) {
             SaveConfiguration(configuration with { ParticipatesInGroupRun = participates });
         }
+    }
+
+    public void MoveConfigurationGroup(Guid id, int position)
+    {
+        var groups = ConfigurationGroups.ToList();
+        var group = FindConfigurationGroup(id);
+        groups.Remove(group);
+        groups.Insert(position, group);
+        SaveConfig(_config with { ConfigurationGroups = groups });
     }
 
     private List<ConfigurationGroup> WithoutGroupMember(Guid configurationId) =>

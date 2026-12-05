@@ -32,8 +32,8 @@ internal static partial class SelfTestRunner
             var b = project.Configurations.Single(c => c.Id == empty);
             Require(preview.NextRun is { Winner.Id: var winner, Time: var at } && winner == daily
                 && at == new DateTime(2026, 11, 18, 20, 0, 0), "下次运行应是今天 20:00 的可运行配置。");
-            Require(preview.ListState(b).Outcome == ScheduleOutcome.Invalid
-                && preview.Issues(b, b.SchedulePolicies[0]).Any(issue => issue.Error),
+            Require(preview.ListState(b.Id).Outcome == ScheduleOutcome.Invalid
+                && preview.Issues(preview.Target(b.Id)!, b.SchedulePolicies[0]).Any(issue => issue.Error),
                 "无法运行的配置应在列表和编辑区预告，原因来自开始任务的校验。");
             project.ActivateConfiguration(empty);
             project.AddItem(PlanItemKind.MaaTask, project.Tasks[0].Name);
@@ -41,11 +41,11 @@ internal static partial class SelfTestRunner
             view.Refresh();
             preview = (SchedulePreview)Field(view, "_preview")!;
             b = project.Configurations.Single(c => c.Id == empty);
-            Require(preview.ListState(b).Outcome == ScheduleOutcome.Skip
-                && preview.Issues(b, b.SchedulePolicies[0]).Any(issue => !issue.Error),
+            Require(preview.ListState(b.Id).Outcome == ScheduleOutcome.Skip
+                && preview.Issues(preview.Target(b.Id)!, b.SchedulePolicies[0]).Any(issue => !issue.Error),
                 "同时到点、排在后面的配置应在列表和编辑区预告跳过。");
             var activePin = view.Timeline.Pins.First(pin => pin.Role == TimelinePinRole.Active && pin.Time == new TimeOnly(20, 0));
-            var otherPin = view.Timeline.Pins.Single(pin => pin.ConfigurationId == empty && pin.Day == activePin.Day);
+            var otherPin = view.Timeline.Pins.Single(pin => pin.TargetId == empty && pin.Day == activePin.Day);
             var timelineFlags = BindingFlags.Instance | BindingFlags.NonPublic;
             var pinPoint = (System.Windows.Point)typeof(ScheduleTimeline).GetMethod("PinPoint", timelineFlags)!
                 .Invoke(view.Timeline, [otherPin])!;
@@ -96,9 +96,10 @@ internal static partial class SelfTestRunner
                     && p.Times.Contains(new(20, 0))),
                 "双击删除时只删周三，应把周三拆成一条不含该时间的定时，其他星期不变。");
 
-            Call(view, "Timeline_PinClicked", view.Timeline.Pins.First(p => p.ConfigurationId == empty));
-            Require(view.Timeline.Pins.Where(p => p.Role != TimelinePinRole.Other).All(p => p.ConfigurationId == empty),
+            Call(view, "Timeline_PinClicked", view.Timeline.Pins.First(p => p.TargetId == empty));
+            Require(view.Timeline.Pins.Where(p => p.Role != TimelinePinRole.Other).All(p => p.TargetId == empty),
                 "点击其他配置的时间点应切换到该配置。");
+            VerifyGroupSchedules(window, view, project, daily, empty);
             var header = Named<ShellHeader>(window, "Header");
             var status = Named<System.Windows.Controls.Button>(header, "ScheduleStatusLink");
             Require(status.IsVisible && status.IsEnabled, "定时页眉应显示可用的桌面分身状态入口。");
@@ -107,6 +108,72 @@ internal static partial class SelfTestRunner
             Require(((UIElement)window.FindName("HomeView")).IsVisible && !view.IsVisible && !status.IsVisible,
                 "点击定时页眉的状态入口应回到首页。");
         }, scheduleClock: clock);
+
+        // A group is edited like a configuration and decides same-minute conflicts at its title's sidebar position.
+        static void VerifyGroupSchedules(MainWindow window, ScheduleView view, ProjectPlanModule project, Guid daily,
+            Guid member)
+        {
+            var third = project.CreateConfiguration();
+            project.AddItem(PlanItemKind.MaaTask, project.Tasks[0].Name);
+            foreach (var id in new[] { daily, third }) {
+                var afternoon = project.AddSchedulePolicy(id, "午后");
+                project.UpdateSchedulePolicy(id, afternoon with { Days = [DayOfWeek.Wednesday], Times = [new(15, 0)] });
+            }
+            var group = project.CreateConfigurationGroup(member);
+            project.RenameConfigurationGroup(group, "小号");
+            project.ActivateConfiguration(daily);
+            Call(window, "RefreshSidebarSchedule");
+            var header = window.Sidebar.ConfigurationList.Rows.Children.OfType<ConfigurationGroupHeader>().Single();
+            using (var source = new System.Windows.Interop.HwndSource(new("schedule-group"))) {
+                header.ToggleButton.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
+                    source, 0, System.Windows.Input.Key.Apps) { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent });
+            }
+            var groupMenu = header.ToggleButton.ContextMenu!;
+            InvokeConfigurationMenuItem(groupMenu.Items.OfType<System.Windows.Controls.MenuItem>()
+                .Single(item => item.Name == "ScheduleConfigurationGroupMenuItem"));
+            groupMenu.IsOpen = false;
+            Require(view.IsVisible && view.ConfigurationName.Text == "小号", "组右键「设置定时」应打开定时页并选中该组。");
+
+            Call(view, "Timeline_EmptyClicked", DayOfWeek.Wednesday, new TimeOnly(15, 0));
+            var groupPolicy = project.GetSchedulePolicies(group).Single();
+            Require(Named<System.Windows.Controls.TextBlock>(window.Sidebar, "ScheduleNextRunText").Text == "今天 15:00"
+                && view.NextRunDetail.Text.Contains("小号"), "侧边栏「定时」项和页首的下次运行应包含组的定时。");
+            var preview = (SchedulePreview)Field(view, "_preview")!;
+            string Name(Guid id) => project.Configurations.Single(c => c.Id == id).Name;
+            Require(preview.Issues(preview.Target(group)!, groupPolicy).Select(issue => issue.Text)
+                    .SequenceEqual([$"周三 15:00 同时到点的「{Name(daily)}」「{Name(third)}」将跳过。"]),
+                "同一时间点被跳过的配置应合成一条提示，组按标题位置排在未分组配置前。");
+            var dailyPolicy = project.GetSchedulePolicies(daily).Single(p => p.Name == "午后");
+            Require(preview.Issues(preview.Target(daily)!, dailyPolicy)
+                    .Any(issue => issue.Text == "周三 15:00 与「小号」同时到点，本配置将跳过。"),
+                "被跳过的配置应说明与哪个组同时到点。");
+            Require(view.Timeline.Pins.Where(pin => pin.TargetId == group).All(pin => pin.Role != TimelinePinRole.Other)
+                && view.Timeline.Pins.Where(pin => pin.TargetId != group).All(pin => pin.Role == TimelinePinRole.Other),
+                "时间轴应把选中组的定时标为当前选中，其余为其他。");
+            Require(((System.Windows.Controls.Panel)view.KeyCurrent.Parent).Children
+                    .OfType<System.Windows.Controls.TextBlock>().Select(text => text.Text)
+                    .SequenceEqual(["当前选中", "其他", "已停用", "现在"]),
+                "图例只区分当前选中、其他和已停用。");
+
+            var picker = Named<System.Windows.Controls.Button>(view, "ConfigurationPicker");
+            picker.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            var items = picker.ContextMenu!.Items.Cast<object>().ToArray();
+            var menuItems = items.OfType<System.Windows.Controls.MenuItem>().ToArray();
+            Require(items.Length == 5 && items[2] is System.Windows.Controls.Separator
+                && menuItems.Select(item => item.Header).SequenceEqual(["小号", Name(member), Name(daily), Name(third)])
+                && menuItems[0].Icon is not null && menuItems[1].Icon is null
+                && menuItems[1].Padding.Left > menuItems[0].Padding.Left
+                && Equals(menuItems[0].Tag, "今天 15:00") && Equals(menuItems[2].Tag, "今天 15:00 将跳过"),
+                "下拉应按侧边栏排列组（带图标）、缩进的成员、分隔线和未分组配置，并显示下次运行或将跳过。");
+            picker.ContextMenu.IsOpen = false;
+
+            project.MoveConfigurationToGroup(member, null);
+            view.Refresh();
+            preview = (SchedulePreview)Field(view, "_preview")!;
+            Require(preview.NextRun is { Winner.Id: var winner } && winner == daily
+                && preview.ListState(group).Outcome == ScheduleOutcome.Invalid,
+                "没有成员可运行的组不获准，同一时刻由后面的配置运行。");
+        }
 
         static IReadOnlyList<SchedulePolicy> Policies(ProjectPlanModule project, Guid id, out SchedulePolicy first)
         {
