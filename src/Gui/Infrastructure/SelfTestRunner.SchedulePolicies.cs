@@ -50,6 +50,34 @@ internal static partial class SelfTestRunner
         }
     }
 
+    // A group owns its policies through the same calls as a configuration, and they go with the group.
+    private static void VerifyConfigurationGroupSchedulePolicies(string testDirectory, string projectDirectory)
+    {
+        var path = Path.Combine(testDirectory, "group-schedule-policies.json");
+        var project = ProjectPlanModule.Open(projectDirectory, path);
+        var member = project.ActiveConfigurationId;
+        var group = project.CreateConfigurationGroup(member);
+        var morning = project.AddSchedulePolicy(group, "早班");
+        var weekend = project.AddSchedulePolicy(group, "周末");
+        project.UpdateSchedulePolicy(group, weekend with { Days = [DayOfWeek.Saturday], Times = [new TimeOnly(9, 30)] });
+        var reopened = ProjectPlanModule.Open(projectDirectory, path);
+        var policies = reopened.GetSchedulePolicies(group);
+        if (policies.Count != 2 || policies[0].Id != morning.Id || policies[1].Days.Single() != DayOfWeek.Saturday
+            || policies[1].Times.Single() != new TimeOnly(9, 30) || reopened.GetSchedulePolicies(member).Count != 0
+            || reopened.ConfigurationGroups.Single().SchedulePolicies.Count != 2) {
+            throw new InvalidOperationException("组的定时应与配置共用增改接口，重开后仍归组所有，不影响成员。");
+        }
+        if (!reopened.DeleteSchedulePolicy(group, morning.Id) || reopened.GetSchedulePolicies(group).Single().Id != weekend.Id
+            || reopened.DeleteSchedulePolicy(group, morning.Id)) {
+            throw new InvalidOperationException("删除组的定时应只移除那一条。");
+        }
+        reopened.DeleteConfigurationGroup(group);
+        reopened = ProjectPlanModule.Open(projectDirectory, path);
+        if (reopened.ConfigurationGroups.Count != 0 || reopened.GetSchedulePolicies(member).Count != 0) {
+            throw new InvalidOperationException("删除组应一并删除组的定时，成员的定时不变。");
+        }
+    }
+
     private static void VerifyInvalidSchedulePolicies(string testDirectory, string projectDirectory)
     {
         var path = Path.Combine(testDirectory, "invalid-schedule-policies.json");

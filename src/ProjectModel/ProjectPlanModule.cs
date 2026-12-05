@@ -134,17 +134,18 @@ public sealed partial class ProjectPlanModule
     public string? InitializedTaskName { get; }
     public IReadOnlyList<TaskConfiguration> Configurations => _config.Configurations;
 
-    public Guid CreateConfiguration() => AddConfiguration(new TaskConfiguration {
+    public Guid CreateConfiguration(Guid? groupId = null) => AddConfiguration(new TaskConfiguration {
         Id = Guid.NewGuid(), Name = $"配置 {_config.Configurations.Count + 1}"
-    });
+    }, groupId);
 
     public Guid DuplicateConfiguration(Guid id)
     {
         var source = FindConfiguration(id);
         // A new copy of the plan gets a separate identity and starts without automatic runs.
+        var group = ConfigurationGroups.SingleOrDefault(g => g.MemberIds.Contains(id));
         return AddConfiguration(source with {
             Id = Guid.NewGuid(), Name = $"{source.Name} 副本", SchedulePolicies = []
-        });
+        }, group?.Id, after: id);
     }
 
     public void ActivateConfiguration(Guid id)
@@ -176,7 +177,8 @@ public sealed partial class ProjectPlanModule
             ? _config.Configurations[index == 0 ? 1 : index - 1].Id : ActiveConfigurationId;
         SaveConfig(_config with {
             ActiveConfigurationId = active,
-            Configurations = _config.Configurations.Where(item => item.Id != id).ToArray()
+            Configurations = _config.Configurations.Where(item => item.Id != id).ToArray(),
+            ConfigurationGroups = WithoutGroupMember(id)
         });
         return true;
     }
@@ -423,11 +425,17 @@ public sealed partial class ProjectPlanModule
         _config.Configurations.SingleOrDefault(item => item.Id == id)
         ?? throw new InvalidOperationException("目标配置已不存在。");
 
-    private Guid AddConfiguration(TaskConfiguration configuration)
+    private Guid AddConfiguration(TaskConfiguration configuration, Guid? groupId = null, Guid? after = null)
     {
+        var groups = ConfigurationGroups.Select(g => g.Id != groupId ? g : g with {
+            MemberIds = after is { } previous
+                ? g.MemberIds.SelectMany(id => id == previous ? [id, configuration.Id] : new[] { id }).ToArray()
+                : [.. g.MemberIds, configuration.Id]
+        }).ToArray();
         SaveConfig(_config with {
             ActiveConfigurationId = configuration.Id,
-            Configurations = _config.Configurations.Append(configuration).ToArray()
+            Configurations = _config.Configurations.Append(configuration).ToArray(),
+            ConfigurationGroups = groups
         });
         return configuration.Id;
     }

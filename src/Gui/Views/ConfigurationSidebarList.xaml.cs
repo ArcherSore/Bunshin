@@ -14,23 +14,33 @@ namespace Gui.Views;
 public partial class ConfigurationSidebarList : System.Windows.Controls.UserControl
 {
     private const string DragFormat = "Bunshin.Configuration";
+    private const string GroupDragFormat = "Bunshin.ConfigurationGroup";
     private const double DragScrollEdge = 24;
     private readonly Dictionary<Guid, ConfigurationSidebarRow> _rows = [];
+    private readonly Dictionary<Guid, ConfigurationGroupHeader> _headers = [];
+    private readonly List<ConfigurationSidebarRow> _ungroupedRows = [];
+    private readonly TextBlock _ungroupedCaption = new() {
+        Text = "未分组", FontSize = 12, Height = 28, Margin = new Thickness(8, 10, 0, 0),
+        Padding = new Thickness(0, 5, 0, 0)
+    };
     private readonly DispatcherTimer _dragScroll = new() { Interval = TimeSpan.FromMilliseconds(40) };
+    private readonly Dictionary<Guid, (Guid? Group, int Index)> _placement = [];
     private IReadOnlyList<TaskConfiguration> _configurations = [];
+    private IReadOnlyList<ConfigurationGroup> _groups = [];
     private SchedulePreview? _schedule;
     private bool _homeActive;
     private bool _running;
     private bool _editable;
     private LockReason? _lockReason;
-    private ConfigurationSidebarRow? _pressed;
-    private ConfigurationSidebarRow? _dragging;
+    private FrameworkElement? _pressed;
+    private FrameworkElement? _dragging;
     private WpfPoint _pressPoint;
     private WpfPoint? _dragPoint;
 
     public ConfigurationSidebarList()
     {
         InitializeComponent();
+        _ungroupedCaption.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Text.Muted");
         _dragScroll.Tick += (_, _) => ScrollWhileDragging();
         IsVisibleChanged += (_, _) => {
             if (IsVisible) {
@@ -46,14 +56,23 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     internal event EventHandler<Guid>? ConfigurationRequested;
     internal event EventHandler<(Guid Id, WpfButton Anchor)>? MenuRequested;
     internal event EventHandler<(Guid Id, int Index)>? MoveRequested;
+    internal event EventHandler<(Guid Id, WpfButton Anchor)>? GroupMenuRequested;
+    internal event EventHandler<Guid>? GroupCollapseToggled;
+    internal event EventHandler<Guid>? GroupAddRequested;
+    // Position counts the target section's members after the dragged item has left its old place.
+    internal event EventHandler<(Guid Id, Guid? GroupId, int Position)>? DropRequested;
+    internal event EventHandler<(Guid Id, int Position)>? GroupMoveRequested;
 
     internal Guid? ActiveConfigurationId { get; private set; }
-    internal RailItem? ActiveButton => ActiveConfigurationId is { } id ? _rows[id].SelectButton : null;
+    internal RailItem? ActiveButton => ActiveConfigurationId is { } id && _rows[id].Parent == Rows
+        ? _rows[id].SelectButton : null;
 
-    internal void ShowConfigurations(IReadOnlyList<TaskConfiguration> configurations, Guid? active, SchedulePreview? schedule)
+    internal void ShowConfigurations(IReadOnlyList<TaskConfiguration> configurations, Guid? active, SchedulePreview? schedule,
+        IReadOnlyList<ConfigurationGroup> groups, IReadOnlySet<Guid> collapsed)
     {
         var reveal = active != ActiveConfigurationId;
         _configurations = configurations;
+        _groups = groups;
         _schedule = schedule;
         ActiveConfigurationId = active;
         foreach (var removed in _rows.Keys.Except(configurations.Select(c => c.Id)).ToArray()) {
@@ -62,17 +81,63 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
             Rows.Children.Remove(row);
             _rows.Remove(removed);
         }
-        for (var index = 0; index < configurations.Count; index++) {
-            var id = configurations[index].Id;
-            if (!_rows.TryGetValue(id, out var row)) {
-                row = CreateRow(id);
-                _rows.Add(id, row);
-            }
-            if (Rows.Children.IndexOf(row) != index) {
-                Rows.Children.Remove(row);
-                Rows.Children.Insert(index, row);
+        foreach (var configuration in configurations) {
+            if (!_rows.ContainsKey(configuration.Id)) {
+                _rows.Add(configuration.Id, CreateRow(configuration.Id));
             }
         }
+        foreach (var removed in _headers.Keys.Except(groups.Select(g => g.Id)).ToArray()) {
+            NameEditing?.Cancel(_headers[removed].NameEditor);
+            Rows.Children.Remove(_headers[removed]);
+            _headers.Remove(removed);
+        }
+
+        _placement.Clear();
+        var ordered = new List<UIElement>();
+        var members = new HashSet<Guid>();
+        foreach (var group in groups) {
+            if (!_headers.TryGetValue(group.Id, out var header)) {
+                header = CreateGroupHeader(group.Id);
+                _headers.Add(group.Id, header);
+            }
+            var folded = collapsed.Contains(group.Id);
+            header.Show(group.Name, folded);
+            ordered.Add(header);
+            members.UnionWith(group.MemberIds);
+            for (var index = 0; index < group.MemberIds.Count; index++) {
+                _placement[group.MemberIds[index]] = (group.Id, index);
+            }
+            if (!folded) {
+                foreach (var id in group.MemberIds) {
+                    var row = _rows[id];
+                    row.Margin = new Thickness(12, 0, 0, 2);
+                    ordered.Add(row);
+                }
+            }
+        }
+        _ungroupedRows.Clear();
+        foreach (var configuration in configurations.Where(c => !members.Contains(c.Id))) {
+            var row = _rows[configuration.Id];
+            row.Margin = new Thickness(0, 0, 0, 2);
+            _placement[configuration.Id] = (null, _ungroupedRows.Count);
+            _ungroupedRows.Add(row);
+        }
+        if (groups.Count != 0 && _ungroupedRows.Count != 0) {
+            ordered.Add(_ungroupedCaption);
+        }
+        ordered.AddRange(_ungroupedRows);
+        foreach (var hidden in Rows.Children.Cast<UIElement>().Except(ordered).ToArray()) {
+            Rows.Children.Remove(hidden);
+        }
+        for (var index = 0; index < ordered.Count; index++) {
+            var element = ordered[index];
+            if (Rows.Children.IndexOf(element) != index) {
+                Rows.Children.Remove(element);
+                Rows.Children.Insert(index, element);
+            }
+        }
+        KeyboardNavigation.SetTabNavigation(Rows, groups.Count == 0
+            ? KeyboardNavigationMode.Once : KeyboardNavigationMode.Continue);
         RefreshRows();
         if (reveal) {
             RevealActive();
@@ -101,13 +166,61 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         RefreshRows();
     }
 
-    internal void BeginRename(Guid id)
+    internal bool BeginRename(Guid id)
     {
-        if (!CanEdit() || !_rows.TryGetValue(id, out var row)) {
-            return;
-        }
+        if (!CanEdit()) return false;
         _pressed = null;
-        NameEditing?.Begin(id, row.NameEditor, row.ConfigurationName);
+        if (_headers.TryGetValue(id, out var header)) {
+            NameEditing?.Begin(id, header.NameEditor, header.NameLabel.Text);
+        } else {
+            var row = _rows[id];
+            NameEditing?.Begin(id, row.NameEditor, row.ConfigurationName);
+        }
+        return true;
+    }
+
+    internal void RevealConfiguration(Guid id)
+    {
+        var row = _rows[id];
+        row.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => row.BringIntoView());
+    }
+
+    private ConfigurationGroupHeader CreateGroupHeader(Guid id)
+    {
+        var header = new ConfigurationGroupHeader { Id = id };
+        var button = header.ToggleButton;
+        button.Click += (_, _) => GroupCollapseToggled?.Invoke(this, id);
+        header.AddButton.PreviewMouseLeftButtonDown += (_, e) => e.Handled = !CanEdit();
+        header.AddButton.Click += (_, _) => GroupAddRequested?.Invoke(this, id);
+        button.PreviewMouseLeftButtonDown += (_, e) => {
+            _pressed = CanEdit() ? header : null;
+            if (_pressed is not null) {
+                _pressPoint = e.GetPosition(this);
+            }
+        };
+        button.PreviewMouseLeftButtonUp += (_, _) => _pressed = null;
+        button.PreviewMouseMove += (_, e) => Element_MouseMove(header, header.ToggleButton, e);
+        button.PreviewMouseDoubleClick += (_, e) => {
+            if (e.ChangedButton == MouseButton.Left && BeginRename(id)) {
+                // The first click already toggled the section. Keep its original state while renaming.
+                GroupCollapseToggled?.Invoke(this, id);
+                e.Handled = true;
+            }
+        };
+        button.PreviewMouseRightButtonUp += (_, e) => {
+            GroupMenuRequested?.Invoke(this, (id, button));
+            e.Handled = true;
+        };
+        button.PreviewKeyDown += (_, e) => {
+            if (e.Key == Key.F2) {
+                BeginRename(id);
+                e.Handled = true;
+            } else if (e.Key == Key.Apps || e.Key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift) {
+                GroupMenuRequested?.Invoke(this, (id, button));
+                e.Handled = true;
+            }
+        };
+        return header;
     }
 
     private void RevealActive()
@@ -121,6 +234,9 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
 
     private void RefreshRows()
     {
+        foreach (var header in _headers.Values) {
+            header.SetEditable(_editable);
+        }
         foreach (var configuration in _configurations) {
             RefreshRow(configuration, _rows[configuration.Id]);
         }
@@ -130,7 +246,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     {
         var active = configuration.Id == ActiveConfigurationId;
         var scheduled = configuration.SchedulePolicies.Count != 0;
-        var state = scheduled ? _schedule?.ListState(configuration) : null;
+        var state = scheduled ? _schedule?.ListState(configuration.Id) : null;
         var reason = _lockReason switch {
             LockReason.RunActive => "任务运行中，配置已锁定",
             null => null,
@@ -156,12 +272,16 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
             }
         };
         row.SelectButton.PreviewMouseLeftButtonUp += (_, _) => _pressed = null;
-        row.SelectButton.PreviewMouseMove += (_, e) => Row_MouseMove(row, e);
+        row.SelectButton.PreviewMouseMove += (_, e) => Element_MouseMove(row, row.SelectButton, e);
         row.SelectButton.MouseDoubleClick += (_, e) => {
             if (e.ChangedButton == MouseButton.Left) {
                 BeginRename(id);
                 e.Handled = true;
             }
+        };
+        row.SelectButton.PreviewMouseRightButtonUp += (_, e) => {
+            MenuRequested?.Invoke(this, (id, row.MenuButton));
+            e.Handled = true;
         };
         row.SelectButton.PreviewKeyDown += (_, e) => Row_KeyDown(row, e);
         row.MenuButton.PreviewMouseLeftButtonDown += (_, e) => e.Handled = !CanEdit();
@@ -178,15 +298,21 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
             MenuRequested?.Invoke(this, (row.Id, row.MenuButton));
             e.Handled = true;
         } else if (e.Key is Key.Up or Key.Down or Key.Home or Key.End) {
-            var index = Rows.Children.IndexOf(row);
+            var reorder = e.Key is Key.Up or Key.Down && Keyboard.Modifiers == ModifierKeys.Control;
+            var rows = reorder ? _ungroupedRows : Rows.Children.OfType<ConfigurationSidebarRow>().ToList();
+            var index = rows.IndexOf(row);
+            if (index < 0) {
+                e.Handled = true;
+                return;
+            }
             var next = e.Key switch {
                 Key.Up => Math.Max(0, index - 1),
-                Key.Down => Math.Min(Rows.Children.Count - 1, index + 1),
+                Key.Down => Math.Min(rows.Count - 1, index + 1),
                 Key.Home => 0,
-                _ => Rows.Children.Count - 1
+                _ => rows.Count - 1
             };
-            var target = (ConfigurationSidebarRow)Rows.Children[next];
-            if (e.Key is Key.Up or Key.Down && Keyboard.Modifiers == ModifierKeys.Control) {
+            var target = rows[next];
+            if (reorder) {
                 if (index != next && CanEdit()) {
                     MoveRequested?.Invoke(this, (row.Id, next));
                     row.SelectButton.Focus();
@@ -203,10 +329,17 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         }
     }
 
-    private void Row_MouseMove(ConfigurationSidebarRow row, System.Windows.Input.MouseEventArgs e)
+    private readonly record struct DropPoint(Guid? Group, int Position, FrameworkElement Anchor, bool After);
+
+    private Guid DraggedId => _dragging is ConfigurationGroupHeader header ? header.Id : ((ConfigurationSidebarRow)_dragging!).Id;
+
+    private bool CanReorder(FrameworkElement element) => element is ConfigurationGroupHeader
+        ? _groups.Count >= 2 : _groups.Count != 0 || _ungroupedRows.Count >= 2;
+
+    private void Element_MouseMove(FrameworkElement element, WpfButton button, System.Windows.Input.MouseEventArgs e)
     {
-        if (_pressed != row || e.LeftButton != MouseButtonState.Pressed || _dragging is not null
-            || Rows.Children.Count < 2) {
+        if (_pressed != element || e.LeftButton != MouseButtonState.Pressed || _dragging is not null
+            || !CanReorder(element)) {
             return;
         }
         var point = e.GetPosition(this);
@@ -218,21 +351,32 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         if (!CanEdit()) {
             return;
         }
-        _dragging = row;
-        row.SelectButton.ReleaseMouseCapture();
-        row.ShowDragPlaceholder(true);
+        _dragging = element;
+        button.ReleaseMouseCapture();
+        ShowDragPlaceholder(true);
         try {
-            DragDrop.DoDragDrop(this, new System.Windows.DataObject(DragFormat, row.Id), WpfDragDropEffects.Move);
+            DragDrop.DoDragDrop(this, new System.Windows.DataObject(
+                element is ConfigurationGroupHeader ? GroupDragFormat : DragFormat, DraggedId), WpfDragDropEffects.Move);
         } finally {
-            row.ShowDragPlaceholder(false);
+            ShowDragPlaceholder(false);
             ClearDragFeedback();
             _dragging = null;
         }
     }
 
+    private void ShowDragPlaceholder(bool show)
+    {
+        if (_dragging is ConfigurationGroupHeader header) {
+            header.ShowDragPlaceholder(show);
+        } else {
+            ((ConfigurationSidebarRow)_dragging!).ShowDragPlaceholder(show);
+        }
+    }
+
     private void List_DragOver(object sender, WpfDragEventArgs e)
     {
-        if (DraggedRow(e) is not { }) {
+        if (!IsDraggedHere(e)) {
+            ClearDragFeedback();
             e.Effects = WpfDragDropEffects.None;
         } else {
             _dragPoint = e.GetPosition(DragFeedback);
@@ -254,33 +398,87 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
 
     private void List_Drop(object sender, WpfDragEventArgs e)
     {
-        if (DraggedRow(e) is not { } row || !CanEdit()) {
+        if (!IsDraggedHere(e) || !CanEdit()) {
             e.Effects = WpfDragDropEffects.None;
         } else {
-            var from = Rows.Children.IndexOf(row);
-            var insertion = InsertionIndex(e.GetPosition(DragFeedback).Y);
-            var target = insertion > from ? insertion - 1 : insertion;
-            if (target != from) {
-                MoveRequested?.Invoke(this, (row.Id, target));
-            }
+            DropAt(DraggedId, _dragging is ConfigurationGroupHeader, e.GetPosition(DragFeedback).Y);
             e.Effects = WpfDragDropEffects.Move;
         }
         ClearDragFeedback();
         e.Handled = true;
     }
 
-    private ConfigurationSidebarRow? DraggedRow(WpfDragEventArgs e) =>
-        _editable && _dragging is { } row && Equals(e.Data.GetData(DragFormat, false), row.Id) ? row : null;
-
-    private int InsertionIndex(double y)
+    // The height is measured in the list's own coordinates, as the pointer is during a drag.
+    internal void DropAt(Guid id, bool isGroup, double y)
     {
-        for (var index = 0; index < Rows.Children.Count; index++) {
-            var row = (ConfigurationSidebarRow)Rows.Children[index];
-            if (y < row.TranslatePoint(new WpfPoint(0, row.ActualHeight / 2), DragFeedback).Y) {
-                return index;
+        if (isGroup) {
+            var from = _groups.ToList().FindIndex(group => group.Id == id);
+            var position = GroupInsertion(y).Position;
+            var target = position > from ? position - 1 : position;
+            if (target != from) {
+                GroupMoveRequested?.Invoke(this, (id, target));
+            }
+        } else {
+            var point = ConfigurationDropPoint(y);
+            var (group, index) = _placement[id];
+            var target = group == point.Group && index < point.Position ? point.Position - 1 : point.Position;
+            if (group != point.Group || target != index) {
+                DropRequested?.Invoke(this, (id, point.Group, target));
             }
         }
-        return Rows.Children.Count;
+    }
+
+    private bool IsDraggedHere(WpfDragEventArgs e) => _editable && _dragging is not null
+        && Equals(e.Data.GetData(_dragging is ConfigurationGroupHeader ? GroupDragFormat : DragFormat, false), DraggedId);
+
+    private DropPoint ConfigurationDropPoint(double y)
+    {
+        FrameworkElement? previous = null;
+        foreach (FrameworkElement child in Rows.Children) {
+            var top = child.TranslatePoint(default, DragFeedback).Y;
+            if (child is ConfigurationSidebarRow row) {
+                if (y < top + row.ActualHeight / 2) {
+                    var (group, index) = _placement[row.Id];
+                    return new DropPoint(group, index, row, false);
+                }
+            } else if (previous is not null && y < top) {
+                return After(previous);
+            } else if (y < top + child.ActualHeight) {
+                return child is ConfigurationGroupHeader header ? EndOfGroup(header)
+                    : new DropPoint(null, 0, _ungroupedRows[0], false);
+            }
+            previous = child;
+        }
+        return previous is ConfigurationSidebarRow last && y < last.TranslatePoint(default, DragFeedback).Y + last.ActualHeight
+            ? After(last) : new DropPoint(null, _ungroupedRows.Count, previous!, true);
+    }
+
+    private DropPoint After(FrameworkElement element)
+    {
+        if (element is not ConfigurationSidebarRow row) {
+            return EndOfGroup((ConfigurationGroupHeader)element);
+        }
+        var (group, index) = _placement[row.Id];
+        return new DropPoint(group, index + 1, row, true);
+    }
+
+    private DropPoint EndOfGroup(ConfigurationGroupHeader header) =>
+        new(header.Id, _groups.Single(group => group.Id == header.Id).MemberIds.Count, LastVisible(header), true);
+
+    private FrameworkElement LastVisible(ConfigurationGroupHeader header) =>
+        _groups.Single(group => group.Id == header.Id).MemberIds.Select(id => _rows[id])
+            .LastOrDefault(row => row.Parent == Rows) ?? (FrameworkElement)header;
+
+    // Group slots follow the title lines, so a group being hovered counts as passed once the pointer is below its title.
+    private DropPoint GroupInsertion(double y)
+    {
+        for (var index = 0; index < _groups.Count; index++) {
+            var header = _headers[_groups[index].Id];
+            if (y < header.TranslatePoint(default, DragFeedback).Y + header.ActualHeight / 2) {
+                return new DropPoint(null, index, header, false);
+            }
+        }
+        return new DropPoint(null, _groups.Count, LastVisible(_headers[_groups[^1].Id]), true);
     }
 
     private void ShowDragFeedback(WpfPoint point)
@@ -288,10 +486,9 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         if (_dragging is not { } dragged) {
             return;
         }
-        var insertion = InsertionIndex(point.Y);
-        var last = insertion == Rows.Children.Count;
-        var row = (ConfigurationSidebarRow)Rows.Children[last ? insertion - 1 : insertion];
-        DragFeedback.Show(dragged.ConfigurationName, point, row.ActualWidth, row, last);
+        var drop = dragged is ConfigurationGroupHeader ? GroupInsertion(point.Y) : ConfigurationDropPoint(point.Y);
+        DragFeedback.Show(dragged is ConfigurationGroupHeader header ? header.NameLabel.Text
+            : ((ConfigurationSidebarRow)dragged).ConfigurationName, point, dragged.ActualWidth, drop.Anchor, drop.After);
     }
 
     private void ScrollWhileDragging()

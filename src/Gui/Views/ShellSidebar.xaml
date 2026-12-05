@@ -175,11 +175,32 @@
             <Grid x:Name="WorkspaceConfigurations" Grid.Row="2" Margin="0,20,0,0">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <TextBlock x:Name="ConfigurationCaption" Text="配置" Margin="8,0,8,9"
-                           Foreground="{DynamicResource Brush.Text.Muted}" />
-                <views:ConfigurationSidebarList x:Name="ConfigurationList" Grid.Row="1" />
+                <Grid x:Name="ConfigurationCaption" Margin="8,0,8,4" Height="24"
+                      Background="{DynamicResource Brush.Transparent}">
+                    <TextBlock Text="配置" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Text.Muted}" />
+                    <Button x:Name="NewGroupButton" HorizontalAlignment="Right" Width="24" Height="24"
+                            ToolTip="新建组" AutomationProperties.Name="新建组" Click="NewGroup_Click"
+                            PreviewMouseLeftButtonDown="NewConfiguration_PreviewMouseLeftButtonDown">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource Sidebar.ToggleButton}">
+                                <Setter Property="Opacity" Value="0" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsMouseOver, ElementName=ConfigurationCaption}" Value="True">
+                                        <Setter Property="Opacity" Value="1" />
+                                    </DataTrigger>
+                                    <Trigger Property="IsKeyboardFocused" Value="True">
+                                        <Setter Property="Opacity" Value="1" />
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                        <ui:SymbolIcon Symbol="FolderAdd16" FontSize="16" />
+                    </Button>
+                </Grid>
+                <views:ConfigurationSidebarList x:Name="ConfigurationList" Grid.Row="2" />
                     <views:RailItem x:Name="HomeNavigationItem" Tag="Home" IsActive="True"
                                     Grid.Row="1" VerticalAlignment="Top"
                                     Style="{StaticResource Sidebar.Item}" Click="Navigation_Click">

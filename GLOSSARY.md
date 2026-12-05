@@ -53,8 +53,12 @@ _Avoid_: Application Settings、Run Plan
 一份独立的用户选择，包含要执行的任务、顺序和显式设置的选项。
 _Avoid_: task 实例、Run Plan
 
+**配置组**:
+有序的一组任务配置，可以一次性依次运行组内全部配置，每份配置在新的运行环境中执行。一份任务配置最多属于一个配置组。
+_Avoid_: 项目、Project、队列
+
 **Schedule Policy（定时策略）**:
-属于一份任务配置的重复启动规则，指定每周哪些日子、哪些本地时间点自动启动该配置。
+属于一份任务配置或一个配置组的重复启动规则，指定每周哪些日子、哪些本地时间点自动启动该配置或配置组。
 _Avoid_: Windows 计划任务、Run Plan
 
 **Active Configuration（激活配置）**:

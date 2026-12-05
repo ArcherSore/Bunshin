@@ -43,12 +43,14 @@ public partial class ShellSidebar : System.Windows.Controls.UserControl
     internal void ApplyConfigurationLock(bool editable, LockReason? reason)
     {
         NewConfigurationItem.IsEnabled = editable;
+        NewGroupButton.IsEnabled = editable;
         ConfigurationList.ApplyLock(editable, reason);
     }
 
     internal event EventHandler? ToggleRequested;
     internal event EventHandler<MainSection>? SectionRequested;
     internal event EventHandler<RailItem>? NewConfigurationRequested;
+    internal event EventHandler? NewGroupRequested;
     internal event EventHandler? UpdateRequested;
     internal event EventHandler? SettingsRequested;
 
@@ -64,9 +66,10 @@ public partial class ShellSidebar : System.Windows.Controls.UserControl
         HelpNavigationItem.IsActive = section == MainSection.Help;
     }
 
-    internal void ShowConfigurations(IReadOnlyList<TaskConfiguration> configurations, Guid? active, SchedulePreview? schedule)
+    internal void ShowConfigurations(IReadOnlyList<TaskConfiguration> configurations, Guid? active, SchedulePreview? schedule,
+        IReadOnlyList<ConfigurationGroup> groups, IReadOnlySet<Guid> collapsed)
     {
-        ConfigurationList.ShowConfigurations(configurations, active, schedule);
+        ConfigurationList.ShowConfigurations(configurations, active, schedule, groups, collapsed);
         RefreshConfigurationVisibility();
         ShowConfigurationName(configurations.FirstOrDefault(c => c.Id == active)?.Name);
     }
@@ -150,7 +153,9 @@ public partial class ShellSidebar : System.Windows.Controls.UserControl
         var showList = !IsCollapsed && ConfigurationList.ActiveConfigurationId is not null;
         ConfigurationCaption.Visibility = showList ? Visibility.Visible : Visibility.Collapsed;
         ConfigurationList.Visibility = showList ? Visibility.Visible : Visibility.Collapsed;
-        HomeNavigationItem.Visibility = showList ? Visibility.Collapsed : Visibility.Visible;
+        // A folded group can hide the active row, which would leave no way back home.
+        HomeNavigationItem.Visibility = showList && ConfigurationList.ActiveButton is not null
+            ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void RefreshCompactUpdateMarker() => UpdateNavigationCornerDot.Visibility =
@@ -171,6 +176,8 @@ public partial class ShellSidebar : System.Windows.Controls.UserControl
 
     private void NewConfiguration_Click(object sender, RoutedEventArgs e) =>
         NewConfigurationRequested?.Invoke(this, NewConfigurationItem);
+
+    private void NewGroup_Click(object sender, RoutedEventArgs e) => NewGroupRequested?.Invoke(this, EventArgs.Empty);
 
     private void Update_Click(object sender, RoutedEventArgs e) => UpdateRequested?.Invoke(this, EventArgs.Empty);
 
