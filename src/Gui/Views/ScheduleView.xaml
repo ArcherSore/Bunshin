@@ -341,7 +341,8 @@
                             <TextBlock Text="新建定时" FontSize="14" />
                         </StackPanel>
                     </Button>
-                    <Button x:Name="ConfigurationPicker" DockPanel.Dock="Left" Margin="-8,0,10,0"
+                    <Button x:Name="ConfigurationPicker" DockPanel.Dock="Left" Margin="-8,0,10,0" HorizontalAlignment="Left" MinWidth="96"
+                            HorizontalContentAlignment="Left"
                             Style="{StaticResource Schedule.Button}" ToolTip="选择要编辑定时的配置或组" Click="ConfigurationPicker_Click">
                         <Button.ContextMenu>
                             <ContextMenu Style="{StaticResource Schedule.Menu}" Placement="Bottom" />

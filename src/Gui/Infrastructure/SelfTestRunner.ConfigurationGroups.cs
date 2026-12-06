@@ -49,6 +49,13 @@ internal static partial class SelfTestRunner
         Press(header.NameEditor, Key.Escape);
         Require(project.ConfigurationGroups.Single().Name == "早班" && header.NameEditor.Visibility == Visibility.Collapsed,
             "Enter 保存的新组名应在取消下一次编辑后保留。");
+        // Without a shown window only the focus scope records focus, so it is cleared before the press.
+        FocusManager.SetFocusedElement(FocusManager.GetFocusScope(header), null);
+        foreach (var routed in new[] { UIElement.PreviewMouseLeftButtonDownEvent, UIElement.MouseLeftButtonDownEvent,
+            UIElement.PreviewMouseLeftButtonUpEvent }) {
+            header.ToggleButton.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = routed });
+        }
+        Require(!header.ToggleButton.IsFocused, "鼠标点击组标题不应留下焦点，悬停按钮和焦点框随鼠标离开消失。");
 
         RailItem SelectButton(Guid id) => ConfigurationRows(window).Single(row => row.Id == id).SelectButton;
         ContextMenu OpenMenu(Guid id)
@@ -212,7 +219,17 @@ internal static partial class SelfTestRunner
             Require(project.ConfigurationGroups.Select(g => g.Id).SequenceEqual([late, early])
                 && Display().SequenceEqual([late, a, early, Guid.Empty, c, b]), "拖动组标题应调整组的顺序。");
 
-            ClickConfigurationButton(((Views.ConfigurationGroupHeader)Item(late)).AddButton);
+            var top = window.Sidebar.NewConfigurationItem;
+            ClickConfigurationButton(top);
+            string[] choices = [.. top.ContextMenu!.Items.OfType<MenuItem>().Select(item => item.Name)];
+            top.ContextMenu.IsOpen = false;
+            var add = ((Views.ConfigurationGroupHeader)Item(late)).AddButton;
+            ClickConfigurationButton(add);
+            var addMenu = add.ContextMenu ?? throw new InvalidOperationException("组标题的 + 应打开新建配置菜单。");
+            Require(addMenu.Items.OfType<MenuItem>().Select(item => item.Name).SequenceEqual(choices),
+                "组标题的 + 应提供与顶部新建配置相同的选项。");
+            InvokeConfigurationMenuItem(addMenu.Items.OfType<MenuItem>().Single(item => item.Name == "CreateEmptyConfigurationMenuItem"));
+            addMenu.IsOpen = false;
             var created = project.ActiveConfigurationId;
             Require(Members(late).SequenceEqual([a, created]) && Display().SequenceEqual([late, a, created, early, Guid.Empty, c, b]),
                 "组标题的 + 应在该组末尾新建并选中配置。");

@@ -32,10 +32,11 @@ public sealed partial class TaskPlanEditor
             + (groupId is { } group ? AppLogger.Field("group", ConfigurationGroupName(group)) : ""));
     });
 
-    internal bool CreatePresetConfiguration(string name) => ChangeConfiguration(() => {
-        var id = Project!.CreateConfigurationFromPreset(name);
+    internal bool CreatePresetConfiguration(string name, Guid? groupId = null) => ChangeConfiguration(() => {
+        var id = Project!.CreateConfigurationFromPreset(name, groupId);
         _logger.Info($"已从预设新建配置{AppLogger.Field("preset", name)}"
-            + AppLogger.Field("name", ConfigurationName(id)));
+            + AppLogger.Field("name", ConfigurationName(id))
+            + (groupId is { } group ? AppLogger.Field("group", ConfigurationGroupName(group)) : ""));
     });
 
     internal Guid? CreateConfigurationGroup(Guid? withConfiguration)

@@ -52,6 +52,9 @@ internal static partial class SelfTestRunner
             var hit = typeof(ScheduleTimeline).GetMethod("HitPin", timelineFlags)!.Invoke(view.Timeline, [pinPoint]);
             Require(Equals(hit, activePin), "重叠时间点应优先响应当前定时的拖动和双击。");
             var configuration = Named<System.Windows.Controls.Button>(view, "ConfigurationPicker");
+            view.Measure(new System.Windows.Size(1000, 2000));
+            view.Arrange(new Rect(0, 0, 1000, 2000));
+            Require(configuration.ActualWidth < 300, "配置下拉按钮应按内容宽度显示，而不是铺满整行。");
             configuration.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             var configurations = configuration.ContextMenu;
             Require(configurations is { IsOpen: true } && configurations.Items.Count == 2,

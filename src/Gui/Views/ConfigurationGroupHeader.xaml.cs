@@ -1,12 +1,23 @@
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Input;
 using Gui.Runtime;
 
 namespace Gui.Views;
 
 public partial class ConfigurationGroupHeader : System.Windows.Controls.UserControl
 {
-    public ConfigurationGroupHeader() => InitializeComponent();
+    public ConfigurationGroupHeader()
+    {
+        InitializeComponent();
+        // A mouse press acts without taking focus, so the actions and the focus ring leave with the pointer;
+        // Tab still reaches every button.
+        foreach (var button in new[] { ToggleButton, RunButton, AddButton }) {
+            button.PreviewMouseLeftButtonDown += (_, _) => button.Focusable = button.IsKeyboardFocused;
+            button.AddHandler(MouseLeftButtonDownEvent, new MouseButtonEventHandler((_, _) => button.Focusable = true),
+                handledEventsToo: true);
+        }
+    }
 
     internal Guid Id { get; init; }
 

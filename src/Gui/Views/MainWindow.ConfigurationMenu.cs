@@ -46,7 +46,7 @@ public partial class MainWindow
         list.GroupMoveRequested += (_, request) => {
             if (TaskPlanEditor.CanChangeConfiguration()) TaskPlanEditor.MoveConfigurationGroup(request.Id, request.Position);
         };
-        list.GroupAddRequested += (_, id) => AddConfigurationToSidebarGroup(id);
+        list.GroupAddRequested += (_, request) => OpenNewConfigurationMenu(request.Anchor, request.Id);
         list.GroupMenuRequested += (_, request) => OpenConfigurationGroupMenu(request.Id, request.Anchor);
         list.GroupRunToggled += (_, id) => ToggleGroupRun(id);
         Sidebar.NewGroupRequested += (_, _) => CreateSidebarGroup(null);
@@ -116,23 +116,25 @@ public partial class MainWindow
         }
     }
 
-    private void AddConfigurationToSidebarGroup(Guid group)
-    {
-        if (!TaskPlanEditor.CreateEmptyConfiguration(group)) return;
-        ExpandSidebarGroup(group);
-        ShowNewConfiguration(true);
-        Sidebar.ConfigurationList.RevealConfiguration(_projectPlan!.ActiveConfigurationId);
-    }
-
-    private void OpenNewConfigurationMenu(WpfButton anchor)
+    // A group's + offers the same choices as the sidebar's New configuration and adds the result to the group's end.
+    private void OpenNewConfigurationMenu(WpfButton anchor, Guid? group = null)
     {
         if (!TaskPlanEditor.CanChangeConfiguration() || _projectPlan is not { } project) {
             return;
         }
-        var menu = new ConfigurationMenu { MinWidth = 254, HorizontalOffset = -1 };
+        var menu = group is null ? new ConfigurationMenu { MinWidth = 254, HorizontalOffset = -1 }
+            : new ConfigurationMenu { HorizontalOffset = -9 };
         menu.SetResourceReference(System.Windows.Controls.Control.BackgroundProperty, "Brush.Surface.Popover");
+        void Created(bool changed)
+        {
+            if (changed && group is { } target) {
+                ExpandSidebarGroup(target);
+                Sidebar.ConfigurationList.RevealConfiguration(project.ActiveConfigurationId);
+            }
+            ShowNewConfiguration(changed);
+        }
         var empty = menu.Item("新建空配置", Symbol.Document16, action: () =>
-            ShowNewConfiguration(TaskPlanEditor.CreateEmptyConfiguration()));
+            Created(TaskPlanEditor.CreateEmptyConfiguration(group)));
         empty.Name = "CreateEmptyConfigurationMenuItem";
         menu.Items.Add(empty);
         if (project.Presets.Count != 0) {
@@ -144,7 +146,7 @@ public partial class MainWindow
             presets.Items.Add(caption);
             foreach (var preset in project.Presets) {
                 var item = menu.Item(preset.Label, action: () =>
-                    ShowNewConfiguration(TaskPlanEditor.CreatePresetConfiguration(preset.Name)));
+                    Created(TaskPlanEditor.CreatePresetConfiguration(preset.Name, group)));
                 AutomationProperties.SetName(item, $"从预设新建配置：{preset.Label}");
                 presets.Items.Add(item);
             }

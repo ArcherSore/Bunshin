@@ -62,7 +62,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     internal event EventHandler<(Guid Id, WpfButton Anchor)>? GroupMenuRequested;
     internal event EventHandler<Guid>? GroupCollapseToggled;
     internal event EventHandler<Guid>? GroupRunToggled;
-    internal event EventHandler<Guid>? GroupAddRequested;
+    internal event EventHandler<(Guid Id, WpfButton Anchor)>? GroupAddRequested;
     // Position counts the target section's members after the dragged item has left its old place.
     internal event EventHandler<(Guid Id, Guid? GroupId, int Position)>? DropRequested;
     internal event EventHandler<(Guid Id, int Position)>? GroupMoveRequested;
@@ -204,7 +204,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         button.Click += (_, _) => GroupCollapseToggled?.Invoke(this, id);
         header.RunButton.Click += (_, _) => GroupRunToggled?.Invoke(this, id);
         header.AddButton.PreviewMouseLeftButtonDown += (_, e) => e.Handled = !CanEdit();
-        header.AddButton.Click += (_, _) => GroupAddRequested?.Invoke(this, id);
+        header.AddButton.Click += (_, _) => GroupAddRequested?.Invoke(this, (id, header.AddButton));
         button.PreviewMouseLeftButtonDown += (_, e) => {
             _pressed = CanEdit() ? header : null;
             if (_pressed is not null) {

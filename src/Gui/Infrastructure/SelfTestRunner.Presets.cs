@@ -143,6 +143,18 @@ internal static partial class SelfTestRunner
             InvokeConfigurationMenuItem(presets[1]);
             Require(project.Configurations.Count == count + 1 && project.Configurations[^1].Name == "startup",
                 "点击预设菜单必须创建并激活普通配置。");
+            var group = project.CreateConfigurationGroup(project.ActiveConfigurationId);
+            InvokeEditor(window, "RenderTaskPlan");
+            var add = window.Sidebar.ConfigurationList.Rows.Children.OfType<Views.ConfigurationGroupHeader>().Single().AddButton;
+            ClickConfigurationButton(add);
+            InvokeConfigurationMenuItem(add.ContextMenu!.Items.OfType<MenuItem>()
+                .Single(item => item.Name == "CreatePresetConfigurationMenuItem").Items.OfType<MenuItem>()
+                .Where(item => item.IsEnabled).ElementAt(1));
+            add.ContextMenu.IsOpen = false;
+            Require(project.Configurations.Count == count + 2 && project.Configurations[^1].Name == "startup"
+                && project.ConfigurationGroups.Single(g => g.Id == group).MemberIds[^1] == project.ActiveConfigurationId,
+                "组标题的 + 从预设新建的配置应加入该组末尾。");
+            count++;
             window.SetPendingOperation(Views.PendingOperation.PreparingEnvironment);
             InvokeConfigurationMenuItem(presets[1]);
             Require(!button.IsEnabled && !menu.IsOpen && project.Configurations.Count == count + 1,
