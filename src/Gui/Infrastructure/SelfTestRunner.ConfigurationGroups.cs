@@ -68,9 +68,9 @@ internal static partial class SelfTestRunner
         list.Rows.Arrange(new Rect(0, 0, 256, list.Rows.DesiredSize.Height));
         Require(rows[0] == header && rows[1] is ConfigurationSidebarRow member && member.Id == active
             && rows[2] is System.Windows.Controls.TextBlock && rows[3] is ConfigurationSidebarRow ungrouped
-            && ungrouped.Id == loose && member.TranslatePoint(default, list.Rows).X
-                > ungrouped.TranslatePoint(default, list.Rows).X + PixelTolerance,
-            "组标题、缩进成员、未分组标题和未分组配置应依次显示。");
+            && ungrouped.Id == loose && Math.Abs(member.TranslatePoint(default, list.Rows).X
+                - ungrouped.TranslatePoint(default, list.Rows).X) <= PixelTolerance,
+            "组标题、成员（与未分组配置左对齐，不缩进）、未分组标题和未分组配置应依次显示。");
         Press(SelectButton(active), Key.End);
         Require(project.ActiveConfigurationId == loose, "End 应越过未分组标题到最后的配置。");
         Press(SelectButton(loose), Key.Up);

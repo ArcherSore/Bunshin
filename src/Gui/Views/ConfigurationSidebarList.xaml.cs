@@ -114,9 +114,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
             }
             if (!folded) {
                 foreach (var id in group.MemberIds) {
-                    var row = _rows[id];
-                    row.Margin = new Thickness(12, 0, 0, 2);
-                    ordered.Add(row);
+                    ordered.Add(_rows[id]);
                 }
             }
         }
@@ -124,7 +122,6 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         _ungroupedRows.Clear();
         foreach (var configuration in configurations.Where(c => !members.Contains(c.Id))) {
             var row = _rows[configuration.Id];
-            row.Margin = new Thickness(0, 0, 0, 2);
             _placement[configuration.Id] = (null, _ungroupedRows.Count);
             _ungroupedRows.Add(row);
         }
