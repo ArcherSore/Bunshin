@@ -30,12 +30,6 @@ internal static class LaunchManifestLoader
             throw new InvalidDataException("首版 Worker 要求恰好一个 resource。 ");
         }
 
-        _ = PathCanonicalizerV1.Canonicalize(manifest.ProjectRoot);
-        _ = PathCanonicalizerV1.Canonicalize(manifest.Agent.WorkingDirectory);
-        foreach (var path in manifest.Resources.SelectMany(resource => resource.Paths)) {
-            _ = PathCanonicalizerV1.Canonicalize(path);
-        }
-        CanonicalDigest.ValidateDigestFormat(manifest.RuntimeProfileDigest, nameof(manifest.RuntimeProfileDigest));
         var actualDigest = CanonicalDigest.ComputeRuntimeProfileDigestV1(
             manifest.ProjectRoot, manifest.Controller, manifest.Resources, manifest.Agent);
         if (!string.Equals(actualDigest, manifest.RuntimeProfileDigest, StringComparison.Ordinal)) {

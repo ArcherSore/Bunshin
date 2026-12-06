@@ -68,7 +68,7 @@ internal static partial class SelfTestRunner
         var source = File.ReadAllText(Path.Combine(directory, "interface.json"));
 
         var baseline = Load();
-        Require(!baseline.HasMirrorChyanRid && baseline.MirrorChyanRid is null && !baseline.MirrorChyanMultiplatform,
+        Require(!baseline.HasMirrorChyanRid && baseline.MirrorChyanRid is null,
             "未声明 Mirror酱 字段时，项目应照常加载且不标记存在 RID。");
 
         EditInterface(directory, root => {
@@ -77,15 +77,15 @@ internal static partial class SelfTestRunner
         });
         var configured = Load();
         Require(configured.HasMirrorChyanRid && configured.MirrorChyanRid == "SampleRid"
-            && configured.MirrorChyanMultiplatform && configured.Tasks.Count > 0,
-            "声明有效的 mirrorchyan_rid 与 mirrorchyan_multiplatform 时必须正常加载并暴露给 GUI。");
+            && configured.Tasks.Count > 0,
+            "声明有效的 mirrorchyan_rid 与 mirrorchyan_multiplatform 时必须正常加载并提供 RID。");
 
         EditInterface(directory, root => {
             root["mirrorchyan_rid"] = "   ";
             root["mirrorchyan_multiplatform"] = false;
         });
         var blank = Load();
-        Require(!blank.HasMirrorChyanRid && blank.MirrorChyanRid is null && !blank.MirrorChyanMultiplatform,
+        Require(!blank.HasMirrorChyanRid && blank.MirrorChyanRid is null,
             "空白 mirrorchyan_rid 应视为未配置 RID。");
 
         foreach (var (name, value) in new (string, JsonNode?)[] {

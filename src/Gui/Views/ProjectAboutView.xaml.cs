@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
 using ProjectModel;
 
 namespace Gui.Views;
@@ -37,22 +36,20 @@ public partial class ProjectAboutView : System.Windows.Controls.UserControl
 
     private void Refresh()
     {
-        Show(Description, Description, Project?.Description, "查看项目简介", DescriptionStyle,
-            TextAlignment.Left);
-        Show(ContactRow, Contact, Project?.Contact, "查看联系方式", ContactStyle, TextAlignment.Left);
+        Show(Description, Description, Project?.Description, "查看项目简介", DescriptionStyle);
+        Show(ContactRow, Contact, Project?.Contact, "查看联系方式", ContactStyle);
     }
 
-    private void Show(UIElement container, ContentControl host, ProjectText? text, string linkLabel,
-        MarkdownStyle style, TextAlignment alignment)
+    private void Show(UIElement container, ContentControl host, ProjectText? text, string linkLabel, MarkdownStyle style)
     {
-        host.Content = Render(text, linkLabel, style, alignment);
+        host.Content = Render(text, linkLabel, style);
         container.Visibility = host.Content is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private UIElement? Render(ProjectText? text, string linkLabel, MarkdownStyle style, TextAlignment alignment)
+    private UIElement? Render(ProjectText? text, string linkLabel, MarkdownStyle style)
     {
         if (text?.Error is { } error) {
-            var message = new TextBlock { Text = error, TextAlignment = alignment };
+            var message = new TextBlock { Text = error, TextAlignment = TextAlignment.Left };
             message.SetResourceReference(StyleProperty, "SecondaryTextStyle");
             return message;
         }
@@ -61,18 +58,14 @@ public partial class ProjectAboutView : System.Windows.Controls.UserControl
             return null;
         }
         var document = MarkdownDocument.Create([markdown], uri => OpenLink?.Invoke(uri), style);
-        document.TextAlignment = alignment;
+        document.TextAlignment = TextAlignment.Left;
         document.PagePadding = new Thickness(0);
         var viewer = new FlowDocumentScrollViewer {
             Document = document, IsToolBarVisible = false,
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
-        // The settings page owns scrolling; the viewer's own scroller would swallow the wheel.
-        viewer.PreviewMouseWheel += (_, e) => {
-            e.Handled = true;
-            RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) { RoutedEvent = MouseWheelEvent });
-        };
+        viewer.PreviewMouseWheel += (_, e) => MarkdownDocument.ForwardWheel(this, e);
         return viewer;
     }
 }

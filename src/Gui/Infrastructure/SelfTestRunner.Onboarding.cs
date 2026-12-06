@@ -4,7 +4,6 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using Gui.ChildSession;
 using ProjectModel;
 using Protocol;
@@ -405,13 +404,7 @@ internal static partial class SelfTestRunner
             PumpOnboarding(240);
             Directory.CreateDirectory(screenshotDirectory);
             var root = (FrameworkElement)window.FindName("WindowOverlayRoot");
-            var bitmap = new RenderTargetBitmap(
-                (int)root.ActualWidth, (int)root.ActualHeight, 96, 96, PixelFormats.Pbgra32);
-            bitmap.Render(root);
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(bitmap));
-            using var file = File.Create(Path.Combine(screenshotDirectory, $"step-{step}-{window.Width}.png"));
-            encoder.Save(file);
+            RenderScreenshot(root, Path.Combine(screenshotDirectory, $"step-{step}-{window.Width}.png"));
         }
     }
 

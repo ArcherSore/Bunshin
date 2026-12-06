@@ -25,7 +25,7 @@ internal sealed record ProjectDefinition(
     IReadOnlyDictionary<string, OptionDefinition> Options, IReadOnlyList<ProjectTaskGroup> Groups,
     IReadOnlyList<PretaskDefinition> Pretasks, IReadOnlyList<PresetDefinition> Presets,
     IReadOnlyList<ProjectSetting> Settings, IReadOnlyList<string> Welcome, ProjectAbout About, string Title, string? Icon,
-    ProjectTelemetry? Telemetry, string? MirrorChyanRid = null, bool MirrorChyanMultiplatform = false);
+    ProjectTelemetry? Telemetry, string? MirrorChyanRid = null);
 
 internal sealed record PresetDefinition(
     string Name, string Label, string Description, IReadOnlyList<PresetItem> Tasks,

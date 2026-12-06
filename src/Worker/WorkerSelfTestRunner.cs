@@ -235,7 +235,6 @@ internal static class WorkerSelfTestRunner
 
     private static void VerifyTransportWriteBeforeSendGuard()
     {
-        var oversizedPng = new byte[3 * 1024 * 1024 + 1];
         var envelope = WireEnvelope.Response(ProtocolOperations.LogGetSince, Guid.NewGuid(),
             new { message = new string('x', ProtocolConstants.MaximumFramePayloadBytes + 1) });
         using var stream = new MemoryStream();
@@ -323,7 +322,7 @@ internal static class WorkerSelfTestRunner
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         var warnings = new List<string>();
         var execution = new WorkerRuntimeExecution(
-            null!, Guid.NewGuid(), null!, 0, (_, _, message) => warnings.Add(message), () => { });
+            null!, null!, 0, (_, _, message) => warnings.Add(message), () => { });
         var cleanupMethod = typeof(WorkerRuntimeExecution).GetMethod("CleanupAsync", flags)!;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var cleanup = (Task<(bool Success, string? Error)>)cleanupMethod.Invoke(
@@ -338,7 +337,7 @@ internal static class WorkerSelfTestRunner
 
         // Stop wins first, but readiness fails: cleanup must retain the unconfirmed context.
         execution = new WorkerRuntimeExecution(
-            null!, Guid.NewGuid(), null!, 0, (_, _, _) => { }, () => { });
+            null!, null!, 0, (_, _, _) => { }, () => { });
         var ready = (TaskCompletionSource<MaaFramework.Binding.MaaTasker>)typeof(WorkerRuntimeExecution)
             .GetField("_taskerReady", flags)!.GetValue(execution)!;
         stop = execution.StopAsync(timeout.Token);
@@ -370,7 +369,7 @@ internal static class WorkerSelfTestRunner
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var execution = new WorkerRuntimeExecution(
-            null!, Guid.NewGuid(), null!, 0, (_, _, _) => { }, () => { });
+            null!, null!, 0, (_, _, _) => { }, () => { });
         execution.RequestStop();
         var submitted = false;
         if (execution.TrySubmitUnlessStopped(() => submitted = true) || submitted) {
@@ -387,7 +386,7 @@ internal static class WorkerSelfTestRunner
         }
 
         execution = new WorkerRuntimeExecution(
-            null!, Guid.NewGuid(), null!, 0, (_, _, _) => { }, () => { });
+            null!, null!, 0, (_, _, _) => { }, () => { });
         var stopField = typeof(WorkerRuntimeExecution).GetField("_stopRequested", flags)!;
         Thread? stopper = null;
         var stopSetDuringSubmit = true;
@@ -419,7 +418,7 @@ internal static class WorkerSelfTestRunner
 
         var runningReported = false;
         var execution = new WorkerRuntimeExecution(
-            manifest, Guid.NewGuid(), item, 0,
+            manifest, item, 0,
             (_, _, _) => { }, () => runningReported = true);
 
         execution.OnTaskerCallback(null, new MaaCallbackEventArgs(
@@ -436,7 +435,7 @@ internal static class WorkerSelfTestRunner
         }
 
         var failedExecution = new WorkerRuntimeExecution(
-            manifest, Guid.NewGuid(), item, 0,
+            manifest, item, 0,
             (_, _, _) => { }, () => { });
         failedExecution.OnTaskerCallback(null, new MaaCallbackEventArgs(
             MaaMsg.Tasker.Task.Failed, "{}", MaaHandleType.Tasker));

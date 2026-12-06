@@ -48,16 +48,6 @@ internal sealed class RunSupervisor
             unavailable);
     }
 
-    internal bool IsReady
-    {
-        get
-        {
-            lock (_stateGate) {
-                return _workerState == WorkerState.Ready;
-            }
-        }
-    }
-
     internal void CompleteInitialization(DependencyStatus status, StructuredReason? reason)
     {
         WorkerSnapshot snapshot;
@@ -155,6 +145,18 @@ internal sealed class RunSupervisor
             request.RunId, request.PlanDigest, RunState.Starting, request.Plan.CreatedAtUtc,
             startedAtUtc, null, null, item.PlanItemId, 0,
             request.Plan, itemSnapshots, null, null);
+        var candidate = GetSnapshotLocked() with {
+            StateRevision = _stateRevision + 1, RunState = run.State, ActiveRun = run, LastRun = null
+        };
+        var candidateBytes = JsonSerializer.SerializeToUtf8Bytes(
+            WireEnvelope.Response(
+                ProtocolOperations.WorkerGetSnapshot, Guid.Empty, new GetSnapshotResponse(candidate, true)),
+            ProtocolJson.Options).Length;
+        if (candidateBytes + 512 * 1024 > ProtocolConstants.MaximumSnapshotPayloadBytes) {
+            throw new WorkerRequestException(
+                "invalid_run_plan",
+                $"Run 接受后无法满足 Snapshot terminal reserve：base={candidateBytes}。 ");
+        }
         _ledger.Add(request.RunId, request.PlanDigest);
         _lastRun = null;
         _activeRun = run;
@@ -204,23 +206,6 @@ internal sealed class RunSupervisor
             throw new WorkerRequestException(
                 "invalid_run_plan",
                 $"Run Plan 超过 {ProtocolConstants.MaximumRunPlanBytes} bytes。 ");
-        }
-
-        var candidate = GetSnapshotLocked() with {
-            ActiveRun = new RunSnapshot(
-                request.RunId, request.PlanDigest, RunState.Starting, request.Plan.CreatedAtUtc,
-                DateTime.UtcNow, null, null, request.Plan.Items[0].PlanItemId, 0,
-                request.Plan, [], null, null),
-            RunState = RunState.Starting
-        };
-        var candidateBytes = JsonSerializer.SerializeToUtf8Bytes(
-            WireEnvelope.Response(
-                ProtocolOperations.WorkerGetSnapshot, Guid.Empty, new GetSnapshotResponse(candidate)),
-            ProtocolJson.Options).Length;
-        if (candidateBytes + 512 * 1024 > ProtocolConstants.MaximumSnapshotPayloadBytes) {
-            throw new WorkerRequestException(
-                "invalid_run_plan",
-                $"Run 接受后无法满足 Snapshot terminal reserve：base={candidateBytes}。 ");
         }
     }
 

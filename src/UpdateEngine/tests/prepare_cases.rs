@@ -119,39 +119,26 @@ fn package_without(extra: &[&str], omitted: &str) -> Vec<u8>
 // The fixture carries no .NET runtime files: their presence is the package's choice, not an Engine rule.
 fn package_with_config(extra: &[&str], omitted: &str, runtimeconfig: &str) -> Vec<u8>
 {
-    package_for(("Bunshin", "update-engine", "Updates", "Bunshin.Worker"), extra, omitted, runtimeconfig)
+    package_bytes(extra, omitted, runtimeconfig, "2.0.0")
 }
 
 fn package_version(version: &str) -> Vec<u8>
 {
-    package_layout_version(("Bunshin", "update-engine", "Updates", "Bunshin.Worker"), &[], "",
-        r#"{"runtimeOptions":{"includedFrameworks":[]}}"#, version)
+    package_bytes(&[], "", r#"{"runtimeOptions":{"includedFrameworks":[]}}"#, version)
 }
 
-// (launcher, engine, updates library, worker) names of one package layout.
-fn package_for(layout: (&str, &str, &str, &str), extra: &[&str], omitted: &str, runtimeconfig: &str) -> Vec<u8>
+fn package_bytes(extra: &[&str], omitted: &str, runtimeconfig: &str, version: &str) -> Vec<u8>
 {
-    package_layout_version(layout, extra, omitted, runtimeconfig, "2.0.0")
-}
-
-fn package_layout_version(
-    layout: (&str, &str, &str, &str), extra: &[&str], omitted: &str, runtimeconfig: &str, version: &str,
-) -> Vec<u8>
-{
-    let (app, engine, updates, worker) = layout;
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let files = [format!("{app}.exe"), format!("{app}.dll"), format!("{engine}.exe"),
-        format!("{app}.deps.json"), format!("{app}.runtimeconfig.json"),
-        "libs/Wpf.Ui.dll".into(), format!("libs/{updates}.dll"),
-        format!("worker/{worker}.exe"), format!("worker/{worker}.dll"),
-        format!("worker/{worker}.deps.json"), format!("worker/{worker}.runtimeconfig.json"),
-        "worker/runtimes/win-x64/native/MaaFramework.dll".into(),
-        "worker/runtimes/win-x64/native/MaaWin32ControlUnit.dll".into(),
-        "resource/a".into(), "config/default".into()];
+    let files = ["Bunshin.exe", "Bunshin.dll", "update-engine.exe", "Bunshin.deps.json", "Bunshin.runtimeconfig.json",
+        "libs/Wpf.Ui.dll", "libs/Updates.dll", "worker/Bunshin.Worker.exe", "worker/Bunshin.Worker.dll",
+        "worker/Bunshin.Worker.deps.json", "worker/Bunshin.Worker.runtimeconfig.json",
+        "worker/runtimes/win-x64/native/MaaFramework.dll", "worker/runtimes/win-x64/native/MaaWin32ControlUnit.dll",
+        "resource/a", "config/default"];
     for file in files {
         if file == omitted { continue; }
-        zip.start_file(&file, zip::write::SimpleFileOptions::default()).unwrap();
-        let body = if file == format!("{app}.runtimeconfig.json") { runtimeconfig.as_bytes() } else { b"new" };
+        zip.start_file(file, zip::write::SimpleFileOptions::default()).unwrap();
+        let body = if file == "Bunshin.runtimeconfig.json" { runtimeconfig.as_bytes() } else { b"new" };
         zip.write_all(body).unwrap();
     }
     zip.start_file("interface.json", zip::write::SimpleFileOptions::default()).unwrap();
@@ -369,23 +356,6 @@ fn concurrent_prepare_cannot_replace_an_active_download()
     assert_eq!(result["type"], "error");
     assert!(result["message"].as_str().unwrap().contains("已有更新准备"));
     drop(lock);
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-// Installed copies from before the rename to Bunshin still receive packages of either layout.
-#[test]
-fn prepare_accepts_the_layout_from_before_the_rename()
-{
-    let root = std::env::temp_dir().join(format!("prepare-legacy-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("interface.json"),
-        r#"{"name":"Sample","version":"1.0.0","github":"https://github.com/test/product"}"#).unwrap();
-    let legacy = ("NarutoAutoGUI", "maanop-update-engine", "NarutoAutoGUI.Updates", "NarutoAutoWorker");
-    let bytes = package_for(legacy, &[], "", r#"{"runtimeOptions":{"includedFrameworks":[]}}"#);
-    let request = prepare_request(&root, &bytes);
-    let result = prepare(&request, |_| Ok(Box::new(Cursor::new(bytes))),
-        &AtomicBool::new(false), &mut |_| Ok(()));
-    assert_eq!(result["type"], "result", "{result}");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -678,8 +648,7 @@ fn prepare_switches_to_github_when_mirrorchyan_refuses_the_started_download()
     let root = mirror_installation("rejected");
     let descriptor = mirror_candidate(&root);
     let bytes = package_version("2.0.0");
-    let other_bytes = package_layout_version(("Bunshin", "update-engine", "Updates", "Bunshin.Worker"),
-        &["resource/github-only"], "", r#"{"runtimeOptions":{"includedFrameworks":[]}}"#, "2.0.0");
+    let other_bytes = package_bytes(&["resource/github-only"], "", r#"{"runtimeOptions":{"includedFrameworks":[]}}"#, "2.0.0");
     let tag_url = "https://api.github.com/repos/test/product/releases/tags/v2.0.0";
     // (refusal, GitHub package, bytes GitHub's download must start from)
     let cases = [

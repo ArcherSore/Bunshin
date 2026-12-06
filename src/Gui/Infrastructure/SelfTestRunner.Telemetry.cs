@@ -72,6 +72,7 @@ internal static partial class SelfTestRunner
         Require(Manifest(release, telemetry: project with { Environment = "beta" })?.Environment == "beta",
             "PI 声明的 environment 优先于默认值。");
         Require(Manifest(release, "1.0.0-beta.2") is not null && Manifest(release, "v2.0.0-rc.1") is not null
+            && Manifest(release, "1.0.0-rc1") is not null && Manifest(release, "123456789012345.0.0") is not null
             && Manifest(release with { GuiVersion = "1.13.0-rc.1" }) is not null && Manifest(release, "") is not null,
             "beta/rc 预发布版本和未声明的项目版本不属于开发版本。");
         Require(TelemetryGate.CreateOptions(release, null, "MaaNOP", "v3.3.0", true) is null
@@ -81,7 +82,7 @@ internal static partial class SelfTestRunner
             (release with { DebugBuild = true }, "v3.3.0"), (release with { GuiVersion = "0.1.0+abc" }, "v3.3.0"),
             (release with { GuiVersion = "0.1.0-ci.12+sha.abc" }, "v3.3.0"),
             (release with { GuiVersion = "" }, "v3.3.0"), (release with { GuiVersion = "1.13.0-alpha.1" }, "v3.3.0"),
-            (release, "DEBUG_VERSION"), (release, "v0.9.0"), (release, "v3.3.0-ci.4") };
+            (release, "1.0.0-alpha.beta"), (release, "DEBUG_VERSION"), (release, "v0.9.0"), (release, "v3.3.0-ci.4") };
         foreach (var (build, projectVersion) in development) {
             Require(Manifest(build, projectVersion) is null
                 && !TelemetryGate.IsAvailable(build, project, projectVersion),

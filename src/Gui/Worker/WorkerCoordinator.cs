@@ -941,7 +941,8 @@ internal sealed partial class WorkerCoordinator : IAsyncDisposable
             }
             admission = _admission
                         ?? throw new ProtocolException("没有 Admission Record 却收到 state event。 ");
-            if (ObservingEvidence) {
+            var observingEvidence = ObservingEvidence;
+            if (observingEvidence) {
                 if (protocolVersion != ProtocolConstants.ProtocolVersion || state.Snapshot?.StateRevision != state.StateRevision) {
                     throw new ProtocolException("stateChanged 的版本或修订与快照不匹配。");
                 }
@@ -966,7 +967,9 @@ internal sealed partial class WorkerCoordinator : IAsyncDisposable
                 }
                 revisionGapFrom = currentRevision;
             } else {
-                ValidateSnapshot(state.Snapshot, admission);
+                if (!observingEvidence) {
+                    ValidateSnapshot(state.Snapshot, admission);
+                }
                 Snapshot = new WorkerCoordinatorSnapshot(
                     WorkerObservation.Connected, true, state.Snapshot,
                     "Worker 状态已更新");

@@ -194,13 +194,7 @@ internal static partial class SelfTestRunner
             return;
         }
         Directory.CreateDirectory(screenshots);
-        var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap((int)window.ActualWidth,
-            (int)window.ActualHeight, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
-        bitmap.Render(window);
-        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
-        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
-        using var stream = File.Create(Path.Combine(screenshots, fileName));
-        encoder.Save(stream);
+        RenderScreenshot(window, Path.Combine(screenshots, fileName));
     }
 
     private static void VerifyParameterRowLayout()

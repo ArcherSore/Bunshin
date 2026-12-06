@@ -91,9 +91,6 @@ internal sealed class WorkerAdmissionStore
     private static void EnsurePrivateDirectory(string directory)
     {
         Directory.CreateDirectory(directory);
-        if (!OperatingSystem.IsWindows()) {
-            return;
-        }
         var sid = WindowsIdentity.GetCurrent().User
                   ?? throw new InvalidOperationException("无法取得当前用户 SID。 ");
         var security = new DirectorySecurity();
@@ -108,9 +105,6 @@ internal sealed class WorkerAdmissionStore
 
     private static void ApplyPrivateFileAcl(string path)
     {
-        if (!OperatingSystem.IsWindows()) {
-            return;
-        }
         var sid = WindowsIdentity.GetCurrent().User
                   ?? throw new InvalidOperationException("无法取得当前用户 SID。 ");
         var security = new FileSecurity();

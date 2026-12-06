@@ -55,7 +55,7 @@ internal static class NativeTaskCleanupSelfTests
 
     private static WorkerRuntimeExecution Create(Task<MaaJobStatus> nativeCompletion)
     {
-        var execution = new WorkerRuntimeExecution(null!, Guid.NewGuid(), null!, 0, (_, _, _) => { }, () => { });
+        var execution = new WorkerRuntimeExecution(null!, null!, 0, (_, _, _) => { }, () => { });
         SetField(execution, "_nativeTaskCompletion", nativeCompletion);
         return execution;
     }

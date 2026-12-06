@@ -7,6 +7,9 @@ namespace Gui.Views;
 // Decides what the runtime control card offers; MainWindow applies the result and performs every side effect.
 internal static class RuntimeControls
 {
+    internal static string LockMessage(LockReason? reason) => reason == LockReason.RunActive
+        ? "任务运行中，配置已锁定" : "运行环境处理中，配置暂时锁定";
+
     internal static RuntimeControlState Derive(RuntimeControlInputs inputs)
     {
         var (session, observed, project, pending, preparationFailed, exiting, ending, endUnconfirmed) = inputs;

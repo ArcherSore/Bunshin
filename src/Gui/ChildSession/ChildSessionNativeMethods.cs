@@ -120,8 +120,6 @@ internal static class ChildSessionNativeMethods
         }
     }
 
-    internal static uint? TerminateChildSession() => TerminateChildSession(wait: true);
-
     // sessionId, when given, is a Child Session ID the caller has verified; it is logged off without asking WTS again.
     internal static uint? TerminateChildSession(bool wait, uint? sessionId = null)
     {
@@ -241,21 +239,6 @@ internal static class ChildSessionNativeMethods
 
             return list;
         }
-    }
-
-    // Find the first process matching processName running inside sessionId.
-    // processName is matched case-insensitively and should include the extension (e.g. "Launch.exe").
-    internal static bool TryFindProcessInSession(string processName, uint sessionId, out uint processId)
-    {
-        processId = 0;
-        foreach (var (pid, sid, name) in EnumerateProcesses()) {
-            if (sid == sessionId && string.Equals(name, processName, StringComparison.OrdinalIgnoreCase)) {
-                processId = pid;
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private static Win32Exception CreateLastWin32Exception(string operation)

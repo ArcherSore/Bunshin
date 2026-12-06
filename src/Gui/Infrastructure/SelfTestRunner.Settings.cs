@@ -209,7 +209,7 @@ internal static partial class SelfTestRunner
         Require(item.Definition.Title == "Mirror酱 CDK"
             && item.Definition.Placeholder == "输入您的 CDK（可选）"
             && item.Definition.LinkText == "没有CDK？立即订阅"
-            && item.Definition.LinkUrl == "https://mirrorchyan.com?source=bunshin_settings",
+            && item.Definition.LinkUrl?.OriginalString == "https://mirrorchyan.com?source=bunshin_settings",
             "Mirror酱 CDK 设置项文案和订阅链接应与 MXU 一致并带 source=bunshin_settings。");
         Require(!settings.MirrorChyanCdk.IsVisible && !settings.MirrorChyanCdkExpiry.IsVisible
             && settings.MirrorChyanCdkValue == "" && !File.Exists(path),
@@ -221,7 +221,7 @@ internal static partial class SelfTestRunner
             && settings.MirrorChyanCdk.Note.Contains("未填写 CDK 时将自动通过 GitHub 下载。", StringComparison.Ordinal)
             && !settings.MirrorChyanCdk.Note.Contains("代理", StringComparison.Ordinal),
             "说明段落应替换当前项目名并删去网络代理内容。");
-        settings.MirrorChyanCdk.OpenLink(item.Definition.LinkUrl);
+        settings.MirrorChyanCdk.OpenLink(item.Definition.LinkUrl!);
         Require(openedLinks.Count == 1 && openedLinks[0].AbsoluteUri == "https://mirrorchyan.com/?source=bunshin_settings",
             "点击订阅链接应打开带 source=bunshin_settings 的 Mirror酱 官网。");
 

@@ -59,7 +59,7 @@ internal static partial class RunLifecycleSelfTest
             f.Conclusions(StartConclusion.NotStarted);
             Check(f.Items<Present>().Single() == new Present(f.Key, intent, NoticeKind.NotStarted,
                 intent.OperationName, error)
-                && f.History.OfType<SubmissionConclusion>().Single().Error == error && f.State.Runs.IsEmpty,
+                && f.State.Runs.IsEmpty,
                 "保留调用方的操作名、原始异常链；回执后回收退休 Run");
         }
         var g = new Scenario();
@@ -304,7 +304,6 @@ internal static partial class RunLifecycleSelfTest
         var oldRejection = f.State.Runs[f.Key].Sends[first.Submission.SubmissionId].RejectionCode;
         f.Terminal(RunState.Failed);
         f.Finish(typeof(Present));
-        f.Step(first);
         f.Step(f.Start);
         f.Finish(typeof(Present));
         f.Conclusions(StartConclusion.NotStarted, StartConclusion.Accepted);

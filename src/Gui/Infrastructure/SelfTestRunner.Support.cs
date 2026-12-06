@@ -671,7 +671,7 @@ internal static partial class SelfTestRunner
             Require(revealed is not null && revealed.StartsWith(
                 Path.Combine(directory, "debug", "exports"), StringComparison.OrdinalIgnoreCase),
                 "一键导出应写到 debug\\exports，并定位到第一卷。");
-            using (var archive = ZipFile.OpenRead(revealed)) {
+            using (var archive = ZipFile.OpenRead(revealed!)) {
                 Require(archive.Entries.Count > 0, "Settings 导出结果必须是有效诊断 ZIP。");
             }
 
@@ -731,7 +731,11 @@ internal static partial class SelfTestRunner
     // Renders the whole window, overlays included, for the optional visual QA captures.
     private static void SaveScreenshot(Views.MainWindow window, string path)
     {
-        var root = (FrameworkElement)window.FindName("WindowOverlayRoot");
+        RenderScreenshot((FrameworkElement)window.FindName("WindowOverlayRoot"), path);
+    }
+
+    private static void RenderScreenshot(FrameworkElement root, string path)
+    {
         var bitmap = new RenderTargetBitmap(
             (int)root.ActualWidth, (int)root.ActualHeight, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(root);

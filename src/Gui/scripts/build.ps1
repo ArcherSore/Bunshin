@@ -57,12 +57,6 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet restore 失败，退出码 $LASTEXITCOD
 dotnet restore $workerProjectPath @restoreArgs
 if ($LASTEXITCODE -ne 0) { throw "Worker dotnet restore 失败，退出码 $LASTEXITCODE" }
 
-dotnet build $projectPath -c $Configuration -p:Platform=x64 -r $Runtime --no-restore @versionArgs
-if ($LASTEXITCODE -ne 0) { throw "dotnet build 失败，退出码 $LASTEXITCODE" }
-
-dotnet build $workerProjectPath -c $Configuration -p:Platform=x64 -r $Runtime --no-restore @versionArgs
-if ($LASTEXITCODE -ne 0) { throw "Worker dotnet build 失败，退出码 $LASTEXITCODE" }
-
 # Clean internal staging directories.
 $stagingRoot = Join-Path $repositoryRoot 'artifacts\.staging'
 $guiPublishDir = Join-Path $stagingRoot 'gui'

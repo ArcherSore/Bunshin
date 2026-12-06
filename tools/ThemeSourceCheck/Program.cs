@@ -35,7 +35,6 @@ internal static partial class Program
             foreach (var element in documents[path].Root!.Elements()) {
                 if ((string?)element.Attribute(Xaml + "Key") is not { } key) continue;
                 keys.Add(key);
-                // Color entries define the raw scale. PaletteColor exposes a color under a component key.
                 if (path == Light && element.Name.LocalName == "Color") PrimitiveKeys.Add(key);
             }
         }
@@ -86,7 +85,7 @@ internal static partial class Program
         || key.StartsWith("Color.", StringComparison.OrdinalIgnoreCase)
         || key.StartsWith("Effect.", StringComparison.OrdinalIgnoreCase);
 
-    [GeneratedRegex(@"\{\s*(?:\w+:)?(StaticResource|DynamicResource|PaletteColor)(?:Extension)?\s+" +
+    [GeneratedRegex(@"\{\s*(?:\w+:)?(StaticResource|DynamicResource)(?:Extension)?\s+" +
         @"(?:ResourceKey\s*=\s*)?['""]?([^\s,'""{}]+)['""]?\s*\}")]
     private static partial Regex ResourceReference();
 
@@ -135,7 +134,6 @@ internal static partial class Program
 
                 void Reference(string kind, string key, bool colorTarget)
                 {
-                    if (kind == "PaletteColor") kind = "StaticResource";
                     if (!colorTarget && !IsThemeKey(key) && !palette) return;
                     if (kind == "StaticResource" && !palette) Report($"{kind} {key}");
                     if (!LightKeys.Contains(key)) Report($"missing {kind} {key}");
@@ -147,7 +145,7 @@ internal static partial class Program
                     Reference(reference.Groups[1].Value, reference.Groups[2].Value, color && reference.Value == value);
                 if (name == "ResourceKey") {
                     var kind = type.EndsWith("Extension") ? type[..^"Extension".Length] : type;
-                    if (kind is "StaticResource" or "DynamicResource" or "PaletteColor")
+                    if (kind is "StaticResource" or "DynamicResource")
                         Reference(kind, value, element.Parent is { } parent && IsColorProperty(parent.Name.LocalName));
                 }
             }

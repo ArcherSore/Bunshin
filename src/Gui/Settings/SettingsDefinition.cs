@@ -67,9 +67,7 @@ internal sealed record SettingsDefinition
                         Require(item.InputKey, $"{item.Id}.inputKey");
                         if (item.LinkText is not null || item.LinkUrl is not null) {
                             Require(item.LinkText, $"{item.Id}.linkText");
-                            Require(item.LinkUrl, $"{item.Id}.linkUrl");
-                            if (!Uri.TryCreate(item.LinkUrl, UriKind.Absolute, out var uri)
-                                || uri.Scheme is not ("https" or "http")) {
+                            if (item.LinkUrl is not { IsAbsoluteUri: true, Scheme: "https" or "http" }) {
                                 throw new InvalidDataException($"Settings maskedInput {item.Id} 的 linkUrl 无效。");
                             }
                         }
@@ -137,5 +135,5 @@ internal sealed record SettingsItemDefinition
     public string? InputKey { get; init; }
     public string? Placeholder { get; init; }
     public string? LinkText { get; init; }
-    public string? LinkUrl { get; init; }
+    public Uri? LinkUrl { get; init; }
 }

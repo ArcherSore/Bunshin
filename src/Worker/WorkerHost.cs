@@ -274,7 +274,7 @@ internal sealed class WorkerHost
         return item.Kind switch {
             PlanItemKind.Pretask => new PretaskExecution(_manifest, item, WriteLog, onRunning),
             PlanItemKind.MaaTask => new WorkerRuntimeExecution(
-                _manifest, runId, item, checked((uint)Process.GetCurrentProcess().SessionId), WriteLog, onRunning,
+                _manifest, item, checked((uint)Process.GetCurrentProcess().SessionId), WriteLog, onRunning,
                 (message, details, trace) => ReportTaskerEvent(planItemId, message, details, trace),
                 processId => ReportAgentStarted(planItemId, processId)),
             _ => throw new InvalidDataException("不支持的 Plan Item kind。 ")

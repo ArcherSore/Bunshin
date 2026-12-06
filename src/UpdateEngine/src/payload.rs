@@ -1,5 +1,5 @@
 use crate::{
-    Channel, HttpResponse, MAX_MESSAGE_BYTES, MirrorChyanData, Project, TagLookup, error, fetch_github_same_tag,
+    Channel, Descriptor, HttpResponse, MAX_MESSAGE_BYTES, MirrorChyanData, Project, TagLookup, error, fetch_github_same_tag,
     fetch_mirrorchyan, files, mirrorchyan_error_message, repository, valid_rid, version::Version,
 };
 use serde::Deserialize;
@@ -23,19 +23,6 @@ struct Request
     #[serde(default)]
     channel: Channel,
     cdk: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Descriptor
-{
-    schema: u32,
-    repository: String,
-    tag: String,
-    name: String,
-    download_url: String,
-    size: u64,
-    sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -288,10 +275,8 @@ fn github_package(
         return Err(format!("{reason}，且没有可用的 GitHub 更新来源。"));
     };
     match fetch_github_same_tag(&repository, &project.name, tag, &target, fetch) {
-        TagLookup::Found(update) => {
-            let descriptor: Descriptor = update["descriptor"].as_str().and_then(|d| serde_json::from_str(d).ok())
-                .ok_or("GitHub Release 更新信息无效。")?;
-            let notes = notes.or_else(|| update["notes"].as_str().map(str::to_owned));
+        TagLookup::Found(descriptor, release_notes) => {
+            let notes = notes.or(Some(release_notes));
             Ok(Package { source: GITHUB, tag: descriptor.tag, url: descriptor.download_url, size: descriptor.size,
                 sha256: descriptor.sha256, notes, reason: Some(reason) })
         }
@@ -401,21 +386,14 @@ fn extract(zip: &Path, payload: &Path, cancelled: &AtomicBool) -> Result<(), Str
 // The package must be the installed project's own; what the project ships beyond the program is not checked.
 fn validate(payload: &Path, tag: &str, project_name: &str) -> Result<(), String>
 {
-    let Some(layout) = files::layout(payload) else {
-        return Err(format!("完整包缺少必需文件：{}.exe", files::LAYOUTS[0].app));
-    };
-    let (app, worker) = (layout.app, layout.worker);
     let required = [
-        format!("{app}.exe"), format!("{app}.dll"), format!("{}.exe", layout.engine),
-        format!("{app}.deps.json"), format!("{app}.runtimeconfig.json"),
-        "libs/Wpf.Ui.dll".into(), format!("libs/{}.dll", layout.updates), format!("worker/{worker}.exe"),
-        format!("worker/{worker}.dll"), format!("worker/{worker}.deps.json"),
-        format!("worker/{worker}.runtimeconfig.json"),
-        "worker/runtimes/win-x64/native/MaaFramework.dll".into(),
-        "worker/runtimes/win-x64/native/MaaWin32ControlUnit.dll".into(),
+        files::LAUNCHER, "Bunshin.dll", files::ENGINE, "Bunshin.deps.json", "Bunshin.runtimeconfig.json",
+        "libs/Wpf.Ui.dll", "libs/Updates.dll", "worker/Bunshin.Worker.exe", "worker/Bunshin.Worker.dll",
+        "worker/Bunshin.Worker.deps.json", "worker/Bunshin.Worker.runtimeconfig.json",
+        "worker/runtimes/win-x64/native/MaaFramework.dll", "worker/runtimes/win-x64/native/MaaWin32ControlUnit.dll",
     ];
     for file in required {
-        if !payload.join(&file).is_file() { return Err(format!("完整包缺少必需文件：{file}")); }
+        if !payload.join(file).is_file() { return Err(format!("完整包缺少必需文件：{file}")); }
     }
     let source = fs::read_to_string(payload.join("interface.json")).map_err(|e| e.to_string())?;
     let project: Project = serde_json::from_str(source.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
@@ -423,7 +401,7 @@ fn validate(payload: &Path, tag: &str, project_name: &str) -> Result<(), String>
         || Version::parse(&project.version) != Version::parse(tag) {
         return Err("完整包产品名或版本与候选不一致。".into());
     }
-    let config = fs::read_to_string(payload.join(format!("{app}.runtimeconfig.json"))).map_err(|e| e.to_string())?;
+    let config = fs::read_to_string(payload.join("Bunshin.runtimeconfig.json")).map_err(|e| e.to_string())?;
     let program_files = std::env::var_os("ProgramFiles").unwrap_or_else(|| "C:\\Program Files".into());
     require_frameworks(&config, &Path::new(&program_files).join("dotnet"))
 }

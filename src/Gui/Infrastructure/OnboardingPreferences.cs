@@ -29,7 +29,6 @@ internal sealed class OnboardingPreferences
             if (missing) {
                 Directory.CreateDirectory(_directory);
                 using var marker = new FileStream(PendingPath, FileMode.OpenOrCreate, FileAccess.Write);
-                marker.Flush(flushToDisk: true);
             }
         } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
             or InvalidDataException) {
@@ -46,7 +45,6 @@ internal sealed class OnboardingPreferences
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write)) {
                     var text = CurrentVersion.ToString(CultureInfo.InvariantCulture);
                     stream.Write(System.Text.Encoding.UTF8.GetBytes(text));
-                    stream.Flush(flushToDisk: true);
                 }
                 File.Move(temporary, VersionPath, overwrite: true);
             }

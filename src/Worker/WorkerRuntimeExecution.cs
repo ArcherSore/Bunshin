@@ -38,7 +38,6 @@ internal sealed class WorkerRuntimeExecution : IPlanItemExecution
     private readonly object _gate = new();
     private readonly SemaphoreSlim _stopCleanupGate = new(1, 1);
     private readonly LaunchManifest _manifest;
-    private readonly Guid _runId;
     private readonly RunPlanItem _item;
     private readonly uint _childSessionId;
     private readonly Action<string, string, string> _log;
@@ -66,12 +65,11 @@ internal sealed class WorkerRuntimeExecution : IPlanItemExecution
     private bool _cleanupStarted;
 
     internal WorkerRuntimeExecution(
-        LaunchManifest manifest, Guid runId, RunPlanItem item, uint childSessionId,
+        LaunchManifest manifest, RunPlanItem item, uint childSessionId,
         Action<string, string, string> log, Action onRunning, Action<string, string, bool?>? onTaskerEvent = null,
         Action<int>? onAgentStarted = null)
     {
         _manifest = manifest;
-        _runId = runId;
         _item = item;
         _childSessionId = childSessionId;
         _log = log;

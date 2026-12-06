@@ -253,11 +253,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         var active = configuration.Id == ActiveConfigurationId;
         var scheduled = configuration.SchedulePolicies.Count != 0;
         var state = scheduled ? _schedule?.ListState(configuration.Id) : null;
-        var reason = _lockReason switch {
-            LockReason.RunActive => "任务运行中，配置已锁定",
-            null => null,
-            _ => "运行环境处理中，配置暂时锁定"
-        };
+        var reason = _lockReason is null ? null : RuntimeControls.LockMessage(_lockReason);
         row.Show(configuration.Name, _homeActive && active, _running && active, scheduled,
             state is { Outcome: not null } next ? $"下次定时 {next.Text}" : null, _editable, active || _editable, reason,
             skippedByGroup: _groupMembers.Contains(configuration.Id) && !configuration.ParticipatesInGroupRun);

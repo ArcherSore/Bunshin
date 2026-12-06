@@ -26,7 +26,6 @@ internal sealed record TrackedRun(RunKey Key, string Digest)
     internal RunStartAttempt? Attempt { get; init; }
     internal Submission? Submission { get; init; }
     internal ImmutableDictionary<Guid, SendRecord> Sends { get; init; } = ImmutableDictionary<Guid, SendRecord>.Empty;
-    internal ImmutableHashSet<Submission> PriorSubmissions { get; init; } = [];
     internal string? TakeoverConfigurationName { get; init; }
     internal StartConclusion? Conclusion { get; init; }
     internal string? RejectionCode { get; init; }

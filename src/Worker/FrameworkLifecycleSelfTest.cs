@@ -69,7 +69,7 @@ internal static class FrameworkLifecycleSelfTest
         using var agent = MaaAgentClient.Create(tasker);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var execution = new WorkerRuntimeExecution(
-            null!, Guid.NewGuid(), null!, 0, (_, _, _) => { }, () => started.TrySetResult());
+            null!, null!, 0, (_, _, _) => { }, () => started.TrySetResult());
         tasker.Callback += execution.OnTaskerCallback;
         SetField(execution, "_tasker", tasker);
         SetField(execution, "_resource", resource);
