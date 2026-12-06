@@ -31,6 +31,12 @@
                 <DataTrigger Binding="{Binding IsMouseOver, ElementName=HeaderContent}" Value="True">
                     <Setter Property="Opacity" Value="1" />
                 </DataTrigger>
+                <DataTrigger Binding="{Binding ContextMenu.IsOpen, ElementName=AddButton}" Value="True">
+                    <Setter Property="Opacity" Value="1" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding ContextMenu.IsOpen, ElementName=ToggleButton}" Value="True">
+                    <Setter Property="Opacity" Value="1" />
+                </DataTrigger>
                 <MultiDataTrigger>
                     <MultiDataTrigger.Conditions>
                         <Condition Binding="{Binding IsKeyboardFocusWithin, ElementName=HeaderContent}" Value="True" />
@@ -53,6 +59,12 @@
                     <Setter Property="Background" Value="{DynamicResource Brush.Transparent}" />
                     <Style.Triggers>
                         <DataTrigger Binding="{Binding IsMouseOver, ElementName=HeaderContent}" Value="True">
+                            <Setter Property="Background" Value="{DynamicResource Brush.Rail.Hover}" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding ContextMenu.IsOpen, ElementName=AddButton}" Value="True">
+                            <Setter Property="Background" Value="{DynamicResource Brush.Rail.Hover}" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding ContextMenu.IsOpen, ElementName=ToggleButton}" Value="True">
                             <Setter Property="Background" Value="{DynamicResource Brush.Rail.Hover}" />
                         </DataTrigger>
                     </Style.Triggers>

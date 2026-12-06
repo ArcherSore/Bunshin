@@ -208,7 +208,7 @@ public partial class MainWindow
         move.Items.Add(create);
         menu.Items.Add(move);
         if (current is not null) {
-            var remove = menu.Item("移出组", action: () => MoveConfigurationToSidebarGroup(id, null));
+            var remove = menu.Item("移出组", Symbol.FolderArrowUp16, action: () => MoveConfigurationToSidebarGroup(id, null));
             remove.Name = "RemoveFromConfigurationGroupMenuItem";
             menu.Items.Add(remove);
             var participates = configuration.ParticipatesInGroupRun;

@@ -213,13 +213,6 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         };
         button.PreviewMouseLeftButtonUp += (_, _) => _pressed = null;
         button.PreviewMouseMove += (_, e) => Element_MouseMove(header, header.ToggleButton, e);
-        button.PreviewMouseDoubleClick += (_, e) => {
-            if (e.ChangedButton == MouseButton.Left && BeginRename(id)) {
-                // The first click already toggled the section. Keep its original state while renaming.
-                GroupCollapseToggled?.Invoke(this, id);
-                e.Handled = true;
-            }
-        };
         button.PreviewMouseRightButtonUp += (_, e) => {
             GroupMenuRequested?.Invoke(this, (id, button));
             e.Handled = true;
