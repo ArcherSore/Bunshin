@@ -41,7 +41,7 @@ internal static partial class SelfTestRunner
             var tick = window.CheckScheduledRunsAsync();
             PumpUntil(() => tick.IsCompleted, "同一分钟的定时机会应已处理。");
             tick.GetAwaiter().GetResult();
-            Require(starts.SequenceEqual([first]), "调整侧栏显示顺序后，同刻定时仍应由原配置获准。");
+            Require(starts.SequenceEqual([second]), "调整侧栏显示顺序后，同刻定时应由侧栏中排在前面的配置获准。");
         }, scheduleClock: clock, prepareEnvironment: (project, _, _) => {
             starts.Add(project.ActiveConfigurationId);
             throw new InvalidOperationException("模拟准备结束");
