@@ -72,7 +72,11 @@ internal static partial class SelfTestRunner
 
     private static void VerifyConfigurationSidebar(AppLogger logger, string testDirectory, string projectDirectory)
     {
-        var project = ProjectPlanModule.Open(projectDirectory, Path.Combine(testDirectory, "sidebar.json"));
+        WithRuntimeControlWindow(logger, Path.Combine(testDirectory, "sidebar-focus"), CheckSidebarGroupFocus);
+        var path = Path.Combine(testDirectory, "sidebar.json");
+        var project = ProjectPlanModule.Open(projectDirectory, path);
+        var preferences = Path.Combine(testDirectory, "sidebar-preferences");
+        Guid[] ungrouped = [];
         WithPlanWindow(logger, testDirectory, project, (window, items) => {
             InvokeEditor(window, "RenderTaskPlan");
             var list = window.Sidebar.ConfigurationList;
@@ -148,7 +152,35 @@ internal static partial class SelfTestRunner
             if (!editors.All(editor => editor.IsEnabled) || LockBadgeShown()) {
                 throw new InvalidOperationException("解除运行锁后必须恢复编辑并隐藏锁定说明。");
             }
-        });
+            CheckSidebarGroupActions(window, project);
+            CheckSidebarGroupRunControls(window, project);
+            ungrouped = [.. ConfigurationRows(window).Select(row => row.Id)];
+        }, applicationDirectory: preferences);
+        project = ProjectPlanModule.Open(projectDirectory, path);
+        WithPlanWindow(logger, testDirectory, project, (window, _) => {
+            InvokeEditor(window, "RenderTaskPlan");
+            window.Sidebar.IsCollapsed = false;
+            var header = window.Sidebar.ConfigurationList.Rows.Children.OfType<Views.ConfigurationGroupHeader>().Single();
+            Require(ungrouped.Length == 2 && ConfigurationRows(window).Select(row => row.Id).SequenceEqual(ungrouped)
+                && !File.Exists(Path.Combine(preferences, "config", "sidebar-configuration-order.json")),
+                "重开配置文件应保留未分组顺序，含激活配置的折叠组仍应隐藏成员。");
+            Require(window.Sidebar.HomeNavigationItem.Visibility == System.Windows.Visibility.Collapsed,
+                "激活配置随折叠的组一起隐藏，不在配置列表上方另外显示。");
+            ClickConfigurationButton(header.ToggleButton);
+            Require(ConfigurationRows(window).Any(row => row.Id == project.ActiveConfigurationId),
+                "展开后应重新显示激活配置。");
+        }, applicationDirectory: preferences);
+        var damaged = Path.Combine(testDirectory, "sidebar-damaged.json");
+        File.WriteAllText(damaged, "{");
+        var unreadable = ProjectPlanModule.Open(projectDirectory, damaged);
+        WithPlanWindow(logger, testDirectory, unreadable, (window, _) => {
+            InvokeEditor(window, "RenderTaskPlan");
+            var warning = (System.Windows.UIElement)window.TaskPlanEditor.FindName("ProjectValidationBorder");
+            Require(warning.Visibility == System.Windows.Visibility.Visible, "配置文件损坏时首页应提示无法读取。");
+            ClickConfigurationButton(window.Sidebar.NewGroupButton);
+            Require(unreadable.ConfigurationGroups.Count == 1 && warning.Visibility == System.Windows.Visibility.Collapsed,
+                "新建组保存成功后，首页的无法读取提示应随之消失。");
+        }, applicationDirectory: preferences);
     }
 
     // The added-tasks badge counts additions to the shown configuration, never ones made to another list.
@@ -414,13 +446,13 @@ internal static partial class SelfTestRunner
 
     // A MainWindow that is never shown, rendering a project the check opened itself.
     private static void WithPlanWindow(AppLogger logger, string directory, ProjectPlanModule project,
-        Action<Views.MainWindow, System.Windows.DependencyObject> verify)
+        Action<Views.MainWindow, System.Windows.DependencyObject> verify, string? applicationDirectory = null)
     {
         using var session = new SimulatedWts().CreateManager(logger);
         var coordinator = new Worker.WorkerCoordinator(logger, Path.Combine(directory, "plan-window-state"),
             "unused.exe", $"Gui.PlanWindow.SelfTest.{Guid.NewGuid():N}", usePipeAcl: false);
         var window = new Views.MainWindow(logger, session, coordinator, WindowEnvironment(logger, session, coordinator),
-            () => Task.CompletedTask, () => Task.CompletedTask, _ => Task.CompletedTask);
+            () => Task.CompletedTask, () => Task.CompletedTask, _ => Task.CompletedTask, applicationDirectory);
         try {
             SetOnboardingField(window, "_projectPlan", project);
             verify(window, (System.Windows.DependencyObject)window.TaskPlanEditor.FindName("PlanItemsPanel"));
@@ -549,7 +581,7 @@ internal static partial class SelfTestRunner
 
         File.WriteAllText(path, """{"SchemaVersion":1,"SelectedTasks":["RealTask"],"ExplicitOptions":{}}""");
         _ = Open();
-        Expect("迁移应写明版本", "已更新任务配置文件 [reason=SchemaVersion 1 -> 4]");
+        Expect("迁移应写明版本", "已更新任务配置文件 [reason=SchemaVersion 1 -> 5]");
 
         var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
         json["ActiveConfigurationId"] = Guid.NewGuid().ToString();
@@ -559,7 +591,7 @@ internal static partial class SelfTestRunner
 
         File.WriteAllText(path, """{"SchemaVersion":2,"Configurations":[]}""");
         _ = Open();
-        Expect("多个原因都应写出", "已更新任务配置文件 [reason=SchemaVersion 2 -> 4；配置列表为空]");
+        Expect("多个原因都应写出", "已更新任务配置文件 [reason=SchemaVersion 2 -> 5；配置列表为空]");
 
         File.WriteAllText(path, """{"SchemaVersion":1,"SelectedTasks":[],"ExplicitOptions":{}}""");
         ProjectPlanModule locked;
@@ -673,5 +705,22 @@ internal static partial class SelfTestRunner
         if (reopened.RootElement.GetProperty("ActiveConfigurationId").GetGuid() != id) {
             throw new InvalidOperationException("重新打开配置不应重新生成配置 Id。");
         }
+
+        var policyId = Guid.NewGuid();
+        File.WriteAllText(path, $$"""
+            {"SchemaVersion":4,"ActiveConfigurationId":"{{id}}","Configurations":[
+              {"Id":"{{id}}","Name":"小号","SchedulePolicies":[{"Id":"{{policyId}}","Name":"早晨",
+               "Enabled":true,"Days":[1],"Times":["08:00:00"]}]}]}
+            """);
+        project = ProjectPlanModule.Open(projectDirectory, path);
+        using var migrated = JsonDocument.Parse(File.ReadAllBytes(path));
+        var policy = project.GetSchedulePolicies(id).Single();
+        Require(migrated.RootElement.GetProperty("SchemaVersion").GetInt32() == 5
+            && project.ConfigurationGroups.Count == 0 && project.ActiveConfigurationId == id
+            && policy.Id == policyId && policy.FiresAt(DayOfWeek.Monday, new TimeOnly(8, 0)),
+            "V4 迁移必须保留激活配置和定时，初始没有配置组。");
+        using var readOnly = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        Require(ProjectPlanModule.Open(projectDirectory, path).LoadWarning is null,
+            "重开已迁移文件时不应尝试回写。");
     }
 }

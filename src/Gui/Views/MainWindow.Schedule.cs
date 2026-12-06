@@ -5,14 +5,23 @@ namespace Gui.Views;
 
 public partial class MainWindow
 {
+    private IReadOnlyList<ScheduleTarget> ScheduleTargets(ProjectPlanModule project) =>
+        ScheduleTarget.InSidebarOrder(project.ConfigurationGroups, project.Configurations);
+
+    // A group without a member to run never wins its minute; the schedule page and the scheduled start say so alike.
+    internal const string NoRunMembersReason = "组里没有参与运行的配置";
+
     // The schedule page predicts a configuration that cannot run with the same check a scheduled start uses.
-    private string? ScheduleInvalidReason(Guid configurationId)
+    private string? ScheduleInvalidReason(Guid targetId)
     {
         if (_projectPlan is not { } project) {
             return "项目未加载";
         }
+        if (project.ConfigurationGroups.SingleOrDefault(g => g.Id == targetId) is { } group) {
+            return group.RunMembers(project.Configurations).Any() ? null : NoRunMembersReason;
+        }
         try {
-            CreateConfigurationAttempt(project, configurationId);
+            CreateConfigurationAttempt(project, targetId);
             return null;
         } catch (Exception exception) {
             return exception.Message;

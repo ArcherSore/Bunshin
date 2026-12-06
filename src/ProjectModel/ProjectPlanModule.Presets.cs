@@ -10,7 +10,7 @@ public sealed partial class ProjectPlanModule
     public IReadOnlyList<ProjectPresetChoice> Presets => _project.Presets
         .Select(preset => new ProjectPresetChoice(preset.Name, preset.Label, preset.Description)).ToArray();
 
-    public Guid CreateConfigurationFromPreset(string presetName)
+    public Guid CreateConfigurationFromPreset(string presetName, Guid? groupId = null)
     {
         var preset = _project.Presets.SingleOrDefault(item => item.Name == presetName)
             ?? throw new ArgumentException($"预设不存在：{presetName}。", nameof(presetName));
@@ -49,7 +49,7 @@ public sealed partial class ProjectPlanModule
         };
         // Values are checked here as for any edit, so only their shape is read above.
         ValidateActiveConfiguration(configuration);
-        return AddConfiguration(configuration);
+        return AddConfiguration(configuration, groupId);
     }
 
     private void ReadPresetOptions(PresetItem item, IEnumerable<string> roots, PresetValues values)

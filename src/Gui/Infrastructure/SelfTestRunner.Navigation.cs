@@ -114,6 +114,14 @@ internal static partial class SelfTestRunner
         window.Width = 1440;
         window.Height = 900;
         project.RenameConfiguration(configurationId, "一键日常");
+        // A group with two members above the ungrouped configuration, so the shots show a group title.
+        var group = project.CreateConfigurationGroup();
+        project.RenameConfigurationGroup(group, "蹲体力药水");
+        foreach (var name in new[] { "希露菲的崽", "希露菲的宝" }) {
+            var member = project.CreateConfiguration(group);
+            project.RenameConfiguration(member, name);
+        }
+        project.ActivateConfiguration(configurationId);
         InvokeEditor(window, "RenderTaskPlan");
         ClickHome(window);
         var themes = ((App)System.Windows.Application.Current).Themes;

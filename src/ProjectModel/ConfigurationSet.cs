@@ -6,11 +6,24 @@ namespace ProjectModel;
 
 public sealed record ConfigurationSet
 {
-    public const int CurrentSchemaVersion = 4;
+    public const int CurrentSchemaVersion = 5;
 
     public int SchemaVersion { get; init; } = CurrentSchemaVersion;
     public Guid ActiveConfigurationId { get; init; }
     public required IReadOnlyList<TaskConfiguration> Configurations { get; init; }
+    public IReadOnlyList<ConfigurationGroup> ConfigurationGroups { get; init; } = [];
+}
+
+public sealed record ConfigurationGroup
+{
+    public required Guid Id { get; init; }
+    public required string Name { get; init; }
+    public IReadOnlyList<Guid> MemberIds { get; init; } = [];
+    public IReadOnlyList<SchedulePolicy> SchedulePolicies { get; init; } = [];
+
+    // The members a run of the whole group goes through, in group order.
+    public IEnumerable<Guid> RunMembers(IEnumerable<TaskConfiguration> configurations) =>
+        MemberIds.Where(id => configurations.Any(c => c.Id == id && c.ParticipatesInGroupRun));
 }
 
 public sealed record TaskKey(Protocol.PlanItemKind Kind, string Name);
@@ -22,6 +35,7 @@ public sealed record TaskConfiguration
     public IReadOnlyList<string> SelectedTasks { get; init; } = [];
     public IReadOnlyList<string> SelectedPretasks { get; init; } = [];
     public IReadOnlyList<TaskKey> DisabledItems { get; init; } = [];
+    public bool ParticipatesInGroupRun { get; init; } = true;
     public IReadOnlyList<SchedulePolicy> SchedulePolicies
     {
         get;
@@ -81,7 +95,7 @@ internal sealed class ConfigurationSetStore
                     SelectedTasks = legacy.SelectedTasks, ExplicitOptions = legacy.ExplicitOptions
                 };
                 config = new ConfigurationSet { ActiveConfigurationId = migrated.Id, Configurations = [migrated] };
-            } else if (schema is 2 or 3 || schema == ConfigurationSet.CurrentSchemaVersion) {
+            } else if (schema is 2 or 3 or 4 || schema == ConfigurationSet.CurrentSchemaVersion) {
                 var active = root.TryGetProperty("ActiveConfigurationId", out var pointer)
                     && pointer.ValueKind == JsonValueKind.String && pointer.TryGetGuid(out var id) ? id : Guid.Empty;
                 var node = JsonNode.Parse(root.GetRawText())!;
@@ -91,7 +105,7 @@ internal sealed class ConfigurationSetStore
                     ?? throw new InvalidDataException("任务配置为空。");
                 Validate(config, requireActive: false);
                 if (config.Configurations.Count == 0) {
-                    config = CreateEmpty();
+                    config = CreateEmpty() with { ConfigurationGroups = config.ConfigurationGroups };
                     changes.Add("配置列表为空");
                 } else if (!config.Configurations.Any(item => item.Id == active)) {
                     config = config with { ActiveConfigurationId = config.Configurations[0].Id };
@@ -169,8 +183,9 @@ internal sealed class ConfigurationSetStore
 
     private static void Validate(ConfigurationSet config, bool requireActive = true)
     {
-        if (config.SchemaVersion != ConfigurationSet.CurrentSchemaVersion || config.Configurations is null) {
-            throw new InvalidDataException("任务配置必须包含有效的 V4 配置列表。");
+        if (config.SchemaVersion != ConfigurationSet.CurrentSchemaVersion || config.Configurations is null
+            || config.ConfigurationGroups is null) {
+            throw new InvalidDataException("任务配置必须包含有效的 V5 配置和配置组列表。");
         }
         var ids = new HashSet<Guid>();
         foreach (var item in config.Configurations) {
@@ -188,13 +203,7 @@ internal sealed class ConfigurationSetStore
                     || !item.SelectedNames(key.Kind).Contains(key.Name))) {
                 throw new InvalidDataException("未勾选的任务必须属于配置且不能重复。");
             }
-            var policyIds = new HashSet<Guid>();
-            foreach (var policy in item.SchedulePolicies) {
-                if (policy is null || policy.Id == Guid.Empty || !policyIds.Add(policy.Id)
-                    || string.IsNullOrWhiteSpace(policy.Name) || policy.Days.Any(day => !Enum.IsDefined(day))) {
-                    throw new InvalidDataException("定时策略必须有有效且唯一的 Id、非空名称和有效星期。");
-                }
-            }
+            ValidateSchedulePolicies(item.SchedulePolicies);
             foreach (var (name, value) in item.ExplicitOptions) {
                 if (string.IsNullOrWhiteSpace(name) || value.ValueKind != JsonValueKind.Object) {
                     throw new InvalidDataException("ExplicitOptions key 必须非空，value 必须为 object。");
@@ -203,6 +212,30 @@ internal sealed class ConfigurationSetStore
         }
         if (requireActive && !ids.Contains(config.ActiveConfigurationId)) {
             throw new InvalidDataException("ActiveConfigurationId 不存在。");
+        }
+        var availableMembers = new HashSet<Guid>(ids);
+        foreach (var group in config.ConfigurationGroups) {
+            if (group is null || group.Id == Guid.Empty || !ids.Add(group.Id) || string.IsNullOrWhiteSpace(group.Name)) {
+                throw new InvalidDataException("配置组 Id 必须非空且唯一，名称不能为空。");
+            }
+            if (group.MemberIds is null || group.MemberIds.Any(id => !availableMembers.Remove(id))) {
+                throw new InvalidDataException("配置组成员必须是存在的配置，每份配置只能加入一次。");
+            }
+            ValidateSchedulePolicies(group.SchedulePolicies);
+        }
+    }
+
+    private static void ValidateSchedulePolicies(IReadOnlyList<SchedulePolicy> policies)
+    {
+        if (policies is null) {
+            throw new InvalidDataException("定时策略列表不能为空。");
+        }
+        var policyIds = new HashSet<Guid>();
+        foreach (var policy in policies) {
+            if (policy is null || policy.Id == Guid.Empty || !policyIds.Add(policy.Id)
+                || string.IsNullOrWhiteSpace(policy.Name) || policy.Days.Any(day => !Enum.IsDefined(day))) {
+                throw new InvalidDataException("定时策略必须有有效且唯一的 Id、非空名称和有效星期。");
+            }
         }
     }
 

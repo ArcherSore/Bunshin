@@ -23,15 +23,15 @@ namespace Gui.Views;
 internal sealed record ScheduleScopeOption(string Header, string? Note, IReadOnlyCollection<DayOfWeek> Days,
     bool Remove, Action Apply);
 
-// The schedule page: every configuration's weekly policies on one timeline, one configuration edited at a time.
+// The schedule page: every configuration's and group's weekly policies on one timeline, one of them edited at a time.
 // Policies are saved through ProjectPlanModule as soon as they change; this view keeps only what is selected.
 public sealed partial class ScheduleView : System.Windows.Controls.UserControl
 {
-    private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromSeconds(30) };
     private readonly Dictionary<Guid, Guid> _activePolicy = [];
     private readonly Dictionary<Guid, PolicyRow> _policyRows = [];
     private bool _inspectorCollapsed;
     private Func<ProjectPlanModule?> _project = () => null;
+    private Func<IReadOnlyList<ScheduleTarget>> _targets = () => [];
     private Func<Guid, string?> _invalidReason = _ => null;
     private Action<string, Exception> _editFailed = (_, _) => { };
     private TimeProvider _clock = TimeProvider.System;
@@ -57,13 +57,9 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         CommandManager.AddPreviewExecutedHandler(_timeEditor, (_, e) => e.Handled =
             e.Command == ApplicationCommands.Paste || e.Command == ApplicationCommands.Cut);
         PreviewMouseLeftButtonDown += ScheduleView_PreviewMouseLeftButtonDown;
-        _tick.Tick += (_, _) => Refresh();
         IsVisibleChanged += (_, _) => {
             if (IsVisible) {
                 Refresh();
-                _tick.Start();
-            } else {
-                _tick.Stop();
             }
         };
         Timeline.EmptyClicked += Timeline_EmptyClicked;
@@ -73,35 +69,38 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         Timeline.PinDoubleClicked += Timeline_PinDoubleClicked;
     }
 
+    // The host refreshes the sidebar and this page together, also on its schedule clock tick.
     internal event EventHandler? PoliciesChanged;
 
     // The shared-times hint is closed once for every configuration; the file under the config folder remembers it.
-    internal void Attach(Func<ProjectPlanModule?> project, Func<Guid, string?> invalidReason,
-        Action<string, Exception> editFailed, TimeProvider clock, string shareHintPath)
+    // Targets come in sidebar order, which also decides same-minute conflicts.
+    internal void Attach(Func<ProjectPlanModule?> project, Func<IReadOnlyList<ScheduleTarget>> targets,
+        Func<Guid, string?> invalidReason, Action<string, Exception> editFailed, TimeProvider clock,
+        string shareHintPath)
     {
-        (_project, _invalidReason, _editFailed, _clock) = (project, invalidReason, editFailed, clock);
+        (_project, _targets, _invalidReason, _editFailed, _clock) = (project, targets, invalidReason, editFailed, clock);
         _shareHintPath = shareHintPath;
         _shareHintClosed = File.Exists(shareHintPath);
     }
 
     private DateTime Now => _clock.GetLocalNow().DateTime;
     private ProjectPlanModule? Project => _project();
-    private TaskConfiguration? Focused => Project?.Configurations.FirstOrDefault(c => c.Id == _focus);
+    private ScheduleTarget? Focused => _targets().FirstOrDefault(t => t.Id == _focus);
 
-    private SchedulePolicy? ActivePolicy(TaskConfiguration configuration)
+    private SchedulePolicy? ActivePolicy(ScheduleTarget target)
     {
-        var policy = configuration.SchedulePolicies.FirstOrDefault(p =>
-            _activePolicy.TryGetValue(configuration.Id, out var id) && p.Id == id)
-            ?? configuration.SchedulePolicies.FirstOrDefault();
+        var policy = target.SchedulePolicies.FirstOrDefault(p =>
+            _activePolicy.TryGetValue(target.Id, out var id) && p.Id == id)
+            ?? target.SchedulePolicies.FirstOrDefault();
         if (policy is not null) {
-            _activePolicy[configuration.Id] = policy.Id;
+            _activePolicy[target.Id] = policy.Id;
         }
         return policy;
     }
 
-    internal void ShowConfiguration(Guid configurationId)
+    internal void ShowTarget(Guid targetId)
     {
-        _focus = configurationId;
+        _focus = targetId;
         _selected = null;
         _inspectorCollapsed = false;
         Refresh();
@@ -109,20 +108,20 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
 
     internal void Refresh()
     {
-        if (Project is not { } project || project.Configurations.Count == 0) {
+        var targets = _targets();
+        if (Project is not { } project || targets.Count == 0) {
             return;
         }
-        var configurations = project.Configurations;
-        var focus = Focused ?? configurations.FirstOrDefault(c => c.Id == project.ActiveConfigurationId)
-            ?? configurations[0];
+        var focus = targets.FirstOrDefault(t => t.Id == _focus)
+            ?? targets.FirstOrDefault(t => t.Id == project.ActiveConfigurationId) ?? targets[0];
         _focus = focus.Id;
         var policy = ActivePolicy(focus);
         if (_selected is { } selected && (policy?.Id != selected.PolicyId || !policy.Times.Contains(selected.Time))) {
             _selected = null;
         }
-        _preview = new SchedulePreview(configurations, _invalidReason, Now);
+        _preview = new SchedulePreview(targets, _invalidReason, Now);
         RenderBanner(_preview);
-        RenderTimeline(configurations, focus, policy);
+        RenderTimeline(targets, focus, policy);
         var expanded = _inspectorCollapsed ? null : policy;
         RenderPolicyRows(focus, expanded);
         RenderInspector(focus, expanded);
@@ -131,9 +130,8 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
     private void RenderBanner(SchedulePreview preview)
     {
         if (preview.NextRun is { Winner: { } winner } next) {
-            var policies = next.Entries.First(e => e.Configuration == winner).Policies.Select(p => p.Name);
-            var skipped = next.Entries.Where(e => e.Configuration != winner).Select(e => e.Configuration.Name)
-                .ToArray();
+            var policies = next.Entries.First(e => e.Target == winner).Policies.Select(p => p.Name);
+            var skipped = next.Entries.Where(e => e.Target != winner).Select(e => e.Target.Name).ToArray();
             NextRunDetail.Text =
                 $"{SchedulePreview.WhenText(next.Time, preview.Now)} · {winner.Name} · {string.Join("、", policies)}";
             NextRunDetail.ToolTip = SchedulePreview.InText(next.Time, preview.Now)
@@ -146,23 +144,34 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
 
     private void ConfigurationPicker_Click(object sender, RoutedEventArgs e)
     {
-        if (Project is not { } project || _preview is not { } preview) {
+        if (_preview is not { } preview) {
             return;
         }
         var menu = ConfigurationPicker.ContextMenu;
         menu.Items.Clear();
         menu.PlacementTarget = ConfigurationPicker;
-        foreach (var configuration in project.Configurations) {
-            var (outcome, text) = preview.ListState(configuration);
+        // Laid out like the sidebar: groups with their members indented, then the ungrouped below a line.
+        var grouped = false;
+        foreach (var target in preview.Targets) {
+            if (grouped && !target.IsGroup && !target.InGroup) {
+                menu.Items.Add(new Separator { Style = (Style)FindResource("Schedule.MenuSeparator") });
+                grouped = false;
+            }
+            grouped |= target.IsGroup;
+            var (outcome, text) = preview.ListState(target.Id);
             var item = new MenuItem {
-                Header = configuration.Name, Tag = text, Style = (Style)FindResource("Schedule.ScopeItem"),
-                FontWeight = configuration.Id == _focus ? FontWeights.SemiBold : FontWeights.Normal
+                Header = target.Name, Tag = text, Style = (Style)FindResource("Schedule.ScopeItem"),
+                FontWeight = target.Id == _focus ? FontWeights.SemiBold : FontWeights.Normal,
+                Icon = target.IsGroup ? new SymbolIcon { Symbol = SymbolRegular.Folder16, FontSize = 16 } : null
             };
+            if (target.InGroup) {
+                item.Padding = new Thickness(30, 6, 10, 6);
+            }
             if (outcome is ScheduleOutcome.Skip or ScheduleOutcome.Invalid) {
                 item.SetResourceReference(WpfControl.ForegroundProperty,
                     outcome == ScheduleOutcome.Skip ? "Brush.Warning.Foreground" : "Brush.Error.Foreground");
             }
-            item.Click += (_, _) => ShowConfiguration(configuration.Id);
+            item.Click += (_, _) => ShowTarget(target.Id);
             menu.Items.Add(item);
         }
         menu.IsOpen = true;
@@ -185,29 +194,26 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         }
     }
 
-    private void RenderTimeline(IReadOnlyList<TaskConfiguration> configurations, TaskConfiguration focus,
-        SchedulePolicy? active)
+    private void RenderTimeline(IReadOnlyList<ScheduleTarget> targets, ScheduleTarget focus, SchedulePolicy? active)
     {
-        var lane = configurations.Count <= 1 ? 0 : Math.Min(7, 28.0 / (configurations.Count - 1));
+        var lane = targets.Count <= 1 ? 0 : Math.Min(7, 28.0 / (targets.Count - 1));
         var pins = new List<TimelinePin>();
-        for (var index = 0; index < configurations.Count; index++) {
-            var configuration = configurations[index];
-            var offset = (index - (configurations.Count - 1) / 2.0) * lane;
-            foreach (var policy in configuration.SchedulePolicies) {
-                var role = configuration != focus ? TimelinePinRole.Other
+        for (var index = 0; index < targets.Count; index++) {
+            var target = targets[index];
+            var offset = (index - (targets.Count - 1) / 2.0) * lane;
+            foreach (var policy in target.SchedulePolicies) {
+                var role = target.Id != focus.Id ? TimelinePinRole.Other
                     : policy == active ? TimelinePinRole.Active : TimelinePinRole.Sibling;
                 foreach (var day in policy.Days) {
                     foreach (var time in policy.Times) {
-                        var winner = policy.Enabled ? configurations.Take(index).FirstOrDefault(other =>
-                            _preview!.InvalidReason(other) is null
-                            && other.SchedulePolicies.Any(p => p.FiresAt(day, time))) : null;
-                        var tip = (role == TimelinePinRole.Other ? $"{configuration.Name} · " : string.Empty)
+                        var winner = policy.Enabled ? _preview!.SkippedFor(target, day, time) : null;
+                        var tip = (role == TimelinePinRole.Other
+                                ? $"{target.Name}{(target.IsGroup ? "（组）" : "")} · " : string.Empty)
                             + $"{policy.Name} {SchedulePreview.TimeText(time)}"
                             + (policy.Enabled ? "" : "（已停用）")
                             + (winner is null ? "" : $"\n与「{winner.Name}」同时到点，将跳过")
                             + (role == TimelinePinRole.Active ? "\n拖动调整 · 双击删除" : "");
-                        pins.Add(new(configuration.Id, policy.Id, day, time, role, policy.Enabled,
-                            winner is not null, offset, tip));
+                        pins.Add(new(target.Id, policy.Id, day, time, role, policy.Enabled, offset, tip));
                     }
                 }
             }
@@ -223,11 +229,11 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
     private sealed record PolicyRow(Grid Container, WpfButton Expand, ToggleButton Enabled, WpfTextBlock Name,
         WpfTextBlock Summary, DockPanel Warning, WpfTextBlock Notice);
 
-    private void RenderPolicyRows(TaskConfiguration focus, SchedulePolicy? expanded)
+    private void RenderPolicyRows(ScheduleTarget focus, SchedulePolicy? expanded)
     {
         ConfigurationName.Text = focus.Name;
-        AutomationProperties.SetName(ConfigurationPicker, $"选择配置：{focus.Name}");
-        PolicyCount.Text = $"{focus.SchedulePolicies.Count} 条定时 · {focus.SchedulePolicies.Count(p => p.Enabled)} 条启用";
+        GroupIcon.Visibility = focus.IsGroup ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(ConfigurationPicker, $"选择{(focus.IsGroup ? "组" : "配置")}：{focus.Name}");
 
         var ids = focus.SchedulePolicies.Select(policy => policy.Id);
         if (!_policyRows.Keys.SequenceEqual(ids)) {
@@ -326,7 +332,7 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         return new(row, expand, enabled, name, summary, warning, notice);
     }
 
-    private void RenderInspector(TaskConfiguration focus, SchedulePolicy? policy)
+    private void RenderInspector(ScheduleTarget focus, SchedulePolicy? policy)
     {
         Inspector.Visibility = policy is null ? Visibility.Collapsed : Visibility.Visible;
         EmptyHint.Visibility = focus.SchedulePolicies.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -496,7 +502,6 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         } catch (Exception exception) {
             _editFailed(operation, exception);
         }
-        Refresh();
         PoliciesChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -516,7 +521,7 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         Edit("保存定时失败", project => project.UpdateSchedulePolicy(focus.Id, change(policy)));
     }
 
-    private void AddPolicy(TaskConfiguration focus, string name, IReadOnlyList<DayOfWeek>? days = null,
+    private void AddPolicy(ScheduleTarget focus, string name, IReadOnlyList<DayOfWeek>? days = null,
         IReadOnlyList<TimeOnly>? times = null)
     {
         Edit("新建定时失败", project => {
@@ -575,7 +580,7 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
     }
 
     // Removing a time from one day only: that day leaves the policy and keeps its other times in a new one.
-    private void SplitDay(TaskConfiguration focus, SchedulePolicy policy, DayOfWeek day, TimeOnly[] rest)
+    private void SplitDay(ScheduleTarget focus, SchedulePolicy policy, DayOfWeek day, TimeOnly[] rest)
     {
         _selected = null;
         Edit("保存定时失败", project => {
@@ -638,12 +643,12 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
     private void Timeline_PinClicked(TimelinePin pin)
     {
         if (pin.Role == TimelinePinRole.Other) {
-            _focus = pin.ConfigurationId;
+            _focus = pin.TargetId;
             _selected = null;
         } else {
             _selected = (pin.PolicyId, pin.Time);
         }
-        _activePolicy[pin.ConfigurationId] = pin.PolicyId;
+        _activePolicy[pin.TargetId] = pin.PolicyId;
         _inspectorCollapsed = false;
         Refresh();
     }

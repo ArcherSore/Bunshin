@@ -148,16 +148,21 @@ public partial class MainWindow
     private void RefreshSidebarSchedule()
     {
         if (_projectPlan is not { } project) {
-            Sidebar.ShowConfigurations([], null, null);
+            Sidebar.ShowConfigurations([], null, null, [], _collapsedConfigurationGroups);
             Sidebar.ShowNextRun(null);
             RuntimeSidebar.ShowSchedule(null, null, _scheduleClock.GetLocalNow().DateTime);
             return;
         }
         var preview = CreateSidebarSchedulePreview(project);
-        Sidebar.ShowConfigurations(SidebarConfigurations(project), project.ActiveConfigurationId, preview);
+        Sidebar.ShowConfigurations(project.Configurations, project.ActiveConfigurationId, preview,
+            project.ConfigurationGroups, _collapsedConfigurationGroups);
         Sidebar.ShowNextRun(preview.NextRun is { } next ? SchedulePreview.WhenText(next.Time, preview.Now) : null);
         RuntimeSidebar.ShowSchedule(project.Configurations.FirstOrDefault(c => c.Id == project.ActiveConfigurationId),
             preview.NextRun, preview.Now);
+        // The schedule page follows the same sidebar order, so it refreshes with the sidebar once that order is saved.
+        if (ScheduleView.IsVisible) {
+            ScheduleView.Refresh();
+        }
     }
 
     private void RefreshOnboardingRuntimePanel()
@@ -167,5 +172,5 @@ public partial class MainWindow
     }
 
     private SchedulePreview CreateSidebarSchedulePreview(ProjectModel.ProjectPlanModule project) =>
-        new(project.Configurations, ScheduleInvalidReason, _scheduleClock.GetLocalNow().DateTime);
+        new(ScheduleTargets(project), ScheduleInvalidReason, _scheduleClock.GetLocalNow().DateTime);
 }

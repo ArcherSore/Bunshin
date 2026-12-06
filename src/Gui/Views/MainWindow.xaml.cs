@@ -99,7 +99,8 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         InitializeRuntimePanel();
         SettingsView.DataContext = _settings.Page;
         HelpView.DataContext = new HelpPageModel();
-        ScheduleView.Attach(() => _projectPlan, ScheduleInvalidReason, HandleOperationError, _scheduleClock,
+        ScheduleView.Attach(() => _projectPlan,
+            () => _projectPlan is { } project ? ScheduleTargets(project) : [], ScheduleInvalidReason, HandleOperationError, _scheduleClock,
             Path.Combine(_applicationDirectory, "config", "schedule-share-hint.txt"));
         TaskPlanEditor.Attach(logger, () => _projectPlan, () => CurrentControls.ConfigurationEditable,
             HandleOperationError, OpenTaskDescriptionLink);
@@ -136,6 +137,8 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         _lifecycle.ScheduledCompleted += terminal => ScheduledRunCompleted?.Invoke(this, terminal);
         _lifecycle.ScheduledCleanupCompleted += () => AddScheduleActivity("全部完成，已关闭桌面分身");
         _lifecycle.CleanupPending += EndScheduledRunAsync;
+        _lifecycle.Changed += () => Sidebar.ConfigurationList.ShowGroupRun(_lifecycle.Orchestration.Group);
+        _environment.ManualEndAccepted += AbortGroupRunForManualEnd;
         _environment.Ended += _lifecycle.EnvironmentRecovered;
         _environment.PendingLifecycleStart = view => _lifecycle.ReadOrchestration().PendingStart(view)?.RunId;
         _prepareEnvironment = prepareEnvironment ?? environment.PrepareAsync;
@@ -742,9 +745,9 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         }
         await RunWindowOperationAsync(pending, async () => {
             if (!startsRun) await _environment.RunExclusiveAsync(RunInGateAsync);
-            else if (_forcedStartsInProgress != 0 || !await _environment.TryRunExclusiveAsync(RunInGateAsync)) {
+            else if (StartsYield || !await _environment.TryRunExclusiveAsync(RunInGateAsync)) {
                 if (_environment.ManualEndPending) ReportSkippedOperation(pending, ManualEndReason);
-                else if (_forcedStartsInProgress != 0) ReportSkippedOperation(pending, "正在运行其他任务");
+                else if (StartsYield) ReportSkippedOperation(pending, "正在运行其他任务");
                 else LogIgnoredAction(caller);
             }
         }, unattended);
@@ -827,6 +830,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         var previous = _projectPlan;
         var project = ProjectPlanModule.Open(_applicationDirectory, configPath,
             message => _logger.Info(message));
+        _settings.MigrateSidebarConfigurationOrder(project);
         _projectPlan = project;
         _settings.ViewWelcome.IsVisible = project.HasWelcome;
         ShowProjectIdentity(project);
@@ -1101,6 +1105,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         ReevaluateOnboarding();
         ObserveRunRecords();
         ApplyRuntimeControls(CurrentControls);
+        StopGroupMemberWhenStoppable();
     }
 
     private string ActiveConfigurationName => _projectPlan is { } project

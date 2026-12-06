@@ -16,6 +16,7 @@ internal sealed class ApplicationSettings
     private readonly string _appearancePath;
     private readonly string _autoRunConfigurationPath;
     private readonly string _sidebarConfigurationOrderPath;
+    private readonly string _collapsedConfigurationGroupsPath;
     private readonly AutostartTask _autostart;
     private readonly AppLogger _logger;
     private readonly RuntimePanelPreferences _runtimePanelPreferences;
@@ -34,6 +35,7 @@ internal sealed class ApplicationSettings
         _closePreferencePath = Path.Combine(applicationDirectory, "config", "close-to-tray.txt");
         _autoRunConfigurationPath = Path.Combine(applicationDirectory, "config", "autorun-configuration.txt");
         _sidebarConfigurationOrderPath = Path.Combine(applicationDirectory, "config", "sidebar-configuration-order.json");
+        _collapsedConfigurationGroupsPath = Path.Combine(applicationDirectory, "config", "sidebar-collapsed-groups.json");
         _autostart = autostart ?? AutostartTask.ForCurrentProcess();
         _logger = logger;
         _runtimePanelPreferences = new(Path.Combine(applicationDirectory, "config", "runtime-panel-sections.json"), logger);
@@ -194,31 +196,45 @@ internal sealed class ApplicationSettings
     internal event Action<Updates.UpdateChannel>? UpdateChannelChanged;
     internal event Action<string>? MirrorChyanCdkChanged;
 
-    internal IReadOnlyList<Guid> ReadSidebarConfigurationOrder()
+    // Earlier versions kept the ungrouped order here; it now lives in the Configuration Set, which takes it over once.
+    internal void MigrateSidebarConfigurationOrder(ProjectPlanModule project)
+    {
+        if (!File.Exists(_sidebarConfigurationOrderPath) || project.ConfigurationsUnreadable) return;
+        project.OrderConfigurations(
+            ReadSidebarPreference(_sidebarConfigurationOrderPath, "读取旧的侧栏配置顺序失败，已保留配置列表顺序。"));
+        File.Delete(_sidebarConfigurationOrderPath);
+    }
+
+    internal HashSet<Guid> ReadCollapsedConfigurationGroups() =>
+        ReadSidebarPreference(_collapsedConfigurationGroupsPath, "读取配置组折叠状态失败，已展开全部组。").ToHashSet();
+
+    private IReadOnlyList<Guid> ReadSidebarPreference(string path, string warning)
     {
         try {
-            return File.Exists(_sidebarConfigurationOrderPath)
-                ? JsonSerializer.Deserialize<Guid[]>(File.ReadAllText(_sidebarConfigurationOrderPath)) ?? [] : [];
+            return File.Exists(path) ? JsonSerializer.Deserialize<Guid[]>(File.ReadAllText(path)) ?? [] : [];
         } catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) {
-            _logger.Warn("读取侧栏配置顺序失败，已使用默认顺序。", error);
+            _logger.Warn(warning, error);
             return [];
         }
     }
 
-    internal bool TrySaveSidebarConfigurationOrder(IReadOnlyList<Guid> order)
+    internal bool TrySaveCollapsedConfigurationGroups(IReadOnlyCollection<Guid> collapsed) =>
+        TrySaveSidebarPreference(_collapsedConfigurationGroupsPath, collapsed, "配置组折叠状态");
+
+    private bool TrySaveSidebarPreference(string path, IReadOnlyCollection<Guid> ids, string preference)
     {
-        var temporary = $"{_sidebarConfigurationOrderPath}.{Guid.NewGuid():N}.tmp";
+        var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
         try {
-            Directory.CreateDirectory(Path.GetDirectoryName(_sidebarConfigurationOrderPath)!);
-            File.WriteAllText(temporary, JsonSerializer.Serialize(order));
-            File.Move(temporary, _sidebarConfigurationOrderPath, overwrite: true);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(temporary, JsonSerializer.Serialize(ids));
+            File.Move(temporary, path, overwrite: true);
             return true;
         } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
-            _logger.Warn("保存侧栏配置顺序失败。", error);
+            _logger.Warn($"保存{preference}失败。", error);
             try {
                 File.Delete(temporary);
             } catch (Exception cleanupError) when (cleanupError is IOException or UnauthorizedAccessException) {
-                _logger.Warn("删除侧栏配置顺序临时文件失败。", cleanupError);
+                _logger.Warn($"删除{preference}临时文件失败。", cleanupError);
             }
             return false;
         }

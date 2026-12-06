@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Windows.Threading;
+using Gui.Runtime;
 
 namespace Gui.Views;
 
@@ -8,7 +9,7 @@ public partial class MainWindow
     private readonly TimeProvider _scheduleClock;
     private readonly DispatcherTimer _scheduleTimer;
     private DateTime _lastCheckedMinute;
-    private readonly HashSet<Guid> _checkedConfigurations = [];
+    private readonly HashSet<Guid> _checkedTargets = [];
     private DateTime? _selectingMinute;
     private string? _selectionCandidate;
     private string? _minuteWinner;
@@ -48,11 +49,12 @@ public partial class MainWindow
         if (_lastCheckedMinute != minute) {
             _lastCheckedMinute = minute;
             _minuteWinner = null;
-            _checkedConfigurations.Clear();
+            _checkedTargets.Clear();
         }
-        var due = project.Configurations.Select(c => (c.Id, c.Name,
-                Policy: c.SchedulePolicies.FirstOrDefault(p => p.FiresAt(minute.DayOfWeek, time))))
-            .Where(c => c.Policy is not null && _checkedConfigurations.Add(c.Id)).ToArray();
+        // Groups and configurations compete in sidebar order, the order the schedule page predicts with.
+        var due = ScheduleTargets(project).Select(t => (t.Id, t.Name, t.IsGroup,
+                Policy: t.SchedulePolicies.FirstOrDefault(p => p.FiresAt(minute.DayOfWeek, time))))
+            .Where(t => t.Policy is not null && _checkedTargets.Add(t.Id)).ToArray();
         if (due.Length == 0) {
             return;
         }
@@ -61,8 +63,8 @@ public partial class MainWindow
             // Claim the whole batch before yielding to start, a focus event or the next timer tick.
             claimed = ClaimScheduleOpportunities(minute, due.Select(c => c.Id));
         } catch (IOException exception) when ((exception.HResult & 0xffff) == 32) { // ERROR_SHARING_VIOLATION
-            foreach (var configuration in due) {
-                ReportScheduledSkip(configuration.Name, "定时执行记录正被占用");
+            foreach (var target in due) {
+                ReportScheduledSkip(target.Name, "定时执行记录正被占用");
             }
             return;
         } catch (Exception exception) {
@@ -75,7 +77,7 @@ public partial class MainWindow
         var winner = _minuteWinner ?? (_selectingMinute == minute && !ownsSelection ? _selectionCandidate : null);
         string? skip = winner is not null ? $"与「{winner}」同时到点" : ownsSelection ? null : "正在运行其他任务";
         try {
-            foreach (var configuration in due.Where(c => claimed.Contains(c.Id))) {
+            foreach (var target in due.Where(t => claimed.Contains(t.Id))) {
                 if (!_scheduleTimer.IsEnabled) {
                     return;
                 }
@@ -83,25 +85,27 @@ public partial class MainWindow
                     skip = "当前时间已离开本次定时的分钟";
                 }
                 if (skip is not null) {
-                    ReportScheduledSkip(configuration.Name, skip);
+                    ReportScheduledSkip(target.Name, skip);
                     continue;
                 }
                 try {
-                    var policyTime = $"{configuration.Policy!.Name} {minute:HH:mm}";
-                    _selectionCandidate = configuration.Name;
-                    var result = await TryStartScheduledRunAsync(configuration.Id, policyTime);
+                    var policyTime = $"{target.Policy!.Name} {minute:HH:mm}";
+                    _selectionCandidate = target.Name;
+                    var result = target.IsGroup
+                        ? await TryStartGroupRunAsync(target.Id, GroupRunMode.Scheduled, policyTime)
+                        : await TryStartScheduledRunAsync(target.Id, policyTime);
                     if (result.Disposition == ScheduledRunDisposition.Admitted && _lastCheckedMinute == minute) {
-                        _minuteWinner = configuration.Name;
+                        _minuteWinner = target.Name;
                     }
                     skip = result.Disposition switch {
-                        ScheduledRunDisposition.Admitted => $"与「{configuration.Name}」同时到点",
+                        ScheduledRunDisposition.Admitted => $"与「{target.Name}」同时到点",
                         ScheduledRunDisposition.Failed => result.Reason,
                         ScheduledRunDisposition.Busy => result.Reason ?? "运行环境已被占用",
                         _ => null
                     };
                 } catch (Exception exception) {
-                    ReportScheduledStartFailure(configuration.Name, "运行环境状态未知", exception);
-                    skip = $"配置“{configuration.Name}”的启动结果未确认";
+                    ReportScheduledStartFailure(target.Name, "运行环境状态未知", exception);
+                    skip = $"「{target.Name}」的启动结果未确认";
                 }
             }
         } finally {

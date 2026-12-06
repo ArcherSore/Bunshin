@@ -231,6 +231,99 @@ internal static partial class SelfTestRunner
         });
     }
 
+    // Groups and configurations compete for a minute in sidebar order, the same order the schedule page predicts.
+    private static void VerifyScheduleClockGroups(AppLogger logger, string directory)
+    {
+        foreach (var scenario in new[] { "group-first", "configuration-first", "no-members" }) {
+            var root = Path.Combine(directory, scenario);
+            var clock = new ScheduleTestClock();
+            var preparations = new List<Guid>();
+            Guid a = default, b = default, u = default, group = default;
+            void Open(Action<MainWindow> verify) => WithRuntimeControlWindow(logger, root, verify, scheduleClock: clock,
+                prepareEnvironment: (project, _, _) => {
+                    preparations.Add(project.ActiveConfigurationId);
+                    throw new InvalidOperationException("模拟准备失败");
+                });
+            Open(window => {
+                var project = ProjectOf(window);
+                var task = project.SelectedTaskNames.First();
+                a = project.ActiveConfigurationId;
+                project.RenameConfiguration(a, "甲");
+                Guid Create(string name)
+                {
+                    var id = project.CreateConfiguration();
+                    project.RenameConfiguration(id, name);
+                    project.AddItem(Protocol.PlanItemKind.MaaTask, task);
+                    return id;
+                }
+                b = Create("乙");
+                u = Create("丙");
+                project.ActivateConfiguration(a);
+                if (scenario == "configuration-first") {
+                    // 丙 belongs to the first group, so it comes before the group that is due.
+                    project.RenameConfigurationGroup(project.CreateConfigurationGroup(u), "前组");
+                }
+                group = project.CreateConfigurationGroup(a);
+                project.RenameConfigurationGroup(group, "日常组");
+                project.MoveConfigurationToGroup(b, group);
+                project.AddSchedulePolicy(group, "早班");
+                project.AddSchedulePolicy(u, "早班");
+                if (scenario == "group-first") project.AddSchedulePolicy(a, "早班");
+                if (scenario == "no-members") {
+                    project.SetParticipatesInGroupRun(a, false);
+                    project.SetParticipatesInGroupRun(b, false);
+                }
+            });
+            clock.Advance(TimeSpan.FromMinutes(1));
+            Open(window => {
+                var project = ProjectOf(window);
+                string[] Activity() => window.LogLines.OfType<LogEntry>().Where(e => e.TaskLabel == "定时")
+                    .Select(e => e.Message).ToArray();
+                // The window checks the current minute as it opens.
+                PumpUntil(() => Activity().Contains(scenario switch {
+                    "group-first" => "跳过「丙」：与「日常组」同时到点",
+                    "configuration-first" => "跳过「日常组」：与「丙」同时到点",
+                    _ => "「丙」未能启动：桌面分身启动失败（模拟准备失败）"
+                }), "到点的组和配置应在本分钟内处理完。");
+                var activity = Activity();
+                ClickOnboarding(window, "ScheduleNavigationItem");
+                var view = (ScheduleView)window.FindName("ScheduleView");
+                SchedulePreview Preview()
+                {
+                    view.Refresh();
+                    return (SchedulePreview)typeof(ScheduleView).GetField("_preview",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(view)!;
+                }
+                var predicted = Preview().WinnerAt(DayOfWeek.Monday, new TimeOnly(8, 0))?.Id;
+                switch (scenario) {
+                    case "group-first":
+                        Require(preparations.SequenceEqual([a, b]) && activity.Contains("跳过「甲」：与「日常组」同时到点")
+                            && activity.Contains("跳过「丙」：与「日常组」同时到点"),
+                            "组标题排在最前时应由组获准，依次运行成员，同刻的成员和配置记明跳过。");
+                        break;
+                    case "configuration-first":
+                        Require(preparations.SequenceEqual([u]) && activity.Contains("跳过「日常组」：与「丙」同时到点"),
+                            "侧边栏中排在组标题之前的配置应获准，组记明跳过。");
+                        break;
+                    default:
+                        Require(preparations.SequenceEqual([u]) && activity.Contains("跳过「日常组」：组里没有参与运行的配置")
+                            && Preview().ListState(group).Outcome == ScheduleOutcome.Invalid,
+                            "没有参与成员的组到点应跳过并记明原因，机会留给后面的配置，定时页预告无法运行。");
+                        project.SetParticipatesInGroupRun(b, true);
+                        Require(Preview().ListState(group).Outcome == ScheduleOutcome.Run,
+                            "恢复参与后定时页应预告组可以运行。");
+                        break;
+                }
+                Require(predicted == (scenario == "group-first" ? group : u), "定时页预告的获准者应与实际运行的一致。");
+            });
+            var count = preparations.Count;
+            Open(window => {
+                window.CheckScheduledRunsAsync().GetAwaiter().GetResult();
+                Require(preparations.Count == count, "同一分钟重开不应重复处理组或配置的机会。");
+            });
+        }
+    }
+
     private static bool IsScheduledBusySkip(string message, string configurationName) =>
         message.Contains("跳过") && message.Contains(configurationName)
         && message.Contains("运行") && message.Contains("其他任务");
