@@ -265,6 +265,226 @@ internal static partial class SelfTestRunner
         }
     }
 
+    // A group due on the schedule clock, for #241. 戊 is an ungrouped configuration with its own schedule.
+    private static void VerifyScheduledGroupRun(AppLogger logger, string directory)
+    {
+        // The clock starts the group; only the last member's success closes the environment.
+        foreach (var last in new[] { RunState.Succeeded, RunState.Failed }) {
+            var clock = new ScheduleTestClock();
+            WithGroupRun(logger, Path.Combine(directory, $"clock-{last}"), f => {
+                f.Window.Hide();
+                Schedule(f, f.Group, 0);
+                clock.Advance(TimeSpan.FromMinutes(1));
+                _ = f.Window.CheckScheduledRunsAsync();
+                FinishGroupMember(f, AcceptGroupMember(f, 0), RunState.Succeeded);
+                FinishGroupMember(f, AcceptGroupMember(f, 1), last);
+                PumpUntil(() => f.Window.CurrentGroupRun is null, "定时整组应结束。");
+                Require(f.Prepared.SequenceEqual([f.A, f.C]) && f.Activity.Contains("启动「甲」（早班 08:00，1/2）"),
+                    "到点的组应按顺序换场运行参与的成员。");
+                if (last == RunState.Succeeded) {
+                    PumpUntil(() => !f.Session.HasChildSession && f.Activity.Contains("全部完成，已关闭桌面分身"),
+                        "最后一项成功后应关闭分身。");
+                    Require(f.Wts.LogoffAttempts.SequenceEqual([f.SessionId, f.SessionId])
+                        && f.Activity.Count(line => line == "全部完成，已关闭桌面分身") == 1, "定时整组只收尾一次。");
+                } else {
+                    PumpUntil(() => f.Notices.Any(n => n.StartsWith("「丙」运行失败")), "应交付最后一项的失败提醒。");
+                    Require(f.Wts.LogoffAttempts.SequenceEqual([f.SessionId]) && f.Session.HasChildSession,
+                        "最后一项失败时应保留现场。");
+                }
+            }, clock: clock);
+        }
+
+        // Without forced starts, a configuration due while the group runs or changes over is skipped for good.
+        var releaseC = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cWaiting = false;
+        var busyClock = new ScheduleTestClock();
+        WithGroupRun(logger, Path.Combine(directory, "busy"), f => {
+            f.Window.Hide();
+            Schedule(f, f.Group, 0);
+            Schedule(f, AddLoose(f), 1, 2);
+            busyClock.Advance(TimeSpan.FromMinutes(1));
+            _ = f.Window.CheckScheduledRunsAsync();
+            var a = AcceptGroupMember(f, 0);
+            int Skips() => f.Activity.Count(line => line == "跳过「戊」：正在运行其他任务");
+            busyClock.Advance(TimeSpan.FromMinutes(1));
+            _ = f.Window.CheckScheduledRunsAsync();
+            PumpUntil(() => Skips() == 1, "组运行中到点的配置应跳过并记明原因。");
+            FinishGroupMember(f, a, RunState.Succeeded);
+            PumpUntil(() => cWaiting, "A 结束后应换场到 C。");
+            busyClock.Advance(TimeSpan.FromMinutes(1));
+            _ = f.Window.CheckScheduledRunsAsync();
+            PumpUntil(() => Skips() == 2, "组换场时到点的配置也应跳过。");
+            releaseC.SetResult();
+            FinishGroupMember(f, AcceptGroupMember(f, 1), RunState.Succeeded);
+            PumpUntil(() => f.Window.CurrentGroupRun is null && !f.Session.HasChildSession, "定时整组应结束并收尾。");
+            f.Window.CheckScheduledRunsAsync().GetAwaiter().GetResult();
+            Require(f.Prepared.SequenceEqual([f.A, f.C]) && Skips() == 2, "跳过的配置在组结束后不应补跑。");
+        }, beforePrepare: async name => {
+            if (name != "丙") return;
+            cWaiting = true;
+            await releaseC.Task;
+        }, clock: busyClock);
+
+        // A forced start counts down, then stops the running member and ends the group; cancelling keeps it going.
+        foreach (var cancel in new[] { false, true }) {
+            var clock = new ScheduleTestClock();
+            WithGroupRun(logger, Path.Combine(directory, cancel ? "forced-cancelled" : "forced"), f => {
+                f.Window.Hide();
+                Schedule(f, f.Group, 0);
+                var x = AddLoose(f);
+                Schedule(f, x, 1);
+                var countdowns = Countdowns(f);
+                clock.Advance(TimeSpan.FromMinutes(1));
+                _ = f.Window.CheckScheduledRunsAsync();
+                var a = AcceptGroupMember(f, 0);
+                clock.Advance(TimeSpan.FromMinutes(1));
+                _ = f.Window.CheckScheduledRunsAsync();
+                PumpUntil(() => countdowns.Count == 1, "组运行中到点的强制定时应先倒计时。");
+                if (cancel) {
+                    countdowns[0].Cancel();
+                    FinishGroupMember(f, a, RunState.Succeeded);
+                    FinishGroupMember(f, AcceptGroupMember(f, 1), RunState.Succeeded);
+                    PumpUntil(() => f.Window.CurrentGroupRun is null, "取消倒计时后整组应继续到结束。");
+                    Require(f.Prepared.SequenceEqual([f.A, f.C]) && !f.Activity.Contains("整组「日常组」已中止"),
+                        "取消强制启动后组应继续运行剩余项，不启动到点的配置。");
+                    return;
+                }
+                ReplaceMember(f, a, clock);
+                AcceptGroupMember(f, 1);
+                Require(f.Prepared.SequenceEqual([f.A, x]) && f.Window.CurrentGroupRun is null
+                    && f.Activity.Contains("整组「日常组」已中止"), "倒计时结束后应停止当前项、中止剩余项并启动到点的配置。");
+            }, clock: clock, force: true);
+        }
+
+        // Between members there is no running task, but replacing the group still waits for the countdown.
+        var releaseGap = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gapWaiting = false;
+        var gapClock = new ScheduleTestClock();
+        WithGroupRun(logger, Path.Combine(directory, "forced-gap"), f => {
+            f.Window.Hide();
+            Schedule(f, f.Group, 0);
+            var x = AddLoose(f);
+            Schedule(f, x, 1);
+            var countdowns = Countdowns(f);
+            gapClock.Advance(TimeSpan.FromMinutes(1));
+            _ = f.Window.CheckScheduledRunsAsync();
+            FinishGroupMember(f, AcceptGroupMember(f, 0), RunState.Succeeded);
+            PumpUntil(() => gapWaiting, "A 结束后应换场到 C。");
+            gapClock.Advance(TimeSpan.FromMinutes(1));
+            _ = f.Window.CheckScheduledRunsAsync();
+            PumpUntil(() => countdowns.Count == 1, "换场中到点的强制定时应先倒计时。");
+            releaseGap.SetResult();
+            var c = AcceptGroupMember(f, 1);
+            ReplaceMember(f, c, gapClock);
+            AcceptGroupMember(f, 2);
+            Require(f.Prepared.SequenceEqual([f.A, f.C, x]) && f.Activity.Contains("整组「日常组」已中止"),
+                "倒计时结束后应停止换场后的成员并启动到点的配置。");
+        }, beforePrepare: async name => {
+            if (name != "丙") return;
+            gapWaiting = true;
+            await releaseGap.Task;
+        }, clock: gapClock, force: true);
+
+        // A group due by force replaces a single scheduled Run, or another group, after the countdown.
+        foreach (var replaced in new[] { "single", "group" }) {
+            var clock = new ScheduleTestClock();
+            WithGroupRun(logger, Path.Combine(directory, $"forced-over-{replaced}"), f => {
+                f.Window.Hide();
+                Schedule(f, f.Group, 0);
+                var x = AddLoose(f);
+                var other = default(Guid);
+                if (replaced == "group") {
+                    other = f.Project.CreateConfigurationGroup(x);
+                    f.Project.RenameConfigurationGroup(other, "小号组");
+                    _ = f.Window.TryStartGroupRunAsync(other, GroupRunMode.Scheduled);
+                } else {
+                    _ = f.Window.TryStartScheduledRunAsync(x);
+                }
+                var running = AcceptGroupMember(f, 0);
+                var countdowns = Countdowns(f);
+                clock.Advance(TimeSpan.FromMinutes(1));
+                _ = f.Window.CheckScheduledRunsAsync();
+                PumpUntil(() => countdowns.Count == 1, "到点的组应先倒计时再顶替。");
+                ReplaceMember(f, running, clock);
+                AcceptGroupMember(f, 1);
+                Require(f.Prepared.SequenceEqual([x, f.A]) && f.Window.CurrentGroupRun?.GroupId == f.Group
+                    && (replaced == "single" || f.Activity.Contains("整组「小号组」已中止")),
+                    "倒计时结束后到点的组应顶替正在运行的任务。");
+            }, clock: clock, force: true);
+        }
+
+        VerifyForcedGroupWithoutRunnableMembers(logger, directory);
+    }
+
+    // A forced group none of whose members can run is skipped without a countdown and leaves the running group alone.
+    private static void VerifyForcedGroupWithoutRunnableMembers(AppLogger logger, string directory)
+    {
+        var clock = new ScheduleTestClock();
+        WithGroupRun(logger, Path.Combine(directory, "forced-unrunnable"), f => {
+            f.Window.Hide();
+            var x = AddLoose(f);
+            var other = f.Project.CreateConfigurationGroup(x);
+            f.Project.RenameConfigurationGroup(other, "小号组");
+            var task = f.Project.SelectedTaskNames.First();
+            foreach (var member in new[] { f.C, f.A }) {
+                f.Project.ActivateConfiguration(member);
+                f.Project.RemoveItem(PlanItemKind.MaaTask, task);
+            }
+            Schedule(f, f.Group, 0);
+            _ = f.Window.TryStartGroupRunAsync(other, GroupRunMode.Scheduled);
+            AcceptGroupMember(f, 0);
+            var countdowns = Countdowns(f);
+            clock.Advance(TimeSpan.FromMinutes(1));
+            _ = f.Window.CheckScheduledRunsAsync();
+            PumpUntil(() => f.Activity.Any(line => line.StartsWith("「丙」未能启动")), "成员都无法运行的组到点应报告原因。");
+            Require(countdowns.Count == 0 && f.Window.CurrentGroupRun?.GroupId == other && f.Prepared.SequenceEqual([x])
+                && f.Activity.Any(line => line.StartsWith("「甲」未能启动")),
+                "成员都无法运行的组不应倒计时，也不应中止正在运行的组。");
+        }, clock: clock, force: true);
+    }
+
+    // 戊: an ungrouped configuration that can run. 甲 stays active.
+    private static Guid AddLoose(GroupRunFixture f)
+    {
+        var task = f.Project.SelectedTaskNames.First();
+        var id = f.Project.CreateConfiguration();
+        f.Project.RenameConfiguration(id, "戊");
+        f.Project.AddItem(PlanItemKind.MaaTask, task);
+        f.Project.ActivateConfiguration(f.A);
+        return id;
+    }
+
+    // One policy due on Monday at each of the given minutes past 08:00.
+    private static void Schedule(GroupRunFixture f, Guid owner, params int[] minutes)
+    {
+        var policy = f.Project.AddSchedulePolicy(owner, "早班");
+        f.Project.UpdateSchedulePolicy(owner, policy with { Times = [.. minutes.Select(m => new TimeOnly(8, m))] });
+    }
+
+    private static List<ForcedScheduledStartCountdown> Countdowns(GroupRunFixture f)
+    {
+        var countdowns = new List<ForcedScheduledStartCountdown>();
+        f.Window.ForcedScheduledStartPending += (_, countdown) => countdowns.Add(countdown);
+        return countdowns;
+    }
+
+    // Lets the countdown run out and answers the forced start's stop of the running member. The forced start may
+    // first confirm the member's start with an ordered snapshot read, answered from the running snapshot.
+    private static void ReplaceMember(GroupRunFixture f, GroupMember member, ScheduleTestClock clock)
+    {
+        var running = f.Coordinator.Snapshot.WorkerSnapshot;
+        var stopped = Task.Run(async () => {
+            var stop = await WorkerCoordinatorSelfTest.ReadRequestAsync(member.Pipe, ProtocolOperations.RunStop, f.Token,
+                running);
+            await member.Pipe.WriteAsync(WireEnvelope.Response(stop.Operation, stop.RequestId!.Value,
+                new RunStopResponse("stop_requested")), f.Token);
+        });
+        clock.Advance(TimeSpan.FromSeconds(10));
+        PumpUntil(() => stopped.IsCompleted, "倒计时结束后应停止当前项。");
+        stopped.GetAwaiter().GetResult();
+        FinishGroupMember(f, member, RunState.Cancelled);
+    }
+
     // Another start while the group runs is refused at once, and a second click on the group is not queued.
     private static void ExpectGroupBusy(GroupRunFixture f)
     {
@@ -323,8 +543,9 @@ internal static partial class SelfTestRunner
     // 甲, 乙 and 丙 form the group 日常组 in that order; 乙 does not take part. The window runs a real coordinator
     // whose Workers this process stands in for, one per preparation.
     private static void WithGroupRun(AppLogger logger, string directory, Action<GroupRunFixture> verify,
-        Func<string, Task>? beforePrepare = null)
+        Func<string, Task>? beforePrepare = null, ScheduleTestClock? clock = null, bool force = false)
     {
+        if (force) CreateIdleSettings(CreateProjectFixture(directory), logger).ForceScheduledStart.Value = true;
         using var process = Process.GetCurrentProcess();
         var sessionId = (uint)process.SessionId;
         var wts = new SimulatedWts();
@@ -380,7 +601,7 @@ internal static partial class SelfTestRunner
                 };
                 window.NotificationRequested += (_, n) => fixture.Notices.Add(n.Title + " / " + n.Message);
                 verify(fixture);
-            }, session: session, coordinator: coordinator, environment: environment,
+            }, session: session, coordinator: coordinator, environment: environment, scheduleClock: clock,
                 prepareEnvironment: async (project, options, _) => {
                     prepared.Add(project.ActiveConfigurationId);
                     if (beforePrepare is not null) {

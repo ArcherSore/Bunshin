@@ -31,7 +31,7 @@ public partial class ConfigurationGroupHeader : System.Windows.Controls.UserCont
         StopGlyph.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         var action = running ? "停止整组" : "运行整组";
         AutomationProperties.SetName(RunButton, action);
-        RunButton.ToolTip = running || runnable ? action : "组内没有参与运行的配置";
+        RunButton.ToolTip = running || runnable ? action : MainWindow.NoRunMembersReason;
         ProgressLabel.Text = running ? $"{run!.Index + 1}/{run.Members.Length}" : string.Empty;
         ProgressLabel.Tag = running;
     }
