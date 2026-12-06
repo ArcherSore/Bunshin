@@ -175,7 +175,6 @@
             <Grid x:Name="WorkspaceConfigurations" Grid.Row="2" Margin="0,20,0,0">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
                 <Grid x:Name="ConfigurationCaption" Margin="8,0,8,4" Height="24"
@@ -200,7 +199,7 @@
                         <ui:SymbolIcon Symbol="FolderAdd16" FontSize="16" />
                     </Button>
                 </Grid>
-                <views:ConfigurationSidebarList x:Name="ConfigurationList" Grid.Row="2" />
+                <views:ConfigurationSidebarList x:Name="ConfigurationList" Grid.Row="1" />
                     <views:RailItem x:Name="HomeNavigationItem" Tag="Home" IsActive="True"
                                     Grid.Row="1" VerticalAlignment="Top"
                                     Style="{StaticResource Sidebar.Item}" Click="Navigation_Click">

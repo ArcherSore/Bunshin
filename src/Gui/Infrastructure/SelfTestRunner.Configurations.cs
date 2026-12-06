@@ -163,20 +163,11 @@ internal static partial class SelfTestRunner
             Require(ungrouped.Length == 2 && ConfigurationRows(window).Select(row => row.Id).SequenceEqual(ungrouped)
                 && !File.Exists(Path.Combine(preferences, "config", "sidebar-configuration-order.json")),
                 "重开配置文件应保留未分组顺序，含激活配置的折叠组仍应隐藏成员。");
-            Require(window.Sidebar.HomeNavigationItem.Visibility == System.Windows.Visibility.Visible
-                && window.Sidebar.Home == window.Sidebar.HomeNavigationItem,
-                "激活配置被折叠隐藏时，侧栏仍应提供返回首页的入口。");
-            var sidebar = window.Sidebar;
-            sidebar.Measure(new System.Windows.Size(Views.ShellSidebar.DefaultWidth, 800));
-            sidebar.Arrange(new System.Windows.Rect(0, 0, Views.ShellSidebar.DefaultWidth, 800));
-            var home = sidebar.HomeNavigationItem;
-            Require(home.TranslatePoint(new System.Windows.Point(0, home.ActualHeight), sidebar).Y
-                <= header.TranslatePoint(default, sidebar).Y + PixelTolerance,
-                "返回首页的入口不得遮住首个组标题。");
+            Require(window.Sidebar.HomeNavigationItem.Visibility == System.Windows.Visibility.Collapsed,
+                "激活配置随折叠的组一起隐藏，不在配置列表上方另外显示。");
             ClickConfigurationButton(header.ToggleButton);
-            Require(ConfigurationRows(window).Any(row => row.Id == project.ActiveConfigurationId)
-                && window.Sidebar.HomeNavigationItem.Visibility == System.Windows.Visibility.Collapsed,
-                "展开后应重新显示激活配置，并由它充当首页入口。");
+            Require(ConfigurationRows(window).Any(row => row.Id == project.ActiveConfigurationId),
+                "展开后应重新显示激活配置。");
         }, applicationDirectory: preferences);
         var damaged = Path.Combine(testDirectory, "sidebar-damaged.json");
         File.WriteAllText(damaged, "{");
