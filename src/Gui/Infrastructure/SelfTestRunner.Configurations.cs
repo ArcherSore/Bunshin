@@ -1,4 +1,3 @@
-using System.Text.Json;
 using ProjectModel;
 
 namespace Gui.Infrastructure;
@@ -47,8 +46,9 @@ internal static partial class SelfTestRunner
     {
         var path = Path.Combine(testDirectory, "invalid-intent.json");
         File.WriteAllText(path, """
-            {"SchemaVersion":1,"SelectedTasks":["RemovedTask","RealTask"],"ExplicitOptions":{
-              "ServerRange":{"Inputs":{"server_range":"invalid"}}}}
+            {"SchemaVersion":4,"ActiveConfigurationId":"00000000-0000-0000-0000-000000000001","Configurations":[
+              {"Id":"00000000-0000-0000-0000-000000000001","Name":"配置 1","SelectedTasks":["RemovedTask","RealTask"],
+               "ExplicitOptions":{"ServerRange":{"Inputs":{"server_range":"invalid"}}}}]}
             """);
         var project = ProjectPlanModule.Open(projectDirectory, path);
         var invalid = project.ActiveConfigurationId;
@@ -475,23 +475,6 @@ internal static partial class SelfTestRunner
         }
     }
 
-    private static void VerifyLegacyConfigFile(string testDirectory)
-    {
-        var directory = Path.Combine(testDirectory, "legacy-config");
-        Directory.CreateDirectory(directory);
-        var legacy = Path.Combine(directory, "maanop-config.json");
-        var path = Path.Combine(directory, "configurations.json");
-        LegacyConfigFile.Migrate(path);
-        Require(!File.Exists(path), "没有旧文件时不能凭空生成配置文件。");
-        File.WriteAllText(legacy, "old");
-        LegacyConfigFile.Migrate(path);
-        Require(File.ReadAllText(path) == "old" && File.ReadAllText(legacy) == "old",
-            "升级前保存的任务配置必须复制到新文件名，旧文件保留。");
-        File.WriteAllText(legacy, "changed");
-        LegacyConfigFile.Migrate(path);
-        Require(File.ReadAllText(path) == "old", "新文件已存在时不能被旧文件覆盖。");
-    }
-
     private static void VerifyConfigurationFallback(string testDirectory, string projectDirectory)
     {
         var directory = Path.Combine(testDirectory, "fallback");
@@ -548,7 +531,7 @@ internal static partial class SelfTestRunner
             throw new InvalidOperationException("空列表必须生成一份空配置。");
         }
         foreach (var corrupt in new[] {
-            "{}", "{\"SchemaVersion\":99}", "{\"SchemaVersion\":\"2\"}",
+            "{}", "{\"SchemaVersion\":1}", "{\"SchemaVersion\":99}", "{\"SchemaVersion\":\"2\"}",
             "{\"SchemaVersion\":2,\"SchemaVersion\":2,\"Configurations\":[]}",
             "{\"SchemaVersion\":2,\"Configurations\":null}"
         }) {
@@ -579,10 +562,6 @@ internal static partial class SelfTestRunner
         _ = Open();
         Expect("没有变化时不应写日志");
 
-        File.WriteAllText(path, """{"SchemaVersion":1,"SelectedTasks":["RealTask"],"ExplicitOptions":{}}""");
-        _ = Open();
-        Expect("迁移应写明版本", "已更新任务配置文件 [reason=SchemaVersion 1 -> 5]");
-
         var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
         json["ActiveConfigurationId"] = Guid.NewGuid().ToString();
         File.WriteAllText(path, json.ToJsonString());
@@ -593,7 +572,7 @@ internal static partial class SelfTestRunner
         _ = Open();
         Expect("多个原因都应写出", "已更新任务配置文件 [reason=SchemaVersion 2 -> 5；配置列表为空]");
 
-        File.WriteAllText(path, """{"SchemaVersion":1,"SelectedTasks":[],"ExplicitOptions":{}}""");
+        File.WriteAllText(path, """{"SchemaVersion":2,"Configurations":[]}""");
         ProjectPlanModule locked;
         using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
             locked = Open();
@@ -673,54 +652,5 @@ internal static partial class SelfTestRunner
         if (project.ActiveConfigurationId != third) {
             throw new InvalidOperationException("删除非当前配置不应改变 Active。");
         }
-    }
-
-    private static void VerifyConfigurationMigration(string testDirectory, string projectDirectory)
-    {
-        var path = Path.Combine(testDirectory, "migration.json");
-        File.WriteAllText(path, """
-            {"SchemaVersion":1,"SelectedTasks":["RealTask"],"ExplicitOptions":{
-              "ServerRange":{"Inputs":{"server_range":"978"}},
-              "Mode":{"SelectedCase":"Minimal"},"Nested":{"SelectedCase":"Off"},
-              "OldOption":{"SelectedCase":"Keep"}}}
-            """);
-        var project = ProjectPlanModule.Open(projectDirectory, path);
-        using var saved = JsonDocument.Parse(File.ReadAllBytes(path));
-        var root = saved.RootElement;
-        if (root.GetProperty("SchemaVersion").GetInt32() != ConfigurationSet.CurrentSchemaVersion) {
-            throw new InvalidOperationException("V1 应在首次加载时迁移到当前配置版本。");
-        }
-        var configuration = root.GetProperty("Configurations")[0];
-        var id = configuration.GetProperty("Id").GetGuid();
-        if (id == Guid.Empty || root.GetProperty("ActiveConfigurationId").GetGuid() != id
-            || configuration.GetProperty("Name").GetString() != "配置 1"
-            || configuration.GetProperty("ExplicitOptions").GetProperty("OldOption")
-                .GetProperty("SelectedCase").GetString() != "Keep"
-            || project.CreateRunStartAttempt(project.ActiveConfigurationId).Plan.ResolvedGlobalOptions
-                .GetProperty("ServerRange").GetProperty("server_range").GetString() != "978") {
-            throw new InvalidOperationException("V1 包装必须保留原始意图并激活稳定身份。");
-        }
-        _ = ProjectPlanModule.Open(projectDirectory, path);
-        using var reopened = JsonDocument.Parse(File.ReadAllBytes(path));
-        if (reopened.RootElement.GetProperty("ActiveConfigurationId").GetGuid() != id) {
-            throw new InvalidOperationException("重新打开配置不应重新生成配置 Id。");
-        }
-
-        var policyId = Guid.NewGuid();
-        File.WriteAllText(path, $$"""
-            {"SchemaVersion":4,"ActiveConfigurationId":"{{id}}","Configurations":[
-              {"Id":"{{id}}","Name":"小号","SchedulePolicies":[{"Id":"{{policyId}}","Name":"早晨",
-               "Enabled":true,"Days":[1],"Times":["08:00:00"]}]}]}
-            """);
-        project = ProjectPlanModule.Open(projectDirectory, path);
-        using var migrated = JsonDocument.Parse(File.ReadAllBytes(path));
-        var policy = project.GetSchedulePolicies(id).Single();
-        Require(migrated.RootElement.GetProperty("SchemaVersion").GetInt32() == 5
-            && project.ConfigurationGroups.Count == 0 && project.ActiveConfigurationId == id
-            && policy.Id == policyId && policy.FiresAt(DayOfWeek.Monday, new TimeOnly(8, 0)),
-            "V4 迁移必须保留激活配置和定时，初始没有配置组。");
-        using var readOnly = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        Require(ProjectPlanModule.Open(projectDirectory, path).LoadWarning is null,
-            "重开已迁移文件时不应尝试回写。");
     }
 }

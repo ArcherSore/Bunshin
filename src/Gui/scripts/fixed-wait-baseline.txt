@@ -32,7 +32,7 @@
 1 src/Gui/Infrastructure/SelfTestRunner.Welcome.cs PumpOnboarding(450)
 1 src/Gui/Worker/WorkerCoordinatorSelfTest.Admission.cs Task.Delay(10)
 1 src/Gui/Worker/WorkerCoordinatorSelfTest.ConnectionOpen.cs Task.Delay(100)
-2 src/Gui/Worker/WorkerCoordinatorSelfTest.cs Task.Delay(20)
+1 src/Gui/Worker/WorkerCoordinatorSelfTest.cs Task.Delay(20)
 1 src/Gui/Worker/WorkerCoordinatorSelfTest.Disconnect.cs Task.Delay(10)
 2 src/Gui/Worker/WorkerCoordinatorSelfTest.Disconnect.cs Task.Delay(200)
 4 src/Gui/Worker/WorkerCoordinatorSelfTest.RealWorker.cs Task.Delay(20)

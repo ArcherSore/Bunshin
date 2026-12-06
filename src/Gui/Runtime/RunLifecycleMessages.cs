@@ -24,7 +24,7 @@ internal abstract record LifecycleEvent
 internal abstract record LifecycleEffect
 {
     // Evidence can establish acceptance first, then an unconfirmed end if the Worker exits.
-    internal sealed record SubmissionConclusion(Submission Submission, StartConclusion Conclusion, Exception? Error = null) : LifecycleEffect;
+    internal sealed record SubmissionConclusion(Submission Submission, StartConclusion Conclusion) : LifecycleEffect;
     internal sealed record QueryRun(RunKey Key, QueryId Id, WorkerConnectionId Connection) : LifecycleEffect;
     internal sealed record CancelQuery(RunKey Key, QueryId Id) : LifecycleEffect;
     internal sealed record ArmRetry(RunKey Key, long Token, TimeSpan Due) : LifecycleEffect;

@@ -25,6 +25,14 @@ internal static class MarkdownDocument
         .UseAutoLinks().UsePipeTables().UseTaskLists().UseEmphasisExtras().DisableHtml().Build();
     private static readonly MarkdownStyle DefaultStyle = new(13, 20, 18, 20, "Brush.Text.Body");
 
+    internal static void ForwardWheel(UIElement target, System.Windows.Input.MouseWheelEventArgs e)
+    {
+        e.Handled = true;
+        target.RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) {
+            RoutedEvent = UIElement.MouseWheelEvent
+        });
+    }
+
     public static FlowDocument Create(string markdown, Action<Uri> openLink) =>
         Create([markdown], openLink, DefaultStyle);
 

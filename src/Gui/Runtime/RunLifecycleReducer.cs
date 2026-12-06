@@ -62,7 +62,7 @@ internal sealed partial class RunLifecycleReducer(RunLifecycleState initial)
             throw new ArgumentException("提交身份与意图或执行计划不一致");
 
         state.Runs.TryGetValue(key, out var run);
-        if (run != null && (run.Submission == submission || run.PriorSubmissions.Contains(submission)
+        if (run != null && (run.Submission == submission
             || run.Sends.GetValueOrDefault(submission.SubmissionId)?.Identity == submission)) return;
         if (run != null || intent.RetryOf?.RunId == key.RunId) {
             if (intent.RetryOf != key || !ReferenceEquals(state.ReusableAttempt(intent, key.WorkerInstanceId), attempt))
@@ -84,7 +84,6 @@ internal sealed partial class RunLifecycleReducer(RunLifecycleState initial)
             } else if (r.Attempt != null || r.Terminal != null) {
                 Save(new(r.Key, r.Digest) { Submission = r.Submission, Conclusion = r.Conclusion, TerminalState = r.TerminalState,
                     RejectionCode = r.ReuseBlockingRejection(),
-                    PriorSubmissions = r.Sends.Values.Select(s => s.Identity).Where(s => s != r.Submission).ToImmutableHashSet(),
                     Notification = r.Notification, NotificationIntent = r.NotificationIntent });
             }
         }
@@ -92,10 +91,10 @@ internal sealed partial class RunLifecycleReducer(RunLifecycleState initial)
 
     private void Save(TrackedRun run) => state = state with { Runs = state.Runs.SetItem(run.Key, run) };
 
-    private TrackedRun Conclude(TrackedRun r, StartConclusion conclusion, Exception? error = null)
+    private TrackedRun Conclude(TrackedRun r, StartConclusion conclusion)
     {
         if (r.Conclusion != conclusion && r.Submission is { } submission)
-            effects.Add(new SubmissionConclusion(submission, conclusion, error));
+            effects.Add(new SubmissionConclusion(submission, conclusion));
         return r with { Conclusion = conclusion };
     }
 

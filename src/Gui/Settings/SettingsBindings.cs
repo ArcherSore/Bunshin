@@ -200,12 +200,7 @@ internal sealed class SettingsMaskedInput(
         return true;
     }
 
-    internal void OpenLink(string? url)
-    {
-        if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http") {
-            openLink(uri);
-        }
-    }
+    internal void OpenLink(Uri uri) => openLink(uri);
 }
 
 internal sealed class ProjectAboutSettings : SettingsObservable
@@ -230,7 +225,7 @@ internal sealed class SettingsRegistry
 
     internal SettingsPageModel Bind(SettingsDefinition definition)
     {
-        return new SettingsPageModel(definition, definition.Sections.Select(section =>
+        return new SettingsPageModel(definition.Sections.Select(section =>
             new SettingsSectionModel(section, section.Items.Select(BindItem).ToArray())).ToArray());
     }
 
@@ -251,7 +246,7 @@ internal sealed class SettingsRegistry
             : throw new InvalidDataException($"Settings item {itemId} 引用了未注册的 key：{key}。");
 }
 
-internal sealed record SettingsPageModel(SettingsDefinition Definition, IReadOnlyList<SettingsSectionModel> Sections);
+internal sealed record SettingsPageModel(IReadOnlyList<SettingsSectionModel> Sections);
 internal sealed record SettingsSectionModel(
     SettingsSectionDefinition Definition, IReadOnlyList<SettingsItemModel> Items)
 {

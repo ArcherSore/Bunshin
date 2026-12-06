@@ -82,23 +82,11 @@ jobs:
             -Version '${{ steps.version.outputs.PACKAGE_VERSION }}' `
             -Locked
 
-      - name: Automated self-tests (test-automated.ps1)
+      - name: Automated self-tests on published package
         run: |
-          ./src/Gui/scripts/test-automated.ps1
-
-      - name: Package layout validation (validate-package.ps1)
-        run: |
-          ./src/Gui/scripts/validate-package.ps1 -PackageDirectory '${{ github.workspace }}/pkg'
-
-      - name: Published package runtime check (libs/ probing)
-        run: |
-          Push-Location '${{ github.workspace }}/pkg'
-          try {
-            dotnet Bunshin.dll --self-test
-            if ($LASTEXITCODE -ne 0) { throw "Published GUI self-test failed, exit $LASTEXITCODE" }
-            dotnet worker/Bunshin.Worker.dll --self-test
-            if ($LASTEXITCODE -ne 0) { throw "Published Worker self-test failed, exit $LASTEXITCODE" }
-          } finally { Pop-Location }
+          ./src/Gui/scripts/test-automated.ps1 `
+            -GuiDll '${{ github.workspace }}/pkg/Bunshin.dll' `
+            -WorkerDll '${{ github.workspace }}/pkg/worker/Bunshin.Worker.dll'
 
       - name: Create ZIP
         id: zip

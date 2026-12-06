@@ -44,65 +44,8 @@ public partial class MainWindow
         Idle, Checking, UpToDate, UpdateAvailable, CheckFailed
     }
 
-    private bool IsDebugProjectVersion => IsDebugVersion(_projectPlan?.ProjectVersion);
+    private bool IsDebugProjectVersion => ReleaseVersion.IsDebug(_projectPlan?.ProjectVersion);
     private bool HasMirrorChyanRid => _projectPlan?.HasMirrorChyanRid == true;
-
-    // Local check aligned with UpdateEngine's SemVer rules: below 1.0.0, prerelease outside beta/rc, or non-SemVer
-    // placeholders like DEBUG_VERSION are treated as debug versions. Missing/empty versions are left to Update Engine.
-    internal static bool IsDebugVersion(string? version)
-    {
-        if (string.IsNullOrWhiteSpace(version)) {
-            return false;
-        }
-        var text = version.Trim();
-        if (text[0] is 'v' or 'V') {
-            text = text[1..];
-        }
-        var plus = text.IndexOf('+');
-        if (plus >= 0) {
-            var metadata = text[(plus + 1)..];
-            if (metadata.Contains('+') || !IsValidVersionIdentifiers(metadata, disallowLeadingZeroNumber: false)) {
-                return true;
-            }
-            text = text[..plus];
-        }
-        string[]? prerelease = null;
-        var dash = text.IndexOf('-');
-        if (dash >= 0) {
-            var pre = text[(dash + 1)..];
-            if (!IsValidVersionIdentifiers(pre, disallowLeadingZeroNumber: true)) {
-                return true;
-            }
-            prerelease = pre.Split('.');
-            text = text[..dash];
-        }
-        var core = text.Split('.');
-        if (core.Length != 3 || !core.All(part => IsAsciiDigits(part) && (part.Length == 1 || part[0] != '0'))) {
-            return true;
-        }
-        if (core[0] == "0") {
-            return true;
-        }
-        return prerelease is not null && !IsBetaOrRcPrerelease(prerelease);
-    }
-
-    private static bool IsAsciiDigits(string value) => value.Length > 0 && value.All(char.IsAsciiDigit);
-
-    private static bool IsValidVersionIdentifiers(string value, bool disallowLeadingZeroNumber) =>
-        value.Split('.').All(part => part.Length > 0
-            && part.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')
-            && !(disallowLeadingZeroNumber && IsAsciiDigits(part) && part.Length > 1 && part[0] == '0'));
-
-    private static bool IsBetaOrRcPrerelease(string[] prerelease)
-    {
-        var head = prerelease[0];
-        var prefixLength = head.StartsWith("beta", StringComparison.OrdinalIgnoreCase) ? 4
-            : head.StartsWith("rc", StringComparison.OrdinalIgnoreCase) ? 2 : 0;
-        if (prefixLength == 0 || (head.Length > prefixLength && !IsAsciiDigits(head[prefixLength..]))) {
-            return false;
-        }
-        return prerelease.Skip(1).All(IsAsciiDigits);
-    }
 
     private void RefreshProjectUpdateVersion()
     {
@@ -125,7 +68,6 @@ public partial class MainWindow
         _settings.MirrorChyanCdkChanged += OnMirrorChyanCdkChanged;
         RegisterCdkTelemetryRedaction(_settings.MirrorChyanCdkValue);
 
-        _settings.CurrentVersion.Text = _projectPlan?.ProjectVersion ?? "—";
         var debugVersion = IsDebugProjectVersion;
         if (debugVersion) {
             _logger.Info($"当前为调试版本，已禁用自动更新{AppLogger.Field("version", _projectPlan?.ProjectVersion)}");
@@ -139,7 +81,7 @@ public partial class MainWindow
             _logger.Warn("更新初始化不可用。", exception);
             if (!debugVersion) {
                 _updateCheckState = UpdateCheckState.CheckFailed;
-                _settings.CheckUpdate.Status = "暂时无法检查更新，请确认使用完整发布包后重试。";
+                _settings.CheckUpdate.Status = "无法读取更新偏好，请重试。";
             }
         }
         UpdateUpdaterControls();
@@ -546,7 +488,7 @@ public partial class MainWindow
             return;
         }
         // Otherwise recheck once only when idle; active checks, downloads and prepared packages are left untouched.
-        if (!IsDebugProjectVersion && HasMirrorChyanRid && !_updateBusy && !_preparingUpdate
+        if (!IsDebugProjectVersion && HasMirrorChyanRid && !_updateBusy
             && _preparedReference is null && !_exitInProgress) {
             _ = CheckUpdateAsync();
         }

@@ -8,6 +8,4 @@ public static class AppIdentity
     public const string Name = "Bunshin";
     public const string WorkerFileName = Name + ".Worker.exe";
     public const string CredentialTarget = Name + "/ChildSession/WindowsLogon";
-    // Saved by versions released before the rename; removed when the credential is saved again.
-    public const string LegacyCredentialTarget = "NarutoAutoGUI/ChildSession/WindowsLogon";
 }

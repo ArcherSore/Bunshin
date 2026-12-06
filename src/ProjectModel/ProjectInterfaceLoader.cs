@@ -144,7 +144,7 @@ internal static partial class ProjectInterfaceLoader
         var runtimeProfileDigest = CanonicalDigest.ComputeRuntimeProfileDigestV1(
             projectRoot, controller, resources, agent);
         var mirrorChyanRid = ReadOptionalTrimmedString(root, "mirrorchyan_rid", "$");
-        var mirrorChyanMultiplatform = OptionalBoolean(root, "mirrorchyan_multiplatform", "$", fallback: false);
+        OptionalBoolean(root, "mirrorchyan_multiplatform", "$", fallback: false);
         return new ProjectDefinition(
             projectRoot, provenance, controller, resources, agent, runtimeProfileDigest,
             globalOptions, tasks, options, groups, pretasks, presets, ParseSettings(root, options),
@@ -153,7 +153,7 @@ internal static partial class ProjectInterfaceLoader
                 ReadOptionalDescription(root, "license"), ReadOptionalDescription(root, "github")),
             // The protocol defaults title to name and version, not to label.
             ReadKeyText(root, "title") ?? $"{provenance.Name} {provenance.Version}".TrimEnd(),
-            ReadKeyText(root, "icon"), ProjectTelemetry.Read(root), mirrorChyanRid, mirrorChyanMultiplatform);
+            ReadKeyText(root, "icon"), ProjectTelemetry.Read(root), mirrorChyanRid);
     }
 
     private static string? ReadOptionalTrimmedString(JsonElement obj, string name, string path)

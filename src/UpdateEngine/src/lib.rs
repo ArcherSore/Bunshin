@@ -348,9 +348,22 @@ fn mirrorchyan_error_message(code: i64) -> String
     }
 }
 
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Descriptor
+{
+    schema: u32,
+    repository: String,
+    tag: String,
+    name: String,
+    download_url: String,
+    size: u64,
+    sha256: String,
+}
+
 enum TagLookup
 {
-    Found(Value),
+    Found(Descriptor, String),
     TagNotFound,
     MissingPackage,
     Unreachable(String),
@@ -387,8 +400,8 @@ fn fetch_github_same_tag(
     if release.draft || Version::parse(&release.tag_name).as_ref() != Some(target) {
         return TagLookup::MissingPackage;
     }
-    match build_update(repository, project_name, &release) {
-        Ok(update) => TagLookup::Found(update),
+    match release_descriptor(repository, project_name, &release) {
+        Ok(descriptor) => TagLookup::Found(descriptor, release.body.unwrap_or_default()),
         Err(_) => TagLookup::MissingPackage,
     }
 }
@@ -471,10 +484,9 @@ fn check_mirrorchyan(
         ));
     };
     match fetch_github_same_tag(&repository, &project.name, version_name, &target, fetch_http) {
-        TagLookup::Found(mut update) => {
-            if let Some(note) = release_note.filter(|s| !s.trim().is_empty()) {
-                update["notes"] = json!(note);
-            }
+        TagLookup::Found(descriptor, notes) => {
+            let notes = release_note.filter(|s| !s.trim().is_empty()).unwrap_or(&notes);
+            let update = descriptor.update(notes);
             log(&format!("check source=github reason=mirrorchyan_version_github_package target={version_name} mirrorchyan_code={}",
                 parsed.code));
             Ok(check_result(&project.version, "github", Some(update), warning, cdk_status))
@@ -607,7 +619,22 @@ fn check_beta(
     Ok(best.map(|(_, update)| update))
 }
 
+impl Descriptor
+{
+    fn update(&self, notes: &str) -> Value
+    {
+        json!({ "version": self.tag, "notes": notes,
+            "releaseUrl": format!("https://github.com/{}/releases/tag/{}", self.repository, self.tag),
+            "descriptor": json!(self).to_string() })
+    }
+}
+
 fn build_update(repository: &str, project_name: &str, release: &Release) -> Result<Value, CheckError>
+{
+    Ok(release_descriptor(repository, project_name, release)?.update(release.body.as_deref().unwrap_or_default()))
+}
+
+fn release_descriptor(repository: &str, project_name: &str, release: &Release) -> Result<Descriptor, CheckError>
 {
     let invalid_release = || ("invalid_release", "GitHub Release 更新信息无效。".to_owned());
     let name = package_name(project_name, &release.tag_name);
@@ -629,17 +656,8 @@ fn build_update(repository: &str, project_name: &str, release: &Release) -> Resu
     if !https_download(&download) || asset.size == 0 || asset.size > i64::MAX as u64 {
         return Err(invalid_release());
     }
-    // The caller stores this string verbatim. Its contents belong exclusively to the Engine.
-    let descriptor = json!({
-        "schema": 1, "repository": repository, "tag": release.tag_name, "name": asset.name,
-        "downloadUrl": download.as_str(), "size": asset.size, "sha256": digest.to_ascii_lowercase()
-    }).to_string();
-    let release_url = format!("https://github.com/{repository}/releases/tag/{}", release.tag_name);
-    Ok(json!({
-        "version": release.tag_name, "releaseUrl": release_url,
-        "notes": release.body.as_deref().unwrap_or_default(),
-        "descriptor": descriptor
-    }))
+    Ok(Descriptor { schema: 1, repository: repository.into(), tag: release.tag_name.clone(), name: asset.name,
+        download_url: download.into(), size: asset.size, sha256: digest.to_ascii_lowercase() })
 }
 
 fn repository(value: &str) -> Option<String>

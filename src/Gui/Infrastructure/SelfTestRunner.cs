@@ -17,7 +17,12 @@ internal static partial class SelfTestRunner
 {
     private enum Group { Support, Project, RuntimeControls, Other }
 
-    private sealed record Context(AppLogger Logger, string Directory, string Project);
+    private sealed class Context(AppLogger logger, string directory)
+    {
+        internal AppLogger Logger => logger;
+        internal string Directory => directory;
+        internal string Project => field ??= CreateProjectFixture(directory);
+    }
 
     private sealed record Check(Group Group, string Name, Action<Context> Body, bool RequiresFocus = false);
 
@@ -166,7 +171,6 @@ internal static partial class SelfTestRunner
             c => VerifyInvalidSchedulePolicies(c.Directory, c.Project)),
         new(Group.Project, nameof(VerifyConfigurationGroupSchedulePolicies),
             c => VerifyConfigurationGroupSchedulePolicies(c.Directory, c.Project)),
-        new(Group.Project, nameof(VerifyLegacyConfigFile), c => VerifyLegacyConfigFile(c.Directory)),
         new(Group.Project, nameof(VerifyConfigurationGroupFallback),
             c => VerifyConfigurationGroupFallback(c.Directory, c.Project)),
         new(Group.Project, nameof(VerifyConfigurationGroups),
@@ -175,8 +179,6 @@ internal static partial class SelfTestRunner
             c => VerifySidebarGroupArrangement(c.Logger, c.Directory, c.Project)),
         new(Group.Project, nameof(VerifyConfigurationGroupOrdering),
             c => VerifyConfigurationGroupOrdering(c.Directory, c.Project)),
-        new(Group.Project, nameof(VerifyConfigurationMigration),
-            c => VerifyConfigurationMigration(c.Directory, c.Project)),
         new(Group.Project, nameof(VerifyIndependentConfigurations),
             c => VerifyIndependentConfigurations(c.Directory, c.Project)),
         new(Group.Project, nameof(VerifyConfigurationFallback),
@@ -376,7 +378,7 @@ internal static partial class SelfTestRunner
         var directory = Path.Combine(root, check.Name);
         Directory.CreateDirectory(directory);
         using var logger = new AppLogger(Path.Combine(directory, "logs"));
-        check.Body(new Context(logger, directory, CreateProjectFixture(directory)));
+        check.Body(new Context(logger, directory));
     }
 
     private static void VerifyProjectPlan(string testDirectory, string projectDirectory)
@@ -837,14 +839,7 @@ internal static partial class SelfTestRunner
                     window.Width = width;
                     window.Height = width == 920 ? 640 : 900;
                     PumpOnboarding();
-                    var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(
-                        (int)window.ActualWidth, (int)window.ActualHeight, 96, 96,
-                        System.Windows.Media.PixelFormats.Pbgra32);
-                    bitmap.Render(window);
-                    var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
-                    encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
-                    using var stream = File.Create(Path.Combine(screenshotDirectory, $"task-shelf-{width}.png"));
-                    encoder.Save(stream);
+                    RenderScreenshot(window, Path.Combine(screenshotDirectory, $"task-shelf-{width}.png"));
                 }
             }
         }, directory => {

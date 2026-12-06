@@ -50,13 +50,9 @@ internal static partial class SelfTestRunner
             Require(store.Load() is { UserName: FakeAccount, Password: FakePassword }
                 && store.ReadUserName() == FakeAccount && vault.Targets.Single() == ChildSessionCredentialStore.Target,
                 "保存的账户应去除首尾空白，并只写入应用专属的凭据目标。");
-            Require(vault.Deleted.SequenceEqual([AppIdentity.LegacyCredentialTarget]),
-                "保存新凭据时应删除旧版本留下的凭据。");
-            vault.DeleteFails = true;
             store.Save("MY-PC\\localuser", FakePassword + "2");
-            vault.DeleteFails = false;
             Require(store.Load() is { UserName: "MY-PC\\localuser", Password: FakePassword + "2" },
-                "再次保存必须替换原凭据；删除旧凭据失败不能使保存失败。");
+                "再次保存必须替换原凭据。");
             Require(Throws<ArgumentException>(() => store.Save(" ", FakePassword))
                 && Throws<ArgumentException>(() => store.Save(FakeAccount, ""))
                 && store.Load()?.UserName == "MY-PC\\localuser", "空账户或空密码不能保存，也不能覆盖已有凭据。");
@@ -213,9 +209,6 @@ internal static partial class SelfTestRunner
         direct.DirectError = 1312;
         Require(Throws<Win32Exception>(() => fallback.Read(target + "/Other")) && scopes == before,
             "备用访问不能扩大到其他凭据目标。");
-        fallback.Delete(AppIdentity.LegacyCredentialTarget);
-        Require(scopes == before + 1 && !direct.InScope, "删除旧版本凭据同样只在 1312 时借用交互身份。");
-        before = scopes;
         direct.ScopedError = 1312;
         Require(Throws<Win32Exception>(() => fallback.Read(target)) && scopes == before + 1 && !direct.InScope,
             "备用读取仍失败时应报告失败，不能无限重试或伪装为未保存。");
@@ -256,8 +249,6 @@ internal static partial class SelfTestRunner
             Saved = (userName, password);
         }
 
-        public void Delete(string target) => CheckError();
-
         private void CheckError()
         {
             var error = InScope ? ScopedError : DirectError;
@@ -275,8 +266,6 @@ internal static partial class SelfTestRunner
         internal HashSet<string> Targets { get; } = [];
         internal bool ReadFails { get; set; }
         internal bool WriteFails { get; set; }
-        internal bool DeleteFails { get; set; }
-        internal List<string> Deleted { get; } = [];
 
         public (string? UserName, string? Password)? Read(string target)
         {
@@ -292,14 +281,6 @@ internal static partial class SelfTestRunner
                 throw new Win32Exception(5, "self-test vault write failure");
             }
             Saved = (userName, password);
-        }
-
-        public void Delete(string target)
-        {
-            if (DeleteFails) {
-                throw new Win32Exception(5, "self-test vault delete failure");
-            }
-            Deleted.Add(target);
         }
     }
 }

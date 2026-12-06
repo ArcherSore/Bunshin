@@ -21,7 +21,6 @@ internal sealed class ApplicationSettings
     private readonly AppLogger _logger;
     private readonly RuntimePanelPreferences _runtimePanelPreferences;
     private string? _autoRunConfigurationId;
-    private Updates.UpdateChannel _updateChannel;
 
     internal ApplicationSettings(string applicationDirectory, AppLogger logger,
         Func<Task> checkUpdate, Func<Task> exportDiagnostics, Action replayOnboarding, Func<Task> openAfdian,
@@ -72,9 +71,7 @@ internal sealed class ApplicationSettings
             "schedule.forceStart", "强制定时启动", false, null);
         CheckOnStartup = new SettingsToggle(SaveUpdatePreference);
         UpdateChannel = new SettingsChoice("正式版", SaveUpdateChannel);
-        ReadUpdateChannel();
-        UpdateChannel.SetOptions([new("beta", "公测版")],
-            _updateChannel == Updates.UpdateChannel.Beta ? "beta" : null);
+        UpdateChannel.SetOptions([new("beta", "公测版")], ReadUpdateChannel());
         MirrorChyanCdk = new SettingsMaskedInput(PersistMirrorChyanCdk, openLink, NotifyMirrorChyanCdkChanged) {
             IsVisible = false
         };
@@ -160,7 +157,8 @@ internal sealed class ApplicationSettings
     internal SettingsPageModel Page { get; }
     internal SettingsToggle CheckOnStartup { get; }
     internal SettingsChoice UpdateChannel { get; }
-    internal Updates.UpdateChannel SelectedUpdateChannel => _updateChannel;
+    internal Updates.UpdateChannel SelectedUpdateChannel => UpdateChannel.Selected.Id == "beta"
+        ? Updates.UpdateChannel.Beta : Updates.UpdateChannel.Stable;
     internal SettingsMaskedInput MirrorChyanCdk { get; }
     internal string MirrorChyanCdkValue => MirrorChyanCdk.Value;
     internal SettingsValue MirrorChyanCdkExpiry { get; } = new() { IsVisible = false };
@@ -446,31 +444,29 @@ internal sealed class ApplicationSettings
         }
     }
 
-    private void ReadUpdateChannel()
+    private string? ReadUpdateChannel()
     {
         try {
             if (!File.Exists(_updateChannelPath)) {
-                _updateChannel = Updates.UpdateChannel.Stable;
-                return;
+                return null;
             }
             var text = File.ReadAllText(_updateChannelPath).Trim();
-            _updateChannel = text switch {
-                "stable" => Updates.UpdateChannel.Stable,
-                "beta" => Updates.UpdateChannel.Beta,
+            return text switch {
+                "stable" => null,
+                "beta" => "beta",
                 _ => throw new InvalidDataException("更新频道设置必须为 stable 或 beta。")
             };
         } catch (Exception exception) {
-            _updateChannel = Updates.UpdateChannel.Stable;
             UpdateChannel.Status = "无法读取设置，已使用默认值。";
             _logger.Warn("读取更新频道设置失败。", exception);
+            return null;
         }
     }
 
     // Throws when the choice cannot be stored, so that the choice control restores the previous selection.
     private void SaveUpdateChannel(string? id)
     {
-        var channel = id == "beta" ? Updates.UpdateChannel.Beta : Updates.UpdateChannel.Stable;
-        var value = channel == Updates.UpdateChannel.Beta ? "beta" : "stable";
+        var value = id == "beta" ? "beta" : "stable";
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(_updateChannelPath)!);
             File.WriteAllText(_updateChannelPath, value);
@@ -478,9 +474,8 @@ internal sealed class ApplicationSettings
             _logger.Warn("保存更新频道设置失败。", exception);
             throw;
         }
-        _updateChannel = channel;
         _logger.Info($"设置已更改{AppLogger.Field("key", "update.channel")}{AppLogger.Field("value", value)}");
-        UpdateChannelChanged?.Invoke(channel);
+        UpdateChannelChanged?.Invoke(SelectedUpdateChannel);
     }
 
     private void ReadMirrorChyanCdk()

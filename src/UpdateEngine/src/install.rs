@@ -30,17 +30,16 @@ pub(crate) fn preflight(request: &str) -> Result<Request, String>
     let payload = work.join("payload");
     if request.reference.is_empty()
         || fs::read_to_string(work.join("prepared")).map_err(|e| e.to_string())? != request.reference
-        || !files::layout(&payload).is_some_and(|layout| payload.join(format!("{}.exe", layout.engine)).is_file())
+        || !payload.join(files::LAUNCHER).is_file() || !payload.join(files::ENGINE).is_file()
         || work.join("old").exists() {
         return Err("已准备更新失效，请重新下载。".into());
     }
     // Verify writable workspace before handoff without modifying installed program files.
-    let probe = work.join("write-probe");
-    fs::write(&probe, []).and_then(|_| fs::remove_file(probe)).map_err(|e| e.to_string())?;
-    let root_probe = root.join(format!(".updater-write-probe-{}", std::process::id()));
-    let file = fs::OpenOptions::new().write(true).create_new(true).open(&root_probe).map_err(|e| e.to_string())?;
-    drop(file);
-    fs::remove_file(root_probe).map_err(|e| e.to_string())?;
+    let id = std::process::id();
+    for probe in [work.join(format!("write-probe-{id}")), root.join(format!(".updater-write-probe-{id}"))] {
+        fs::File::create_new(&probe).map_err(|e| e.to_string())?;
+        fs::remove_file(probe).map_err(|e| e.to_string())?;
+    }
     Ok(request)
 }
 
@@ -91,8 +90,7 @@ fn run(
     for path in [&old, &payload] {
         if let Err(message) = cleanup(path) { log(&format!("安装后清理失败：{message}")); }
     }
-    let launcher = files::layout(root).map_or(files::LAYOUTS[0].app, |layout| layout.app);
-    if let Err(message) = relaunch(&root.join(format!("{launcher}.exe"))) {
+    if let Err(message) = relaunch(&root.join(files::LAUNCHER)) {
         return error("relaunch_failed", &format!("文件安装完成但启动失败：{message}。请手动启动程序。"));
     }
     json!({"protocolVersion":1,"type":"result","operation":"install"})

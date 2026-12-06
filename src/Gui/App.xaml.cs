@@ -24,7 +24,6 @@ public partial class App : System.Windows.Application
     private readonly GuiTelemetry _telemetry = new();
     private Forms.NotifyIcon? _trayIcon;
     private Mutex? _singleInstanceMutex;
-    private bool _ownsSingleInstanceMutex;
     private bool _hasShownTrayNotification;
     private bool _userExitRequested;
     internal ThemeService Themes { get; private set; } = null!;
@@ -96,7 +95,7 @@ public partial class App : System.Windows.Application
         _mainWindow.HiddenToTray += MainWindow_HiddenToTray;
         _mainWindow.ProjectIdentityChanged += MainWindow_ProjectIdentityChanged;
         MainWindow = _mainWindow;
-        CreateTrayIcon();
+        CreateTrayIcon(_logger);
         // A launch by the system (logon) has no one to look at the window; it waits in the tray.
         if (command.AutoStart) {
             _mainWindow.StartInTray();
@@ -213,12 +212,8 @@ public partial class App : System.Windows.Application
 
     private bool IsExiting => _environment?.Closing == true;
 
-    private void CreateTrayIcon()
+    private void CreateTrayIcon(AppLogger logger)
     {
-        if (_mainWindow is null || _sessionManager is null || _logger is null) {
-            return;
-        }
-
         _trayIcon = new Forms.NotifyIcon {
             Icon = LoadTrayIcon(),
             Text = AppIdentity.Name,
@@ -227,7 +222,7 @@ public partial class App : System.Windows.Application
         _trayIcon.MouseUp += (_, args) => {
             if (args.Button != Forms.MouseButtons.Right) return;
             Dispatcher.Invoke(() => TrayMenu.Show(TrayMenu.Build(TrayMenuEntries(),
-                action => _logger.Info($"托盘操作{AppLogger.Field("action", action)}"))));
+                action => logger.Info($"托盘操作{AppLogger.Field("action", action)}"))));
         };
         _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(ShowMainWindow);
         _trayIcon.BalloonTipClicked += (_, _) => Dispatcher.Invoke(ShowMainWindow);
@@ -258,29 +253,11 @@ public partial class App : System.Windows.Application
     {
         try {
             var uri = new Uri("pack://application:,,,/Assets/app.ico", UriKind.Absolute);
-            var info = System.Windows.Application.GetResourceStream(uri);
-            if (info is not null) {
-                using var stream = info.Stream;
-                return new System.Drawing.Icon(stream, 32, 32);
-            }
+            using var stream = System.Windows.Application.GetResourceStream(uri)!.Stream;
+            return new System.Drawing.Icon(stream, 32, 32);
         } catch {
-            // Fall back to exe icon or system default if resource stream is unavailable.
+            return System.Drawing.SystemIcons.Application;
         }
-
-        try {
-            if (!string.IsNullOrEmpty(Environment.ProcessPath) &&
-                !Path.GetFileNameWithoutExtension(Environment.ProcessPath)
-                    .Equals("dotnet", StringComparison.OrdinalIgnoreCase)) {
-                var extracted = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath);
-                if (extracted is not null) {
-                    return extracted;
-                }
-            }
-        } catch {
-            // Fall back to system icon if extraction fails.
-        }
-
-        return System.Drawing.SystemIcons.Application;
     }
 
     private void MainWindow_ProjectIdentityChanged(object? sender, ProjectIdentity identity)
@@ -435,7 +412,6 @@ public partial class App : System.Windows.Application
             }
 
             _singleInstanceMutex = mutex;
-            _ownsSingleInstanceMutex = true;
             return true;
         } catch (Exception exception) {
             Environment.ExitCode = 1;
@@ -453,15 +429,11 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        if (_ownsSingleInstanceMutex) {
-            try {
-                _singleInstanceMutex.ReleaseMutex();
-            } catch (ApplicationException) {
-                // The process is already exiting; disposing the handle is sufficient fallback.
-            }
+        try {
+            _singleInstanceMutex.ReleaseMutex();
+        } catch (ApplicationException) {
+            // The process is already exiting; disposing the handle is sufficient fallback.
         }
-
-        _ownsSingleInstanceMutex = false;
         _singleInstanceMutex.Dispose();
         _singleInstanceMutex = null;
     }

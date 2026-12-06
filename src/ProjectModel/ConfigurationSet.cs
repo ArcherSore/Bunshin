@@ -87,15 +87,7 @@ internal sealed class ConfigurationSetStore
             if (schema != ConfigurationSet.CurrentSchemaVersion) {
                 changes.Add($"SchemaVersion {schema} -> {ConfigurationSet.CurrentSchemaVersion}");
             }
-            if (schema == 1) {
-                var legacy = root.Deserialize<LegacyConfig>(JsonOptions)
-                    ?? throw new InvalidDataException("任务配置为空。");
-                var migrated = new TaskConfiguration {
-                    Id = Guid.NewGuid(), Name = "配置 1",
-                    SelectedTasks = legacy.SelectedTasks, ExplicitOptions = legacy.ExplicitOptions
-                };
-                config = new ConfigurationSet { ActiveConfigurationId = migrated.Id, Configurations = [migrated] };
-            } else if (schema is 2 or 3 or 4 || schema == ConfigurationSet.CurrentSchemaVersion) {
+            if (schema is 2 or 3 or 4 || schema == ConfigurationSet.CurrentSchemaVersion) {
                 var active = root.TryGetProperty("ActiveConfigurationId", out var pointer)
                     && pointer.ValueKind == JsonValueKind.String && pointer.TryGetGuid(out var id) ? id : Guid.Empty;
                 var node = JsonNode.Parse(root.GetRawText())!;
@@ -171,14 +163,6 @@ internal sealed class ConfigurationSetStore
                 File.Delete(tempPath);
             }
         }
-    }
-
-    private sealed record LegacyConfig
-    {
-        public int SchemaVersion { get; init; }
-        public IReadOnlyList<string> SelectedTasks { get; init; } = [];
-        public IReadOnlyDictionary<string, JsonElement> ExplicitOptions { get; init; } =
-            new Dictionary<string, JsonElement>(StringComparer.Ordinal);
     }
 
     private static void Validate(ConfigurationSet config, bool requireActive = true)

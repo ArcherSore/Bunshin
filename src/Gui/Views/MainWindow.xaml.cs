@@ -822,7 +822,6 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
     private void LoadProject()
     {
         var configPath = Path.Combine(_applicationDirectory, "config", "configurations.json");
-        LegacyConfigFile.Migrate(configPath);
         if (_onboardingPreferences is null) {
             _onboardingPreferences = new OnboardingPreferences(Path.GetDirectoryName(configPath)!, _logger);
             _onboardingPreferences.CaptureBeforeProjectLoad(configPath);

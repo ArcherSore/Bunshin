@@ -335,19 +335,3 @@ fn writable_cache_cannot_hide_root_permission_failure_before_ready()
     assert!(root.join("old-file").exists());
     fs::remove_dir_all(root).unwrap();
 }
-
-#[test]
-fn install_relaunches_the_launcher_of_the_layout_from_before_the_rename()
-{
-    let root = fixture("layout");
-    fs::remove_file(root.join("cache/updater/payload/Bunshin.exe")).unwrap();
-    fs::remove_file(root.join("cache/updater/payload/update-engine.exe")).unwrap();
-    fs::write(root.join("cache/updater/payload/NarutoAutoGUI.exe"), "new").unwrap();
-    fs::write(root.join("cache/updater/payload/maanop-update-engine.exe"), "new").unwrap();
-    let result = install(&request(&root, 123), |_| Ok(()), |_| Ok(()), |exe| {
-        assert_eq!(exe, root.join("NarutoAutoGUI.exe"));
-        Ok(())
-    }, &mut |_| {});
-    assert_eq!(result["type"], "result", "{result}");
-    fs::remove_dir_all(root).unwrap();
-}

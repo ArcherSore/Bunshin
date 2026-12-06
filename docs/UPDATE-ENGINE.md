@@ -32,7 +32,7 @@ prepare 下载时的来源与回退：
 - Mirror酱 来源在下载开始时按 check 相同的参数和主备域名规则重新请求版本接口，下载此时的最新版本（可能比候选新，progress 与 result 带实际 version 和 notes）；它不高于当前版本时返回 `upToDate`，不下载。
 - 取链接阶段拿不到可用链接（请求失败、超时、业务错误码、版本号或下载字段缺失）：同一次准备改走 GitHub `/releases/tags/{tag}`，`{tag}` 取 Mirror酱 返回的合法版本号，拿不到时沿用候选版本，并在 source 进度与 result 的 reason 中给出原因；GitHub 没有该版本或连不上时报错，错误写明原因和版本。
 - 开始下载后 Mirror酱 返回 4xx（含 408、429，不重试；416 先清下载缓存）：同一次准备改走 GitHub 取同一版本。网络中断、超时和 5xx 按下方重试规则处理后报失败，不换来源，再次准备仍走 Mirror酱 并续传。
-- SHA256 与大小只用当前来源给出的值；换源后按新来源重算候选身份，相同才续传。校验、解压、完整包布局（按实际版本）检查沿用同一流程。下载只允许 HTTPS。
+- SHA256 与大小只用当前来源给出的值；换源后按新来源重算候选身份，相同才续传。校验、解压、Bunshin 完整包布局（入口为 `Bunshin.exe`、`update-engine.exe` 和 `worker/Bunshin.Worker.exe`）检查沿用同一流程。下载只允许 HTTPS。
 releaseUrl 为发布说明页面的展示链接；GUI 可消费没有该字段的 V2 返回，此时在弹窗内查看说明。
 错误统一为 type=error、code、message，退出码 1；成功退出码 0。stdout 不混入诊断，GUI 持续排空 stderr；`logs/updater.log` 与 stderr 只记录来源、阶段、错误码和 libcurl 的固定错误描述（不写入响应 `message` 或原始请求文本）；未知业务码只显示“未知错误 (码)”，不回显响应原文。Engine 的错误文本、stdout、stderr 与日志均不输出 CDK、带参数的请求地址或下载链接。
 check/install 请求写完关闭 stdin。prepare 保持输入打开；固定取消消息为 protocolVersion=1、operation=cancel。

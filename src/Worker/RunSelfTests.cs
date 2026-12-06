@@ -23,7 +23,7 @@ internal static partial class RunSelfTests
         Scenario("P2", VerifyPretaskOnlyAsync),
         Scenario("P3", VerifyPretaskFailureAsync),
         Scenario("P4", VerifyPretaskValidationAsync),
-        Scenario("A9", VerifySnapshotReserveAsync),
+        Scenario("A9", VerifySnapshotReserveAsync, initialize: false),
         Scenario("R1-R4/C2", VerifyProgressionAsync),
         Scenario("F1", VerifyFailureBeforeRunningAsync),
         Scenario("F2", VerifyFailureMidPlanAsync),
@@ -233,16 +233,23 @@ internal static partial class RunSelfTests
             "被拒绝的请求不进入 ledger，修正后同一 runId 应被接受。");
     }
 
-    // The reserve counts the retained Last Run, so a large previous Run can block a plan that fits on its own.
     private static async Task VerifySnapshotReserveAsync(RunHarness harness)
     {
+        harness.ReadinessStatus = RunHarness.Dependencies with { Framework = new(true, new string('x', 700 * 1024), null) };
+        await harness.Host.InitializeAsync(CancellationToken.None);
         var (large, execution) = await StartRunningAsync(harness, 1, pipelineBytes: 900 * 1024);
         execution.Complete(RuntimeExecutionOutcome.Succeeded);
         await TerminalAsync(harness, large.RunId);
+        var (next, second) = await StartRunningAsync(harness, 1, pipelineBytes: 800 * 1024);
+        second.Complete(RuntimeExecutionOutcome.Succeeded);
+        await TerminalAsync(harness, next.RunId);
+
         var revision = (await harness.SnapshotAsync()).StateRevision;
-        Expect(await harness.StartAsync(Request(Plan(1, 800 * 1024))) == "error:invalid_run_plan",
-            "无法满足 Snapshot 终态预留时应拒绝。");
-        Expect((await harness.SnapshotAsync()).StateRevision == revision, "预留不足的拒绝不得提交状态。");
+        var oversized = Request(Plan(1, 980 * 1024));
+        Expect(await harness.StartAsync(oversized) == "error:invalid_run_plan", "真实快照无法预留终态空间时应拒绝。");
+        var result = await harness.QuerySnapshotAsync(oversized.RunId);
+        Expect(result.RunRegistered == false && result.Snapshot.StateRevision == revision
+            && result.Snapshot.LastRun?.RunId == next.RunId, "预留不足时应保留原状态且不登记 Run。");
     }
 
     private static async Task VerifyProgressionAsync(RunHarness harness)

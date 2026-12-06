@@ -277,19 +277,6 @@ internal static partial class WorkerCoordinatorSelfTest
             attempt.Plan, [itemSnapshot], null, null);
     }
 
-    private static async Task WaitForActiveRunAsync(
-        WorkerCoordinator coordinator, Guid runId, CancellationToken cancellationToken)
-    {
-        while (true) {
-            var snapshot = coordinator.Snapshot;
-            if (snapshot.Fresh
-                && snapshot.WorkerSnapshot?.ActiveRun?.RunId == runId) {
-                return;
-            }
-            await Task.Delay(20, cancellationToken);
-        }
-    }
-
     private static WorkerLogEntry CreateEntry(long sequence, string source, string message, DateTime timestampUtc) =>
         new(sequence, timestampUtc, "INFO", source, message, false, null, null, null, null);
 

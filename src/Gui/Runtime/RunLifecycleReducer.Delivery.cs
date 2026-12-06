@@ -23,7 +23,7 @@ internal sealed partial class RunLifecycleReducer
     private void Settle(TrackedRun r, StartConclusion conclusion, Exception? error, string? confirmedStartDetail = null)
     {
         CancelConfirmation(r);
-        r = Conclude(r, conclusion, error);
+        r = Conclude(r, conclusion);
         // A new retry can still receive a foreground error after the Run's proactive slot was used.
         if (r.Notification == NotificationSlot.Open
             || r.Owner is { Source: RunSource.Manual } retry && retry.RetryOf == r.Key && r.NotificationIntent != retry.Id) {

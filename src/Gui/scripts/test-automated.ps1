@@ -21,7 +21,7 @@ if ([string]::IsNullOrWhiteSpace($GuiDll)) {
     )
     $GuiDll = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
     if (-not $GuiDll) {
-        throw "未找到 GUI 构建产物。请先运行 build.ps1 或 dotnet build。"
+        throw "未找到 GUI 构建产物。请先运行 dotnet build，或用 -GuiDll / -WorkerDll 指定产物。"
     }
 }
 
@@ -33,7 +33,7 @@ if ([string]::IsNullOrWhiteSpace($WorkerDll)) {
     )
     $WorkerDll = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
     if (-not $WorkerDll) {
-        throw "未找到 Worker 构建产物。请先运行 build.ps1 或 dotnet build。"
+        throw "未找到 Worker 构建产物。请先运行 dotnet build，或用 -GuiDll / -WorkerDll 指定产物。"
     }
 }
 

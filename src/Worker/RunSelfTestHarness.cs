@@ -36,7 +36,7 @@ internal sealed class RunHarness : IAsyncDisposable
             [], new AgentDefinition("python.exe", [], "C:\\dummy")) { Telemetry = telemetry };
         Host = new WorkerHost(new WorkerArguments(workerId, "test", "C:\\dummy"), manifest,
             Executions.Create,
-            _ => Task.FromResult((Dependencies, ReadinessFailure)),
+            _ => Task.FromResult((ReadinessStatus, ReadinessFailure)),
             options => {
                 if (FrameworkOptionsFailure is not null) {
                     throw FrameworkOptionsFailure;
@@ -97,6 +97,8 @@ internal sealed class RunHarness : IAsyncDisposable
             await _worker.DisposeAsync();
         }
     }
+
+    internal DependencyStatus ReadinessStatus { get; set; } = Dependencies;
 
     internal StructuredReason? ReadinessFailure { get; set; }
 

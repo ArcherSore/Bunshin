@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using Meziantou.Framework.Win32;
 using Gui.Infrastructure;
 using Protocol;
@@ -74,18 +73,6 @@ internal sealed class ChildSessionCredentialStore
         }
         _vault.Write(Target, userName, password);
         _logger.Info("已保存桌面分身的 Windows 登录凭据。");
-        RemoveLegacy();
-    }
-
-    // The password is now saved under the current name, so the copy an older version left behind is dropped.
-    // Failing to drop it is not a failure to save.
-    private void RemoveLegacy()
-    {
-        try {
-            _vault.Delete(AppIdentity.LegacyCredentialTarget);
-        } catch (Exception exception) {
-            _logger.Warn("无法删除旧版本保存的 Windows 登录凭据，可在 Windows 凭据管理器中手动删除。", exception);
-        }
     }
 
     private ChildSessionCredential? Read()
@@ -106,9 +93,6 @@ internal interface ICredentialVault
     (string? UserName, string? Password)? Read(string target);
 
     void Write(string target, string userName, string password);
-
-    // Nothing saved under the target is not an error.
-    void Delete(string target);
 }
 
 internal sealed class WindowsCredentialVault : ICredentialVault
@@ -130,13 +114,4 @@ internal sealed class WindowsCredentialVault : ICredentialVault
     // LocalMachine keeps the credential for this Windows user on this PC across sign-ins, without roaming.
     public void Write(string target, string userName, string password) => CredentialManager.WriteCredential(
         target, userName, password, $"{AppIdentity.Name} 桌面分身自动登录", CredentialPersistence.LocalMachine);
-
-    public void Delete(string target)
-    {
-        try {
-            CredentialManager.DeleteCredential(target);
-        } catch (Win32Exception exception) when (exception.NativeErrorCode == 1168) {
-            // ERROR_NOT_FOUND
-        }
-    }
 }

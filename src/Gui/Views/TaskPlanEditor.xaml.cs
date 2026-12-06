@@ -132,8 +132,7 @@ public sealed partial class TaskPlanEditor : System.Windows.Controls.UserControl
             SetTaskShelfExpanded(false);
         }
         ConfigurationLockBadge.Visibility = reason is not null ? Visibility.Visible : Visibility.Collapsed;
-        var message = reason == LockReason.RunActive
-            ? "任务运行中，配置已锁定" : "运行环境处理中，配置暂时锁定";
+        var message = RuntimeControls.LockMessage(reason);
         ConfigurationLockBadge.ToolTip = message;
         AutomationProperties.SetName(ConfigurationLockBadge, message);
     }
@@ -702,10 +701,7 @@ public sealed partial class TaskPlanEditor : System.Windows.Controls.UserControl
         // The enclosing task list owns scrolling.
         viewer.PreviewMouseWheel += (_, e) => {
             if (viewer.Parent is UIElement parent) {
-                e.Handled = true;
-                parent.RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) {
-                    RoutedEvent = MouseWheelEvent
-                });
+                MarkdownDocument.ForwardWheel(parent, e);
             }
         };
         return viewer;

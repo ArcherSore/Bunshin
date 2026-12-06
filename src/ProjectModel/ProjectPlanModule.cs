@@ -64,7 +64,6 @@ public sealed partial class ProjectPlanModule
     public ProjectTelemetry? Telemetry => _project.Telemetry;
     public string? MirrorChyanRid => _project.MirrorChyanRid;
     public bool HasMirrorChyanRid => _project.MirrorChyanRid is not null;
-    public bool MirrorChyanMultiplatform => _project.MirrorChyanMultiplatform;
     // Throws when the icon lies outside the project directory; whether it is an image is known only when shown.
     public string? ResolveIconPath() =>
         _project.Icon is { } icon ? ProjectContent.ResolvePath(_project.ProjectRoot, icon) : null;
@@ -368,20 +367,16 @@ public sealed partial class ProjectPlanModule
         IReadOnlyList<(PlanItemKind Kind, string Name)>? tail = null)
     {
         var config = ExecutionConfiguration(FindConfiguration(configurationId));
-        ValidateActiveConfiguration(config);
-        if (config.SelectedTasks.Count == 0 && !SelectedPretaskDefinitions(config).Any()) {
+        var passwords = new HashSet<string>(StringComparer.Ordinal);
+        var (resolvedItems, resolvedPretasks) = ResolveConfiguration(config, passwords);
+        if (resolvedItems.Length == 0 && resolvedPretasks.Count == 0) {
             throw new InvalidOperationException("请先勾选要执行的任务或前置任务。");
         }
         RequireRunnableOptions(config, inputErrors);
 
-        var passwords = new HashSet<string>(StringComparer.Ordinal);
-        var resolvedItems = config.SelectedTasks.Select(taskName => {
-            var task = FindTask(taskName);
-            return (Task: task, Resolved: ProjectOptionResolver.Resolve(_project, task, config, passwords));
-        }).ToArray();
         var createdAtUtc = DateTime.UtcNow;
         var pretaskItems = SelectedPretaskDefinitions(config).Select(item => {
-            var (values, argument) = ProjectOptionResolver.ResolvePretask(_project, item, config, passwords);
+            var (values, argument) = resolvedPretasks[item.Name];
             var arguments = item.Arguments.ToList();
             if (item.Options.Count != 0) {
                 arguments.Add(JsonSerializer.Serialize(argument, ProtocolJson.Options));
@@ -460,20 +455,25 @@ public sealed partial class ProjectPlanModule
     }
 
     // Only what a Run would execute is checked, so a disabled item never blocks edits or Start.
-    private void ValidateActiveConfiguration(TaskConfiguration config)
+    private void ValidateActiveConfiguration(TaskConfiguration config) =>
+        ResolveConfiguration(ExecutionConfiguration(config));
+
+    private ((TaskDefinition Task, ResolvedProjectOptions Resolved)[] Tasks,
+        Dictionary<string, (JsonElement Values, JsonElement Argument)> Pretasks) ResolveConfiguration(
+        TaskConfiguration config, ISet<string>? passwords = null)
     {
-        config = ExecutionConfiguration(config);
         ValidateSelectedTasks(config);
-        foreach (var taskName in config.SelectedTasks) {
-            _ = ProjectOptionResolver.Resolve(_project, FindTask(taskName), config);
-        }
+        var tasks = config.SelectedTasks.Select(FindTask)
+            .Select(task => (task, ProjectOptionResolver.Resolve(_project, task, config, passwords))).ToArray();
+        var pretasks = new Dictionary<string, (JsonElement, JsonElement)>(StringComparer.Ordinal);
         foreach (var name in config.SelectedPretasks) {
             var pretask = _project.Pretasks.SingleOrDefault(item => item.Name == name)
                 ?? throw new InvalidDataException($"任务配置选择的 pretask 不再存在：{name}。");
             if (pretask.Applicable) {
-                _ = ProjectOptionResolver.ResolvePretask(_project, pretask, config);
+                pretasks.Add(name, ProjectOptionResolver.ResolvePretask(_project, pretask, config, passwords));
             }
         }
+        return (tasks, pretasks);
     }
 
     // Only enabled MaaTasks resolve typed pipeline inputs, including active children and global options.

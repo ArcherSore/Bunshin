@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using Protocol;
 
 namespace Gui.ChildSession;
 
@@ -16,11 +15,6 @@ internal sealed class CredentialVaultFallback(ICredentialVault direct, Action<Ac
         return true;
     });
 
-    public void Delete(string target) => Execute(target, () => {
-        direct.Delete(target);
-        return true;
-    });
-
     private T Execute<T>(string target, Func<T> operation)
     {
         try {
@@ -34,6 +28,5 @@ internal sealed class CredentialVaultFallback(ICredentialVault direct, Action<Ac
     }
 
     private static bool IsChildSessionTarget(string target) =>
-        string.Equals(target, ChildSessionCredentialStore.Target, StringComparison.OrdinalIgnoreCase)
-        || string.Equals(target, AppIdentity.LegacyCredentialTarget, StringComparison.OrdinalIgnoreCase);
+        string.Equals(target, ChildSessionCredentialStore.Target, StringComparison.OrdinalIgnoreCase);
 }
