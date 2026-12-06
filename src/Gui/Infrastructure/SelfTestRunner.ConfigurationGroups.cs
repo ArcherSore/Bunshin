@@ -359,8 +359,14 @@ internal static partial class SelfTestRunner
             && project.Configurations.Single(item => item.Id == copy).Name == "配置 2 副本",
             "组内配置的副本应紧跟原配置并属于同一组。");
         var loose = project.CreateConfiguration();
+        var tail = project.CreateConfiguration();
         var looseCopy = project.DuplicateConfiguration(loose);
-        Require(project.ConfigurationGroups.All(g => !g.MemberIds.Contains(looseCopy)), "未分组配置的副本仍是未分组。");
+        project = Open();
+        Require(project.ConfigurationGroups.All(g => !g.MemberIds.Contains(looseCopy))
+            && project.Configurations.Select(item => item.Id).SkipWhile(id => id != loose).Take(3)
+                .SequenceEqual([loose, looseCopy, tail]),
+            "未分组配置的副本仍是未分组，并紧跟原配置。");
+        project.DeleteConfiguration(tail);
 
         // The configurations list keeps the order of the ungrouped section, so the sidebar and same-minute schedules
         // read it from the Configuration Set.

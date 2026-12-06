@@ -434,7 +434,10 @@ public sealed partial class ProjectPlanModule
         }).ToArray();
         SaveConfig(_config with {
             ActiveConfigurationId = configuration.Id,
-            Configurations = _config.Configurations.Append(configuration).ToArray(),
+            Configurations = after is { } source
+                ? _config.Configurations.SelectMany(item => item.Id == source ? [item, configuration] : new[] { item })
+                    .ToArray()
+                : _config.Configurations.Append(configuration).ToArray(),
             ConfigurationGroups = groups
         });
         return configuration.Id;
