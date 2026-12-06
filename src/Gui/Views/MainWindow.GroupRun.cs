@@ -22,28 +22,27 @@ public partial class MainWindow
     private static string GroupLabel(GroupRunMode mode) => mode == GroupRunMode.Manual ? "配置组" : ScheduleLabel;
 
     // Called on the GUI dispatcher. Returns once the first member is submitted or the group could not start, as
-    // TryStartScheduledRunAsync does; the remaining members follow. A busy environment is reported, not queued.
+    // TryStartScheduledRunAsync does; the remaining members follow. A busy environment is reported, not queued; a
+    // forced scheduled start counts down before it replaces what runs.
     internal async Task<ScheduledRunResult> TryStartGroupRunAsync(Guid groupId, GroupRunMode mode,
         string? policyTime = null)
     {
         var project = _projectPlan!;
         var group = project.ConfigurationGroups.Single(g => g.Id == groupId);
         ImmutableArray<Guid> members = [.. group.RunMembers(project.Configurations)];
-        if (members.IsEmpty) return new(ScheduledRunDisposition.Invalid, Reason: "组内没有参与运行的配置");
+        var scheduled = mode == GroupRunMode.Scheduled;
+        if (members.IsEmpty) {
+            if (scheduled) ReportScheduledSkip(group.Name, NoRunMembersReason);
+            return new(ScheduledRunDisposition.Invalid, Reason: NoRunMembersReason);
+        }
         var start = new GroupRunState(Guid.NewGuid(), groupId, group.Name, mode, members, 0);
-        var exitGeneration = _exitGeneration;
-        var previous = _lifecycle.ReadOrchestration().Scheduled;
-        ScheduledRunResult? result = null;
-        if (!StartsYield) {
-            await _environment.TryRunExclusiveAsync(async () =>
-                result = await StartGroupInGateAsync(start, previous, exitGeneration, policyTime));
-        }
-        result ??= new(ScheduledRunDisposition.Busy, Reason: ScheduledStartClosing(exitGeneration)
-            ? "应用正在退出" : "正在运行其他任务");
-        if (mode == GroupRunMode.Manual && result.Disposition == ScheduledRunDisposition.Busy) {
-            AddActivityEntry(new(_scheduleClock.GetLocalNow(), LogLevel.Info, $"跳过运行整组：{result.Reason}"));
-        }
-        return result;
+        var force = scheduled && _settings.ForceScheduledStart.Value;
+        return await TryStartScheduledAsync(() => start.Name, force,
+            scheduled ? ReportScheduledSkip : (_, reason) =>
+                AddActivityEntry(new(_scheduleClock.GetLocalNow(), LogLevel.Info, $"跳过运行整组：{reason}")),
+            _ => null,
+            (_, countdownElapsed, previous, exitGeneration) =>
+                StartGroupInGateAsync(start, previous, exitGeneration, policyTime, force, countdownElapsed));
     }
 
     // Stopping ends the group at once, whatever its member is doing. A member that has been submitted is stopped as
@@ -72,11 +71,12 @@ public partial class MainWindow
     }
 
     private async Task<ScheduledRunResult> StartGroupInGateAsync(GroupRunState start, ScheduledSettlement? previous,
-        int exitGeneration, string? policyTime)
+        int exitGeneration, string? policyTime, bool force, bool countdownElapsed)
     {
-        var admission = await AdmitInGateAsync(start.Name, force: false, previous, exitGeneration,
+        var admission = await AdmitInGateAsync(start.Name, force, previous, exitGeneration,
             () => (null, start.Name));
         if (admission.Refused is { } refused) return refused;
+        if (force && ForcedReplacement(admission, countdownElapsed) is { } notYet) return notYet;
         _lifecycle.SetGroup(start);
         // Once admitted, the group owns the opportunity whatever becomes of its members.
         var first = await DriveGroupAsync(start.RunId, null,

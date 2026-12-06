@@ -59,34 +59,49 @@ public partial class MainWindow
     }
 
     // Called on the GUI dispatcher. Invalid leaves the opportunity to the next candidate.
-    internal async Task<ScheduledRunResult> TryStartScheduledRunAsync(Guid configurationId, string? policyTime = null)
+    internal Task<ScheduledRunResult> TryStartScheduledRunAsync(Guid configurationId, string? policyTime = null)
     {
-        var name = ConfigurationName(configurationId) ?? configurationId.ToString();
-        ScheduledRunResult? result = null;
         var force = _settings.ForceScheduledStart.Value;
+        // A configuration deleted in the meantime keeps the name it was last known by.
+        var known = configurationId.ToString();
+        return TryStartScheduledAsync(() => known = ConfigurationName(configurationId) ?? known, force,
+            ReportScheduledSkip,
+            name => ValidateScheduledStart(_projectPlan, configurationId, name, out _),
+            (name, countdownElapsed, previous, exitGeneration) => StartScheduledRunInGateAsync(configurationId, name,
+                policyTime, force, countdownElapsed, previous, exitGeneration));
+    }
+
+    // The start of a configuration or a whole group: a busy environment is skipped, and a forced start counts down
+    // before it replaces a running task. validate runs before the countdown; startInGate runs inside the gate.
+    private async Task<ScheduledRunResult> TryStartScheduledAsync(Func<string> currentName, bool force,
+        Action<string, string> reportSkip, Func<string, ScheduledRunResult?> validate,
+        Func<string, bool, ScheduledSettlement?, int, Task<ScheduledRunResult>> startInGate)
+    {
+        var name = currentName();
+        ScheduledRunResult? result = null;
         var view = _lifecycle.ReadOrchestration();
         if (ScheduledPriorityBlocker(view) is { } priorityReason) {
-            ReportScheduledSkip(name, priorityReason);
+            reportSkip(name, priorityReason);
             return new(ScheduledRunDisposition.Busy, Reason: priorityReason);
         }
         if (_environment.EndUnconfirmed) {
             const string reason = "运行环境状态未知";
-            ReportScheduledSkip(name, reason);
+            reportSkip(name, reason);
             return new(ScheduledRunDisposition.Busy, Reason: reason);
         }
         var exitGeneration = _exitGeneration;
         var dueMinute = CurrentScheduleMinute();
         async Task StartInGateAsync(bool countdownElapsed)
         {
-            result = await StartScheduledRunInGateAsync(configurationId, name, policyTime, force, countdownElapsed,
-                view.Scheduled, exitGeneration);
+            result = await startInGate(name, countdownElapsed, view.Scheduled, exitGeneration);
         }
         if (force && !ScheduledStartClosing(exitGeneration)) {
             _forcedStartsInProgress++;
             try {
-                if (_workerCoordinator.Snapshot is { NoLiveAdmission: false, WorkerSnapshot.ActiveRun: not null }) {
-                    result = ValidateScheduledStart(_projectPlan, configurationId, name, out _)
-                        ?? new(ScheduledRunDisposition.CountdownRequired);
+                // A group between members has no Active Run, but replacing it still stops a task.
+                if (_workerCoordinator.Snapshot is { NoLiveAdmission: false, WorkerSnapshot.ActiveRun: not null }
+                    || _lifecycle.Orchestration.Group != null) {
+                    result = validate(name) ?? new(ScheduledRunDisposition.CountdownRequired);
                 } else {
                     await _environment.RunExclusiveAsync(() => StartInGateAsync(false));
                 }
@@ -96,14 +111,14 @@ public partial class MainWindow
                     } else if (CurrentScheduleMinute() != dueMinute) {
                         result = new(ScheduledRunDisposition.Busy, Reason: "当前时间已离开本次定时的分钟");
                     } else if (!ScheduledStartClosing(exitGeneration)) {
-                        name = ConfigurationName(configurationId) ?? name;
+                        name = currentName();
                         if (await WaitForForcedScheduledStartAsync(name, exitGeneration)) {
                             await _environment.RunExclusiveAsync(() => StartInGateAsync(true));
                             if (result is { Disposition: ScheduledRunDisposition.Busy, Reason: { } reason }) {
-                                ReportScheduledSkip(name, reason);
+                                reportSkip(name, reason);
                             }
                         }
-                        // Once announced, even a cancelled or subsequently invalid configuration owns the minute.
+                        // Once announced, even a cancelled or subsequently invalid start owns the minute.
                         result = new(ScheduledRunDisposition.Admitted, result.RunId, result.Reason);
                     } else {
                         result = new(ScheduledRunDisposition.Busy, Reason: "应用正在退出");
@@ -122,7 +137,7 @@ public partial class MainWindow
         result ??= new(ScheduledRunDisposition.Busy, Reason: ScheduledStartClosing(exitGeneration)
             ? "应用正在退出" : "正在运行其他任务");
         if (result.Disposition == ScheduledRunDisposition.Busy) {
-            ReportScheduledSkip(name, result.Reason!);
+            reportSkip(name, result.Reason!);
         }
         return result;
     }
@@ -205,18 +220,7 @@ public partial class MainWindow
         });
         if (admission.Refused is { } refused) return refused;
         name = admission.Name;
-        var current = admission.Current;
-        var active = current.NoLiveAdmission ? null : current.WorkerSnapshot?.ActiveRun;
-        // An ordered read can fail on disconnect. The outstanding start may still be running.
-        var atRisk = active?.RunId ?? admission.PendingStart;
-        if (force) {
-            if (!countdownElapsed && atRisk.HasValue) {
-                return new(ScheduledRunDisposition.CountdownRequired);
-            }
-            if (!countdownElapsed && admission.HadSession && current.LiveAdmissionWithoutFreshSnapshot) {
-                return new(ScheduledRunDisposition.Busy, Reason: "尚未确认当前任务状态");
-            }
-        }
+        if (force && ForcedReplacement(admission, countdownElapsed) is { } notYet) return notYet;
         if (ScheduledPriorityBlocker(_lifecycle.ReadOrchestration()) is { } beforeReplacement)
             return new(ScheduledRunDisposition.Busy, Reason: beforeReplacement);
         var changed = await ChangeOverAsync(project!, configurationId, name, attempt!, admission.HadSession,
@@ -294,6 +298,24 @@ public partial class MainWindow
             (current, pendingStart) = _environment.ReadRunObservation();
         }
         return new(null, name, hadSession, current, pendingStart);
+    }
+
+    // The one place a forced start decides to replace what runs: a task at risk needs the countdown first. Once it
+    // goes ahead, a group run ends here, before the change-over stops its member.
+    private ScheduledRunResult? ForcedReplacement(GateAdmission admission, bool countdownElapsed)
+    {
+        var current = admission.Current;
+        var active = current.NoLiveAdmission ? null : current.WorkerSnapshot?.ActiveRun;
+        // An ordered read can fail on disconnect. The outstanding start may still be running.
+        var atRisk = active?.RunId ?? admission.PendingStart;
+        if (!countdownElapsed && atRisk.HasValue) {
+            return new(ScheduledRunDisposition.CountdownRequired);
+        }
+        if (!countdownElapsed && admission.HadSession && current.LiveAdmissionWithoutFreshSnapshot) {
+            return new(ScheduledRunDisposition.Busy, Reason: "尚未确认当前任务状态");
+        }
+        if (_lifecycle.Orchestration.Group is { } group) EndGroupRun(group, "已中止");
+        return null;
     }
 
     private sealed record ChangeOverResult(ScheduledRunResult Result, bool OldSessionUnconfirmed);

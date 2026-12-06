@@ -8,9 +8,8 @@ public partial class MainWindow
     private IReadOnlyList<ScheduleTarget> ScheduleTargets(ProjectPlanModule project) =>
         ScheduleTarget.InSidebarOrder(project.ConfigurationGroups, SidebarConfigurations(project));
 
-    // A group without a member to run never wins its minute. #239 adds the take-part flag; from then on only members
-    // that take part count here.
-    private static bool GroupCanRun(ConfigurationGroup group) => group.MemberIds.Count != 0;
+    // A group without a member to run never wins its minute; the schedule page and the scheduled start say so alike.
+    internal const string NoRunMembersReason = "组里没有参与运行的配置";
 
     // The schedule page predicts a configuration that cannot run with the same check a scheduled start uses.
     private string? ScheduleInvalidReason(Guid targetId)
@@ -19,7 +18,7 @@ public partial class MainWindow
             return "项目未加载";
         }
         if (project.ConfigurationGroups.SingleOrDefault(g => g.Id == targetId) is { } group) {
-            return GroupCanRun(group) ? null : "组里没有参与运行的配置";
+            return group.RunMembers(project.Configurations).Any() ? null : NoRunMembersReason;
         }
         try {
             CreateConfigurationAttempt(project, targetId);
