@@ -569,15 +569,16 @@ public partial class MainWindow
     }
 
     // Matches MFAAvalonia's UpdateCdkExpireDisplay rules (days / hours / >=2m minutes / <2m seconds / expired).
+    // A 7001 result is already shown as the CDK warning, so the row hides instead of repeating it.
     internal static (bool Visible, string Text, SettingsValueTone Tone, TimeSpan? NextRefresh) FormatCdkExpiry(
         DateTimeOffset? expiresAtUtc, bool expired, DateTimeOffset nowUtc)
     {
-        if (!expired && expiresAtUtc is null) {
+        if (expired || expiresAtUtc is not { } expiresAt) {
             return (false, "", SettingsValueTone.Muted, null);
         }
-        var delta = (expiresAtUtc ?? nowUtc) - nowUtc;
+        var delta = expiresAt - nowUtc;
         var remaining = (long)Math.Floor(delta.TotalSeconds);
-        if (expired || remaining <= 0) {
+        if (remaining <= 0) {
             return (true, "CDK 已过期，请续费后重试", SettingsValueTone.Error, null);
         }
         var (unitSeconds, unit, tone) = remaining switch {
