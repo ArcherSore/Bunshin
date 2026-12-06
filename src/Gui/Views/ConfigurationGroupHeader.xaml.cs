@@ -10,13 +10,10 @@ public partial class ConfigurationGroupHeader : System.Windows.Controls.UserCont
     public ConfigurationGroupHeader()
     {
         InitializeComponent();
-        // A mouse press acts without taking focus, so the actions and the focus ring leave with the pointer;
-        // Tab still reaches every button.
-        foreach (var button in new[] { ToggleButton, RunButton, AddButton }) {
-            button.PreviewMouseLeftButtonDown += (_, _) => button.Focusable = button.IsKeyboardFocused;
-            button.AddHandler(MouseLeftButtonDownEvent, new MouseButtonEventHandler((_, _) => button.Focusable = true),
-                handledEventsToo: true);
-        }
+        HeaderContent.GotKeyboardFocus += (_, _) =>
+            HeaderContent.Tag = InputManager.Current.MostRecentInputDevice is KeyboardDevice;
+        // Clicking the already-focused button doesn't raise GotKeyboardFocus again.
+        HeaderContent.PreviewMouseDown += (_, _) => HeaderContent.Tag = false;
     }
 
     internal Guid Id { get; init; }

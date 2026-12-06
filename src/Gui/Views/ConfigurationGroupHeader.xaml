@@ -4,7 +4,7 @@
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
              Height="32" Margin="0,8,0,2">
     <UserControl.Resources>
-        <!-- Run and Add: hidden until the header is hovered or focused. -->
+        <!-- Run and Add appear on hover or keyboard navigation. -->
         <Style x:Key="ActionButtonStyle" TargetType="Button">
             <Setter Property="Opacity" Value="0" />
             <Setter Property="Foreground" Value="{DynamicResource Brush.Text.Muted}" />
@@ -31,9 +31,13 @@
                 <DataTrigger Binding="{Binding IsMouseOver, ElementName=HeaderContent}" Value="True">
                     <Setter Property="Opacity" Value="1" />
                 </DataTrigger>
-                <DataTrigger Binding="{Binding IsKeyboardFocusWithin, ElementName=HeaderContent}" Value="True">
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IsKeyboardFocusWithin, ElementName=HeaderContent}" Value="True" />
+                        <Condition Binding="{Binding Tag, ElementName=HeaderContent}" Value="True" />
+                    </MultiDataTrigger.Conditions>
                     <Setter Property="Opacity" Value="1" />
-                </DataTrigger>
+                </MultiDataTrigger>
             </Style.Triggers>
         </Style>
     </UserControl.Resources>
@@ -123,10 +127,7 @@
                             <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
                                 <Setter Property="Visibility" Value="Visible" />
                             </DataTrigger>
-                            <DataTrigger Binding="{Binding IsMouseOver, ElementName=HeaderContent}" Value="True">
-                                <Setter Property="Visibility" Value="Collapsed" />
-                            </DataTrigger>
-                            <DataTrigger Binding="{Binding IsKeyboardFocusWithin, ElementName=HeaderContent}" Value="True">
+                            <DataTrigger Binding="{Binding Opacity, ElementName=RunButton}" Value="1">
                                 <Setter Property="Visibility" Value="Collapsed" />
                             </DataTrigger>
                         </Style.Triggers>

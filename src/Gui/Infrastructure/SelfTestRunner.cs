@@ -186,7 +186,7 @@ internal static partial class SelfTestRunner
         new(Group.Project, nameof(VerifyInvalidConfigurationIsolation),
             c => VerifyInvalidConfigurationIsolation(c.Directory, c.Project)),
         new(Group.Project, nameof(VerifyConfigurationSidebar),
-            c => VerifyConfigurationSidebar(c.Logger, c.Directory, c.Project)),
+            c => VerifyConfigurationSidebar(c.Logger, c.Directory, c.Project), RequiresFocus: true),
         new(Group.Project, nameof(VerifySidebarConfigurationOrder), c => VerifySidebarConfigurationOrder(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyConfigurationHeader), c => VerifyConfigurationHeader(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyBlankParameterLabels), c => VerifyBlankParameterLabels(c.Logger, c.Directory)),

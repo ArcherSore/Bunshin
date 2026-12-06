@@ -72,6 +72,7 @@ internal static partial class SelfTestRunner
 
     private static void VerifyConfigurationSidebar(AppLogger logger, string testDirectory, string projectDirectory)
     {
+        WithRuntimeControlWindow(logger, Path.Combine(testDirectory, "sidebar-focus"), CheckSidebarGroupFocus);
         var path = Path.Combine(testDirectory, "sidebar.json");
         var project = ProjectPlanModule.Open(projectDirectory, path);
         var preferences = Path.Combine(testDirectory, "sidebar-preferences");

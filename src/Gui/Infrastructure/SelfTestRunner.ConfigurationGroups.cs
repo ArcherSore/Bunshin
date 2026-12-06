@@ -49,13 +49,6 @@ internal static partial class SelfTestRunner
         Press(header.NameEditor, Key.Escape);
         Require(project.ConfigurationGroups.Single().Name == "早班" && header.NameEditor.Visibility == Visibility.Collapsed,
             "Enter 保存的新组名应在取消下一次编辑后保留。");
-        // Without a shown window only the focus scope records focus, so it is cleared before the press.
-        FocusManager.SetFocusedElement(FocusManager.GetFocusScope(header), null);
-        foreach (var routed in new[] { UIElement.PreviewMouseLeftButtonDownEvent, UIElement.MouseLeftButtonDownEvent,
-            UIElement.PreviewMouseLeftButtonUpEvent }) {
-            header.ToggleButton.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = routed });
-        }
-        Require(!header.ToggleButton.IsFocused, "鼠标点击组标题不应留下焦点，悬停按钮和焦点框随鼠标离开消失。");
 
         RailItem SelectButton(Guid id) => ConfigurationRows(window).Single(row => row.Id == id).SelectButton;
         ContextMenu OpenMenu(Guid id)
@@ -138,6 +131,69 @@ internal static partial class SelfTestRunner
         menu.IsOpen = false;
         Require(ConfigurationRows(window).First().Id == active, "移入折叠组应展开并显示成员。");
         ClickConfigurationButton(header.ToggleButton);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint SendMessageW(nint hwnd, int message, nint wParam, nint lParam);
+
+    private static void CheckSidebarGroupFocus(MainWindow window)
+    {
+        var project = ProjectOf(window);
+        project.CreateConfigurationGroup();
+        SetExpandedTask(window, "RealTask");
+        InvokeEditor(window, "RenderTaskPlan");
+        window.Sidebar.IsCollapsed = false;
+        window.UpdateLayout();
+        var header = window.Sidebar.ConfigurationList.Rows.Children.OfType<ConfigurationGroupHeader>().Single();
+        var source = (HwndSource)PresentationSource.FromVisual(window)!;
+        const int mouseMove = 0x0200, mouseDown = 0x0201, mouseUp = 0x0202, mouseLeave = 0x02A3;
+        const int keyDown = 0x0100, keyUp = 0x0101;
+        void Press(Key key)
+        {
+            var vk = KeyInterop.VirtualKeyFromKey(key);
+            SendMessageW(source.Handle, keyDown, vk, 0);
+            SendMessageW(source.Handle, keyUp, vk, 0);
+        }
+
+        // Direct mouse input to the off-screen window without moving the desktop pointer.
+        void ClickAndLeave(System.Windows.Controls.Button button)
+        {
+            var center = new System.Windows.Point(button.ActualWidth / 2, button.ActualHeight / 2);
+            var pixel = source.CompositionTarget.TransformToDevice.Transform(button.TranslatePoint(center, window));
+            var location = ((int)pixel.Y << 16) | (int)pixel.X;
+            button.CaptureMouse();
+            SendMessageW(source.Handle, mouseMove, 0, location);
+            Require(header.IsMouseOver && header.RunButton.Opacity == 1 && header.AddButton.Opacity == 1,
+                "悬停组标题应显示运行和新建按钮。");
+            SendMessageW(source.Handle, mouseDown, 1, location);
+            SendMessageW(source.Handle, mouseUp, 0, location);
+            button.ReleaseMouseCapture();
+            SendMessageW(source.Handle, mouseLeave, 0, 0);
+        }
+
+        window.Activate();
+        RequireFocus(ConfigurationRows(window).Single().SelectButton.Focus(), "点击组标题前应能聚焦组外的配置。");
+        ClickAndLeave(header.ToggleButton);
+        RequireFocus(header.ToggleButton.IsKeyboardFocused, "鼠标点击组标题应将键盘焦点从配置行移到组标题。");
+        Require(!header.IsMouseOver && header.RunButton.Opacity == 0 && header.AddButton.Opacity == 0,
+            "鼠标移开后组标题应保留焦点并隐藏两个操作按钮。");
+        Press(Key.F2);
+        PumpUntilFocus(() => header.NameEditor.IsKeyboardFocused, "点击组标题后按 F2 应编辑组名。");
+        Press(Key.Escape);
+
+        var server = ConfigurationDescendants(window.TaskPlanEditor).OfType<System.Windows.Controls.TextBox>()
+            .Single(input => System.Windows.Automation.AutomationProperties.GetName(input) == "Server range · Server");
+        RequireFocus(server.Focus(), "应能聚焦任务选项输入框。");
+        var saved = server.Text;
+        server.Text = "978-,";
+        ClickAndLeave(header.AddButton);
+        RequireFocus(server.IsKeyboardFocused, "非法选项应阻止点击组内新建按钮并保留输入焦点。");
+        Press(Key.Escape);
+        Require(server.Text == saved, "Esc 应恢复有效的选项值。");
+        ClickAndLeave(header.ToggleButton);
+        Press(Key.Tab);
+        RequireFocus(header.AddButton.IsKeyboardFocused, "点击被拦截后，从空组标题按 Tab 仍应能到达新建按钮。");
+        Require(header.AddButton.Opacity == 1 && header.RunButton.Opacity == 1, "键盘导航进入组标题应显示两个操作按钮。");
     }
 
     // The window is never shown, so the list is laid out by hand and positions are read in the list's own coordinates.
