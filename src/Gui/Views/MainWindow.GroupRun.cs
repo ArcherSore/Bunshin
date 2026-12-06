@@ -40,7 +40,10 @@ public partial class MainWindow
         return await TryStartScheduledAsync(() => start.Name, force,
             scheduled ? ReportScheduledSkip : (_, reason) =>
                 AddActivityEntry(new(_scheduleClock.GetLocalNow(), LogLevel.Info, $"跳过运行整组：{reason}")),
-            _ => null,
+            // Replacing what runs is destructive, so a group none of whose members can run reports them and stays out.
+            name => members.Any(id => ScheduleInvalidReason(id) is null) ? null : members
+                .Select(id => ValidateScheduledStart(_projectPlan, id, ConfigurationName(id) ?? id.ToString(), out _))
+                .ToArray()[^1],
             (_, countdownElapsed, previous, exitGeneration) =>
                 StartGroupInGateAsync(start, previous, exitGeneration, policyTime, force, countdownElapsed));
     }

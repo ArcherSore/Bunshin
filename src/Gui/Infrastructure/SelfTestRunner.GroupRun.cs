@@ -412,6 +412,35 @@ internal static partial class SelfTestRunner
                     "倒计时结束后到点的组应顶替正在运行的任务。");
             }, clock: clock, force: true);
         }
+
+        VerifyForcedGroupWithoutRunnableMembers(logger, directory);
+    }
+
+    // A forced group none of whose members can run is skipped without a countdown and leaves the running group alone.
+    private static void VerifyForcedGroupWithoutRunnableMembers(AppLogger logger, string directory)
+    {
+        var clock = new ScheduleTestClock();
+        WithGroupRun(logger, Path.Combine(directory, "forced-unrunnable"), f => {
+            f.Window.Hide();
+            var x = AddLoose(f);
+            var other = f.Project.CreateConfigurationGroup(x);
+            f.Project.RenameConfigurationGroup(other, "小号组");
+            var task = f.Project.SelectedTaskNames.First();
+            foreach (var member in new[] { f.C, f.A }) {
+                f.Project.ActivateConfiguration(member);
+                f.Project.RemoveItem(PlanItemKind.MaaTask, task);
+            }
+            Schedule(f, f.Group, 0);
+            _ = f.Window.TryStartGroupRunAsync(other, GroupRunMode.Scheduled);
+            AcceptGroupMember(f, 0);
+            var countdowns = Countdowns(f);
+            clock.Advance(TimeSpan.FromMinutes(1));
+            _ = f.Window.CheckScheduledRunsAsync();
+            PumpUntil(() => f.Activity.Any(line => line.StartsWith("「丙」未能启动")), "成员都无法运行的组到点应报告原因。");
+            Require(countdowns.Count == 0 && f.Window.CurrentGroupRun?.GroupId == other && f.Prepared.SequenceEqual([x])
+                && f.Activity.Any(line => line.StartsWith("「甲」未能启动")),
+                "成员都无法运行的组不应倒计时，也不应中止正在运行的组。");
+        }, clock: clock, force: true);
     }
 
     // 戊: an ungrouped configuration that can run. 甲 stays active.
@@ -439,11 +468,14 @@ internal static partial class SelfTestRunner
         return countdowns;
     }
 
-    // Lets the countdown run out and answers the forced start's stop of the running member.
+    // Lets the countdown run out and answers the forced start's stop of the running member. The forced start may
+    // first confirm the member's start with an ordered snapshot read, answered from the running snapshot.
     private static void ReplaceMember(GroupRunFixture f, GroupMember member, ScheduleTestClock clock)
     {
+        var running = f.Coordinator.Snapshot.WorkerSnapshot;
         var stopped = Task.Run(async () => {
-            var stop = await WorkerCoordinatorSelfTest.ReadRequestAsync(member.Pipe, ProtocolOperations.RunStop, f.Token);
+            var stop = await WorkerCoordinatorSelfTest.ReadRequestAsync(member.Pipe, ProtocolOperations.RunStop, f.Token,
+                running);
             await member.Pipe.WriteAsync(WireEnvelope.Response(stop.Operation, stop.RequestId!.Value,
                 new RunStopResponse("stop_requested")), f.Token);
         });
