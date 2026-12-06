@@ -801,7 +801,7 @@ internal static partial class SelfTestRunner
             RequireThemeBrush(FindExpiryText(view)!.Foreground, System.Windows.Application.Current.Resources,
                 "Brush.Error.Foreground", "倒计时归零后的到期时间");
 
-            // 7001 without timestamp shows expired (red) AND warning on both update-available (GitHub download works) and up-to-date.
+            // 7001 without timestamp shows only the CDK warning (expiry row hidden) on both update-available (GitHub download works) and up-to-date.
             var dialogMessage = Named<TextBlock>(window.UpdateDialog, "ResultMessage");
             var dialogDownload = Named<WpfButton>(window.UpdateDialog, "DownloadUpdateButton");
             nextCheck = new TaskCompletionSource<EngineCheckResult>();
@@ -813,12 +813,10 @@ internal static partial class SelfTestRunner
                 CdkExpiresAtUtc: null,
                 CdkExpired: true));
             PumpUntil(() => expiredWithUpdate.IsCompleted
-                && FindExpiryText(view) is { IsVisible: true, Text: "CDK 已过期，请续费后重试" }
+                && FindExpiryText(view) is not { IsVisible: true }
                 && dialogDownload.IsVisible && dialogDownload.IsEnabled,
-                "7001 无时间戳也应显示过期，且有更新时仍可从 GitHub 下载。");
+                "7001 时只在 CDK 下方提示过期、隐藏到期时间行，且有更新时仍可从 GitHub 下载。");
             expiredWithUpdate.GetAwaiter().GetResult();
-            RequireThemeBrush(FindExpiryText(view)!.Foreground, System.Windows.Application.Current.Resources,
-                "Brush.Error.Foreground", "7001 过期");
             Require(dialogMessage.Text.Contains("CDK 已过期，请续费或更换 CDK", StringComparison.Ordinal)
                 && cdkStatus.Text == "CDK 已过期，请续费或更换 CDK",
                 "有更新时应在更新弹窗和设置页展示 CDK 错误提示。");
