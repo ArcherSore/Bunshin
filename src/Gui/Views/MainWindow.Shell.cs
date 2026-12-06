@@ -154,7 +154,7 @@ public partial class MainWindow
             return;
         }
         var preview = CreateSidebarSchedulePreview(project);
-        Sidebar.ShowConfigurations(SidebarConfigurations(project), project.ActiveConfigurationId, preview,
+        Sidebar.ShowConfigurations(project.Configurations, project.ActiveConfigurationId, preview,
             project.ConfigurationGroups, _collapsedConfigurationGroups);
         Sidebar.ShowNextRun(preview.NextRun is { } next ? SchedulePreview.WhenText(next.Time, preview.Now) : null);
         RuntimeSidebar.ShowSchedule(project.Configurations.FirstOrDefault(c => c.Id == project.ActiveConfigurationId),

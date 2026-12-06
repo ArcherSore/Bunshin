@@ -6,7 +6,7 @@ namespace Gui.Views;
 public partial class MainWindow
 {
     private IReadOnlyList<ScheduleTarget> ScheduleTargets(ProjectPlanModule project) =>
-        ScheduleTarget.InSidebarOrder(project.ConfigurationGroups, SidebarConfigurations(project));
+        ScheduleTarget.InSidebarOrder(project.ConfigurationGroups, project.Configurations);
 
     // A group without a member to run never wins its minute; the schedule page and the scheduled start say so alike.
     internal const string NoRunMembersReason = "组里没有参与运行的配置";

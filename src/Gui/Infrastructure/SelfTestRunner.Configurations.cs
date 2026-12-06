@@ -72,8 +72,10 @@ internal static partial class SelfTestRunner
 
     private static void VerifyConfigurationSidebar(AppLogger logger, string testDirectory, string projectDirectory)
     {
-        var project = ProjectPlanModule.Open(projectDirectory, Path.Combine(testDirectory, "sidebar.json"));
+        var path = Path.Combine(testDirectory, "sidebar.json");
+        var project = ProjectPlanModule.Open(projectDirectory, path);
         var preferences = Path.Combine(testDirectory, "sidebar-preferences");
+        Guid[] ungrouped = [];
         WithPlanWindow(logger, testDirectory, project, (window, items) => {
             InvokeEditor(window, "RenderTaskPlan");
             var list = window.Sidebar.ConfigurationList;
@@ -151,14 +153,16 @@ internal static partial class SelfTestRunner
             }
             CheckSidebarGroupActions(window, project);
             CheckSidebarGroupRunControls(window, project);
+            ungrouped = [.. ConfigurationRows(window).Select(row => row.Id)];
         }, applicationDirectory: preferences);
+        project = ProjectPlanModule.Open(projectDirectory, path);
         WithPlanWindow(logger, testDirectory, project, (window, _) => {
             InvokeEditor(window, "RenderTaskPlan");
             window.Sidebar.IsCollapsed = false;
             var header = window.Sidebar.ConfigurationList.Rows.Children.OfType<Views.ConfigurationGroupHeader>().Single();
-            Require(ConfigurationRows(window).Select(row => row.Id)
-                .SequenceEqual([project.Configurations[2].Id, project.Configurations[1].Id]),
-                "重开窗口应保留未分组顺序，含激活配置的折叠组仍应隐藏成员。");
+            Require(ungrouped.Length == 2 && ConfigurationRows(window).Select(row => row.Id).SequenceEqual(ungrouped)
+                && !File.Exists(Path.Combine(preferences, "config", "sidebar-configuration-order.json")),
+                "重开配置文件应保留未分组顺序，含激活配置的折叠组仍应隐藏成员。");
             Require(window.Sidebar.HomeNavigationItem.Visibility == System.Windows.Visibility.Visible
                 && window.Sidebar.Home == window.Sidebar.HomeNavigationItem,
                 "激活配置被折叠隐藏时，侧栏仍应提供返回首页的入口。");

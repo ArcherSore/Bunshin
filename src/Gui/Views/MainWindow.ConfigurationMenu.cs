@@ -12,13 +12,11 @@ public partial class MainWindow
 {
     private ConfigurationMenu? _configurationMenu;
     private ConfigurationNameEditing _configurationNameEditing = null!;
-    private IReadOnlyList<Guid> _sidebarConfigurationOrder = [];
     private HashSet<Guid> _collapsedConfigurationGroups = [];
 
     private void InitializeConfigurationList()
     {
         var list = Sidebar.ConfigurationList;
-        _sidebarConfigurationOrder = _settings.ReadSidebarConfigurationOrder();
         _collapsedConfigurationGroups = _settings.ReadCollapsedConfigurationGroups();
         _configurationNameEditing = new(this, (id, name, unattended) =>
             _projectPlan!.ConfigurationGroups.Any(g => g.Id == id)
@@ -66,43 +64,14 @@ public partial class MainWindow
         };
     }
 
-    private IReadOnlyList<TaskConfiguration> SidebarConfigurations(ProjectPlanModule project)
-    {
-        if (_sidebarConfigurationOrder.Count == 0) return project.Configurations;
-        var positions = _sidebarConfigurationOrder.Distinct().Select((id, index) => (id, index))
-            .ToDictionary(position => position.id, position => position.index);
-        return project.Configurations.OrderBy(configuration => positions.GetValueOrDefault(configuration.Id, int.MaxValue))
-            .ToArray();
-    }
-
     internal void MoveSidebarConfiguration(Guid id, int index)
     {
-        if (_projectPlan is not { } project || !TaskPlanEditor.CanChangeConfiguration()) return;
-        var order = UngroupedSidebarOrder(project).ToList();
+        if (_projectPlan is not { } project) return;
+        var members = project.ConfigurationGroups.SelectMany(group => group.MemberIds).ToHashSet();
+        var order = project.Configurations.Select(c => c.Id).Where(c => !members.Contains(c)).ToList();
         var previous = order.IndexOf(id);
         if (previous < 0 || index < 0 || index >= order.Count || previous == index) return;
-        order.RemoveAt(previous);
-        order.Insert(index, id);
-        if (_settings.TrySaveSidebarConfigurationOrder(order)) {
-            _sidebarConfigurationOrder = order;
-            RefreshSidebarSchedule();
-        }
-    }
-
-    private IEnumerable<Guid> UngroupedSidebarOrder(ProjectPlanModule project)
-    {
-        var members = project.ConfigurationGroups.SelectMany(group => group.MemberIds).ToHashSet();
-        return SidebarConfigurations(project).Select(c => c.Id).Where(id => !members.Contains(id));
-    }
-
-    private void PlaceUngrouped(IReadOnlyList<Guid> ids, int position = 0)
-    {
-        if (ids.Count == 0) return;
-        var order = UngroupedSidebarOrder(_projectPlan!).Where(id => !ids.Contains(id)).ToList();
-        order.InsertRange(position, ids);
-        _sidebarConfigurationOrder = order;
-        _settings.TrySaveSidebarConfigurationOrder(_sidebarConfigurationOrder);
-        RefreshSidebarSchedule();
+        TaskPlanEditor.MoveConfiguration(id, index);
     }
 
     private void CreateSidebarGroup(Guid? member)
@@ -125,8 +94,6 @@ public partial class MainWindow
                 ShowSidebar(collapsed: false);
             }
             ExpandSidebarGroup(group);
-        } else {
-            PlaceUngrouped([id], position ?? 0);
         }
         Sidebar.ConfigurationList.RevealConfiguration(id);
     }
@@ -279,9 +246,8 @@ public partial class MainWindow
         menu.Items.Add(rename);
         menu.Items.Add(ScheduleMenuItem(menu, _projectPlan, id, "ScheduleConfigurationGroupMenuItem"));
         menu.Items.Add(new Separator());
-        var delete = menu.Item("删除组", Symbol.Delete16, action: () => {
-            if (TaskPlanEditor.DeleteConfigurationGroup(id)) PlaceUngrouped(group.MemberIds);
-        }, destructive: true);
+        var delete = menu.Item("删除组", Symbol.Delete16, action: () => TaskPlanEditor.DeleteConfigurationGroup(id),
+            destructive: true);
         delete.Name = "DeleteConfigurationGroupMenuItem";
         delete.IsEnabled = editable && !running;
         menu.Items.Add(delete);

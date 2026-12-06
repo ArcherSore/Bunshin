@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using Gui.Views;
+using ProjectModel;
 
 namespace Gui.Infrastructure;
 
@@ -12,8 +13,13 @@ internal static partial class SelfTestRunner
     {
         var clock = new ScheduleTestClock();
         var starts = new List<Guid>();
+        var projectDirectory = Path.Combine(directory, "project");
+        var configPath = Path.Combine(projectDirectory, "config", "configurations.json");
+        var legacyOrder = Path.Combine(projectDirectory, "config", "sidebar-configuration-order.json");
+        Guid[] Saved() => [.. ProjectPlanModule.Open(projectDirectory, configPath).Configurations.Select(c => c.Id)];
         Guid first = default;
         Guid second = default;
+        Guid added = default;
         WithRuntimeControlWindow(logger, directory, window => {
             var project = ProjectOf(window);
             first = project.ActiveConfigurationId;
@@ -24,28 +30,44 @@ internal static partial class SelfTestRunner
             project.ActivateConfiguration(first);
             InvokeEditor(window, "RenderTaskPlan");
             window.MoveSidebarConfiguration(second, 0);
-            Require(ConfigurationRows(window).Select(row => row.Id).SequenceEqual([second, first])
-                && project.Configurations.Select(configuration => configuration.Id).SequenceEqual([first, second]),
-                "移动侧栏配置应只改变列表显示顺序。");
+            Require(ConfigurationRows(window).Select(row => row.Id).SequenceEqual([second, first]),
+                "移动侧栏配置应立即改变列表顺序。");
         }, scheduleClock: clock);
+        Require(Saved().SequenceEqual([second, first]) && !File.Exists(legacyOrder),
+            "未分组顺序应保存在配置文件中，不再写侧栏偏好文件。");
         WithRuntimeControlWindow(logger, directory, window => {
             Require(ConfigurationRows(window).Select(row => row.Id).SequenceEqual([second, first]),
-                "重开后应恢复侧栏配置显示顺序。");
+                "重开后应恢复侧栏配置顺序。");
             var project = ProjectOf(window);
-            var added = project.CreateConfiguration();
+            added = project.CreateConfiguration();
             project.ActivateConfiguration(first);
             InvokeEditor(window, "RenderTaskPlan");
             Require(ConfigurationRows(window).Select(row => row.Id).SequenceEqual([second, first, added]),
-                "未保存过排序的新配置应出现在列表末尾。");
+                "新配置应出现在列表末尾。");
             clock.Advance(TimeSpan.FromMinutes(1));
             var tick = window.CheckScheduledRunsAsync();
             PumpUntil(() => tick.IsCompleted, "同一分钟的定时机会应已处理。");
             tick.GetAwaiter().GetResult();
-            Require(starts.SequenceEqual([second]), "调整侧栏显示顺序后，同刻定时应由侧栏中排在前面的配置获准。");
+            Require(starts.SequenceEqual([second]), "调整侧栏顺序后，同刻定时应由侧栏中排在前面的配置获准。");
         }, scheduleClock: clock, prepareEnvironment: (project, _, _) => {
             starts.Add(project.ActiveConfigurationId);
             throw new InvalidOperationException("模拟准备结束");
         });
+
+        // Earlier versions kept the ungrouped order in a sidebar preference file; it is taken over once on start.
+        File.WriteAllText(legacyOrder, System.Text.Json.JsonSerializer.Serialize(new[] { added, Guid.NewGuid(), first }));
+        WithRuntimeControlWindow(logger, directory, window => {
+            Require(ConfigurationRows(window).Select(row => row.Id).SequenceEqual([added, first, second]),
+                "旧版侧栏顺序应在启动时接管，旧文件里没有的配置按原顺序排在后面。");
+        }, scheduleClock: clock);
+        var migrated = File.ReadAllBytes(configPath);
+        Require(Saved().SequenceEqual([added, first, second]) && !File.Exists(legacyOrder),
+            "接管后的顺序应写入配置文件，并删除旧的侧栏顺序文件。");
+        WithRuntimeControlWindow(logger, directory, window => {
+            Require(ConfigurationRows(window).Select(row => row.Id).SequenceEqual([added, first, second]),
+                "接管后重开应保持顺序。");
+        }, scheduleClock: clock);
+        Require(File.ReadAllBytes(configPath).SequenceEqual(migrated), "接管只发生一次，重开不应再改写配置文件。");
     }
 
     private static void VerifyConfigurationHeader(AppLogger logger, string testDirectory)

@@ -230,6 +230,7 @@ internal static partial class SelfTestRunner
             window.SetPendingOperation(PendingOperation.None);
             expected = Display();
         }, applicationDirectory: preferences);
+        project = ProjectPlanModule.Open(projectDirectory, Path.Combine(testDirectory, "sidebar-arrange.json"));
         WithPlanWindow(logger, testDirectory, project, (window, _) => {
             InvokeEditor(window, "RenderTaskPlan");
             var list = window.Sidebar.ConfigurationList;
@@ -237,7 +238,7 @@ internal static partial class SelfTestRunner
                 Views.ConfigurationSidebarRow row => row.Id,
                 Views.ConfigurationGroupHeader header => header.Id,
                 _ => Guid.Empty
-            }).SequenceEqual(expected), "重开窗口应保持组、成员和未分组的顺序。");
+            }).SequenceEqual(expected), "重开配置文件应保持组、成员和未分组的顺序。");
         }, applicationDirectory: preferences);
     }
 
@@ -360,5 +361,20 @@ internal static partial class SelfTestRunner
         var loose = project.CreateConfiguration();
         var looseCopy = project.DuplicateConfiguration(loose);
         Require(project.ConfigurationGroups.All(g => !g.MemberIds.Contains(looseCopy)), "未分组配置的副本仍是未分组。");
+
+        // The configurations list keeps the order of the ungrouped section, so the sidebar and same-minute schedules
+        // read it from the Configuration Set.
+        Guid[] Ungrouped() => [.. project.Configurations.Select(item => item.Id)
+            .Where(id => !project.ConfigurationGroups.Any(g => g.MemberIds.Contains(id)))];
+        project.MoveConfiguration(looseCopy, 0);
+        project.MoveConfigurationToGroup(c, null, 1);
+        project.MoveConfigurationToGroup(a, null);
+        project = Open();
+        Require(Ungrouped().SequenceEqual([a, looseCopy, c, loose]),
+            "未分组内重排、移出组到指定位置或最前后，重开应保持未分组顺序。");
+        project.DeleteConfigurationGroup(evening);
+        project = Open();
+        Require(project.Configurations.Select(item => item.Id).SequenceEqual([b, copy, inGroup, a, looseCopy, c, loose]),
+            "删除组后成员应依组内顺序回到未分组最前。");
     }
 }

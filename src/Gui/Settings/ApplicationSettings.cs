@@ -196,8 +196,14 @@ internal sealed class ApplicationSettings
     internal event Action<Updates.UpdateChannel>? UpdateChannelChanged;
     internal event Action<string>? MirrorChyanCdkChanged;
 
-    internal IReadOnlyList<Guid> ReadSidebarConfigurationOrder() =>
-        ReadSidebarPreference(_sidebarConfigurationOrderPath, "读取侧栏配置顺序失败，已使用默认顺序。");
+    // Earlier versions kept the ungrouped order here; it now lives in the Configuration Set, which takes it over once.
+    internal void MigrateSidebarConfigurationOrder(ProjectPlanModule project)
+    {
+        if (!File.Exists(_sidebarConfigurationOrderPath) || project.ConfigurationsUnreadable) return;
+        project.OrderConfigurations(
+            ReadSidebarPreference(_sidebarConfigurationOrderPath, "读取旧的侧栏配置顺序失败，已保留配置列表顺序。"));
+        File.Delete(_sidebarConfigurationOrderPath);
+    }
 
     internal HashSet<Guid> ReadCollapsedConfigurationGroups() =>
         ReadSidebarPreference(_collapsedConfigurationGroupsPath, "读取配置组折叠状态失败，已展开全部组。").ToHashSet();
@@ -211,9 +217,6 @@ internal sealed class ApplicationSettings
             return [];
         }
     }
-
-    internal bool TrySaveSidebarConfigurationOrder(IReadOnlyList<Guid> order) =>
-        TrySaveSidebarPreference(_sidebarConfigurationOrderPath, order, "侧栏配置顺序");
 
     internal bool TrySaveCollapsedConfigurationGroups(IReadOnlyCollection<Guid> collapsed) =>
         TrySaveSidebarPreference(_collapsedConfigurationGroupsPath, collapsed, "配置组折叠状态");

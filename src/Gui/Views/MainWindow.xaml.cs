@@ -830,6 +830,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         var previous = _projectPlan;
         var project = ProjectPlanModule.Open(_applicationDirectory, configPath,
             message => _logger.Info(message));
+        _settings.MigrateSidebarConfigurationOrder(project);
         _projectPlan = project;
         _settings.ViewWelcome.IsVisible = project.HasWelcome;
         ShowProjectIdentity(project);
