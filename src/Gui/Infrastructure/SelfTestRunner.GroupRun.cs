@@ -93,6 +93,25 @@ internal static partial class SelfTestRunner
             Require(failedBeforeC && f.Prepared.SequenceEqual([f.A, f.C]), "A 失败后应先交付提醒，再换场运行 C。");
         });
 
+        // A member whose start the Worker refuses is reported under the group's label, like the rest of the group.
+        WithGroupRun(logger, Path.Combine(directory, "rejected"), f => {
+            f.Window.Hide();
+            _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
+            PumpUntil(() => f.Workers.Count > 0 && f.Workers[0].IsCompleted, "第 1 项应启动新的 Worker。");
+            var pipe = f.Workers[0].GetAwaiter().GetResult().Pipe;
+            Task.Run(async () => {
+                var start = await WorkerCoordinatorSelfTest.ReadRequestAsync(pipe, ProtocolOperations.RunStart, f.Token);
+                await pipe.WriteAsync(WireEnvelope.Failure(start.Operation, start.RequestId!.Value,
+                    "worker_busy", "模拟明确拒绝"), f.Token);
+            }).GetAwaiter().GetResult();
+            FinishGroupMember(f, AcceptGroupMember(f, 1), RunState.Succeeded);
+            PumpUntil(() => f.Window.CurrentGroupRun is null, "被拒绝的成员后整组应继续到结束。");
+            var failures = f.Window.LogLines.OfType<LogEntry>().Where(e => e.Message.Contains("未能启动")).ToList();
+            Require(failures.Count > 0 && failures.All(e => e.TaskLabel == "配置组")
+                && f.Notices.Where(n => n.Contains("未能启动")).All(n => n.StartsWith("配置组任务未能启动")),
+                "手动整组成员的启动失败应以「配置组」标注，不是「定时」。");
+        });
+
         // Stopping from the group header while A runs stops A and leaves C unstarted and the environment in place.
         WithGroupRun(logger, Path.Combine(directory, "stop"), f => {
             _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);

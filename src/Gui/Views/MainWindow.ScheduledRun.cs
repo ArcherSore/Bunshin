@@ -361,7 +361,7 @@ public partial class MainWindow
                     submitted = attempt.RunId;
                     submitting?.Invoke(key);
                     await SubmitRunAsync(CreateRunIntent(RunSource.Scheduled, configurationId, name)
-                        with { KeepEnvironment = keepEnvironment }, key, attempt);
+                        with { KeepEnvironment = keepEnvironment, Label = label }, key, attempt);
                 }
             }
             return Done(new(ScheduledRunDisposition.Admitted, submitted));

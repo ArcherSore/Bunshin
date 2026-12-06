@@ -40,12 +40,21 @@ public partial class MainWindow
         return await TryStartScheduledAsync(() => start.Name, force,
             scheduled ? ReportScheduledSkip : (_, reason) =>
                 AddActivityEntry(new(_scheduleClock.GetLocalNow(), LogLevel.Info, $"跳过运行整组：{reason}")),
-            // Replacing what runs is destructive, so a group none of whose members can run reports them and stays out.
-            name => members.Any(id => ScheduleInvalidReason(id) is null) ? null : members
-                .Select(id => ValidateScheduledStart(_projectPlan, id, ConfigurationName(id) ?? id.ToString(), out _))
-                .ToArray()[^1],
+            _ => ValidateGroupMembers(members),
             (_, countdownElapsed, previous, exitGeneration) =>
                 StartGroupInGateAsync(start, previous, exitGeneration, policyTime, force, countdownElapsed));
+    }
+
+    // Replacing what runs is destructive, so a group none of whose members can run reports each of them, returns the
+    // last one's refusal and stays out. Null when some member can run.
+    private ScheduledRunResult? ValidateGroupMembers(ImmutableArray<Guid> members)
+    {
+        if (members.Any(id => ScheduleInvalidReason(id) is null)) return null;
+        ScheduledRunResult? refusal = null;
+        foreach (var id in members) {
+            refusal = ValidateScheduledStart(_projectPlan, id, ConfigurationName(id) ?? id.ToString(), out _);
+        }
+        return refusal;
     }
 
     // Stopping ends the group at once, whatever its member is doing. A member that has been submitted is stopped as
