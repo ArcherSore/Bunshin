@@ -155,11 +155,11 @@ internal static partial class SelfTestRunner
                 && project.ConfigurationGroups.Single(g => g.Id == group).MemberIds[^1] == project.ActiveConfigurationId,
                 "组标题的 + 从预设新建的配置应加入该组末尾。");
             count++;
-            window.SetPendingOperation(Views.PendingOperation.PreparingEnvironment);
+            window.SetExitInProgress(true);
             InvokeConfigurationMenuItem(presets[1]);
             Require(!button.IsEnabled && !menu.IsOpen && project.Configurations.Count == count + 1,
-                "运行环境处理中必须锁住新建操作并关闭菜单。");
-            window.SetPendingOperation(Views.PendingOperation.None);
+                "退出时必须锁住新建操作并关闭菜单。");
+            window.SetExitInProgress(false);
             var plain = CreateProjectFixture(Path.Combine(testDirectory, "no-presets"));
             var plainPath = Path.Combine(plain, "config.json");
             SetOnboardingField(window, "_projectPlan", ProjectPlanModule.Open(plain, plainPath));

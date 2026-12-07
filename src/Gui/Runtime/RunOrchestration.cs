@@ -37,6 +37,8 @@ internal sealed record RunOrchestration(RunLifecycleState Lifecycle)
     internal ScheduledSettlement? Scheduled { get; init; }
     internal PendingOperation WindowOperation { get; init; }
     internal PendingOperation ScheduledOperation { get; init; }
+    // The validated target is read-only until preparation takes ownership or the change-over is abandoned.
+    internal Guid? ChangeOverTargetId { get; init; }
     // From admission of a group run until it ends, the Runtime Environment counts as busy.
     internal GroupRunState? Group { get; init; }
     internal PendingOperation Operation => ScheduledOperation != PendingOperation.None ? ScheduledOperation

@@ -598,7 +598,9 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             throw new InvalidOperationException("Child Session 尚未连接，当前不能开始任务。 ");
         }
         var project = RequireProject();
-        if (intent.Source == RunSource.Manual && !_projectConfigurationValid) {
+        // The editor validates the visible configuration, which may have changed during preparation.
+        if (intent.Source == RunSource.Manual && project.ActiveConfigurationId == intent.Input.ConfigurationId
+            && !_projectConfigurationValid) {
             throw new InvalidOperationException(
                 "当前 任务配置尚未通过正式 PI Resolver 校验。 ");
         }
@@ -1117,9 +1119,9 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
 
     internal PendingOperation CurrentOperation => _lifecycle.Orchestration.Operation;
 
-    internal void SetPendingOperation(PendingOperation operation, bool scheduled = false)
+    internal void SetPendingOperation(PendingOperation operation, bool scheduled = false, Guid? changeOverTargetId = null)
     {
-        _lifecycle.SetOperation(operation, scheduled);
+        _lifecycle.SetOperation(operation, scheduled, changeOverTargetId);
         Mouse.OverrideCursor = operation != PendingOperation.None ? System.Windows.Input.Cursors.Wait : null;
         RefreshRuntimeControls();
     }
@@ -1137,7 +1139,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             ? PendingOperation.StartingRun : CurrentOperation,
         _environmentPreparationFailed, _exitInProgress, _environment.Ending,
         _environment.EndUnconfirmed, RunningConfiguration, _projectPlan?.ActiveConfigurationId,
-        _lifecycle.Orchestration.Group?.GroupId));
+        _lifecycle.Orchestration.Group?.GroupId, _lifecycle.Orchestration.ChangeOverTargetId));
 
     // The only refresh path for runtime inputs.
     private void RefreshRuntimeControls()

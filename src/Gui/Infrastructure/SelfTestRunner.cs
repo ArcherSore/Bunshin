@@ -831,12 +831,12 @@ internal static partial class SelfTestRunner
                 throw new InvalidOperationException("重新打开面板应重新统计本次添加。");
             }
             VerifyAddedTasksPerConfiguration(window);
-            window.SetPendingOperation(PendingOperation.PreparingEnvironment);
+            window.SetExitInProgress(true);
             if (shelf.Visibility != System.Windows.Visibility.Collapsed
                 || ((System.Windows.UIElement)window.TaskPlanEditor.FindName("TaskShelfHeaderButton")).IsEnabled) {
                 throw new InvalidOperationException("锁定时添加任务面板应收起且按钮禁用。");
             }
-            window.SetPendingOperation(PendingOperation.None);
+            window.SetExitInProgress(false);
             ClickOnboarding(window, "TaskShelfHeaderButton");
             var screenshotDirectory = Environment.GetEnvironmentVariable("BUNSHIN_TASK_SCREENSHOTS");
             if (!string.IsNullOrEmpty(screenshotDirectory)) {

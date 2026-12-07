@@ -73,6 +73,9 @@ internal static partial class SelfTestRunner
             ExpectGroupBusy(f);
             FinishGroupMember(f, a, RunState.Succeeded);
             PumpUntil(() => cWaiting, "A 结束后应换场到 C。");
+            Require(f.Window.TaskPlanEditor.CanChangeConfiguration(f.A) && !f.Window.TaskPlanEditor.CanChangeConfiguration(f.C)
+                && !f.Window.TaskPlanEditor.CanChangeGroup(f.Group),
+                "换场准备丙时，甲应可编辑，丙和整组结构仍只读。");
             ExpectGroupBusy(f);
             releaseC.SetResult();
             var c = AcceptGroupMember(f, 1);
@@ -232,12 +235,19 @@ internal static partial class SelfTestRunner
         WithGroupRun(logger, Path.Combine(directory, "faulted"), f => {
             _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
             var a = AcceptGroupMember(f, 0);
+            var keptOwnership = false;
+            f.Wts.DuringLogoff = _ => f.Window.Dispatcher.Invoke(() => {
+                var editor = f.Window.TaskPlanEditor;
+                keptOwnership = f.Window.RunningConfiguration?.Id == f.A && !editor.CanChangeConfiguration(f.A)
+                    && !editor.RenameConfiguration(f.C, "误改", unattended: true) && editor.CanChangeConfiguration(f.B);
+            });
             var faulted = WorkerCoordinatorSelfTest.CreateSnapshot(a.Record, 0) with {
                 StateRevision = 3, WorkerState = WorkerState.Faulted, RunState = RunState.Running, ActiveRun = a.Run
             };
             Task.Run(() => a.Pipe.WriteAsync(StateEvent(faulted), f.Token)).GetAwaiter().GetResult();
             FinishGroupMember(f, AcceptGroupMember(f, 1), RunState.Succeeded);
             PumpUntil(() => f.Window.CurrentGroupRun is null, "C 结束后整组应结束。");
+            Require(keptOwnership, "注销期间应保留甲的运行归属，甲和换场目标丙只读，乙仍可编辑。");
             Require(f.Prepared.SequenceEqual([f.A, f.C]) && f.Wts.LogoffAttempts.SequenceEqual([f.SessionId]),
                 "故障成员的结果无法确认时应换场继续下一项。");
         });

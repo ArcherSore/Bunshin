@@ -224,17 +224,17 @@ internal static partial class SelfTestRunner
             ("恢复已有分身", stopped with {
                 Session = ScenarioSession(ChildSessionState.Existing),
                 PendingOperation = PendingOperation.RestoringSession
-            }, new(preparing, false, runtimeBusy, connecting, false)),
+            }, new(preparing, true, null, connecting, false)),
             ("正在显示子桌面", start with { PendingOperation = PendingOperation.ShowingDesktop },
                 new(BlockedStart(StartBlocker.CommandsUnavailable), false, runtimeBusy, waiting, false)),
             ("正在创建分身", stopped with {
                 Session = ScenarioSession(ChildSessionState.Connecting),
                 PendingOperation = PendingOperation.PreparingEnvironment
-            }, new(preparing, false, runtimeBusy, connecting, false)),
+            }, new(preparing, true, null, connecting, false)),
             ("分身已连接，正在启动 Worker", start with {
                 Worker = Observed(WorkerObservation.WorkerStarting, null),
                 PendingOperation = PendingOperation.PreparingEnvironment
-            }, new(preparing, false, runtimeBusy, connecting, false)),
+            }, new(preparing, true, null, connecting, false)),
             ("Worker 已连接但仍在启动", start with {
                 Worker = Observed(WorkerObservation.Connected, ScenarioWorker(digest, WorkerState.Starting))
             }, new(preparing, true, null, connecting with { Enabled = true }, true)),
@@ -242,10 +242,13 @@ internal static partial class SelfTestRunner
                 new(new RuntimeAction.Start(true), true, null, background, true)),
             ("就绪，子桌面可见", start with { Session = start.Session with { PreviewVisible = true } },
                 new(new RuntimeAction.Start(true), true, null, viewing, true)),
+            ("准备并开始，看其他配置", stopped with {
+                PendingOperation = PendingOperation.PreparingEnvironment, Running = a, ActiveConfigurationId = Guid.NewGuid()
+            }, new(preparing, false, runActive, notRunning, false, Running: a)),
             ("准备中，登录用的子桌面可见", start with {
                 Session = start.Session with { PreviewVisible = true },
                 PendingOperation = PendingOperation.PreparingEnvironment
-            }, new(preparing, false, runtimeBusy, connecting with { Action = DesktopAction.Hide }, false)),
+            }, new(preparing, true, null, connecting with { Action = DesktopAction.Hide }, false)),
             ("大窗已允许操作", start with {
                 Session = start.Session with { PreviewVisible = true, InputUnlocked = true }
             }, new(new RuntimeAction.Start(true), true, null, viewing with { Status = DesktopStatus.Interactive },
@@ -283,13 +286,13 @@ internal static partial class SelfTestRunner
                 Worker = Observed(WorkerObservation.Connected, ScenarioWorker(digest, active: RunState.Stopping))
             }, new(stopping, false, runActive, background, true)),
             ("运行中 IPC 暂时断线", start with { Worker = Observed(WorkerObservation.IpcDisconnected, running) },
-                new(Recover(RecoveryReason.WorkerLost), false, runActive, background, true)),
-            // Recovery still locks every configuration, so the other configuration's panel is not told to wait.
+                new(Recover(RecoveryReason.WorkerLost), true, null, background, true)),
+            // The recovery command stays available whichever configuration is on screen.
             ("运行中 IPC 暂时断线，看其他配置", viewingA with {
                 Worker = Observed(WorkerObservation.IpcDisconnected, running), ActiveConfigurationId = Guid.NewGuid()
             }, new(Recover(RecoveryReason.WorkerLost), false, runActive, background, true, Running: a)),
             ("空闲时 IPC 断线", start with { Worker = Observed(WorkerObservation.IpcDisconnected, idle) },
-                new(Recover(RecoveryReason.WorkerLost), false, runtimeBusy, background, true)),
+                new(Recover(RecoveryReason.WorkerLost), true, null, background, true)),
             ("快照断档等待刷新", start with {
                 Worker = new WorkerCoordinatorSnapshot(WorkerObservation.Connected, false, idle, "scenario")
             }, new(new RuntimeAction.Prepare(true), false, runtimeBusy, background, true)),
@@ -298,30 +301,35 @@ internal static partial class SelfTestRunner
             ("Worker 已退出，最后快照仍在运行", start with { Worker = Observed(WorkerObservation.WorkerExited, running) },
                 new(retryPrepare, true, null, background, true)),
             ("Worker 恢复冲突", stopped with { Worker = Observed(WorkerObservation.WorkerRecoveryConflict, null) },
-                new(Recover(RecoveryReason.WorkerLost), false, runtimeBusy, notRunning, true)),
+                new(Recover(RecoveryReason.WorkerLost), true, null, notRunning, true)),
             ("重启后恢复分身，Worker 恢复冲突", stopped with {
                 Session = ScenarioSession(ChildSessionState.Existing),
                 PendingOperation = PendingOperation.RestoringSession,
                 Worker = Observed(WorkerObservation.WorkerRecoveryConflict, null)
-            }, new(preparing, false, runtimeBusy, connecting, false)),
+            }, new(preparing, true, null, connecting, false)),
             ("上次结束未确认，分身已不存在", stopped with { EndUnconfirmed = true },
                 new(Recover(RecoveryReason.EndUnconfirmed), true, null, notRunning, true)),
-            ("Worker 故障且停止未确认", start with {
+            ("结束未确认，Run 尚未结算", viewingA with { EndUnconfirmed = true },
+                new(Recover(RecoveryReason.EndUnconfirmed), false, runActive, background, true, Running: a)),
+            ("Worker 故障且停止未确认", viewingA with {
                 Worker = Observed(WorkerObservation.Connected,
                     ScenarioWorker(digest, WorkerState.Faulted, active: RunState.Stopping))
-            }, new(Recover(RecoveryReason.StopUnconfirmed), false, runActive, background, true)),
+            }, new(Recover(RecoveryReason.StopUnconfirmed), false, runActive, background, true, Running: a)),
             ("Worker 故障且 Run 仍在运行", start with {
                 Worker = Observed(WorkerObservation.Connected,
                     ScenarioWorker(digest, WorkerState.Faulted, active: RunState.Running))
-            }, new(Recover(RecoveryReason.StopUnconfirmed), false, runActive, background, true)),
-            ("停止未确认后 IPC 断线", start with {
+            }, new(Recover(RecoveryReason.StopUnconfirmed), true, null, background, true)),
+            ("停止未确认后 IPC 断线", viewingA with {
                 Worker = Observed(WorkerObservation.IpcDisconnected,
                     ScenarioWorker(digest, WorkerState.Faulted, active: RunState.Stopping))
-            }, new(Recover(RecoveryReason.WorkerLost), false, runActive, background, true)),
+            }, new(Recover(RecoveryReason.WorkerLost), false, runActive, background, true, Running: a)),
             ("清理失败后 Worker 故障", start with {
                 Worker = Observed(WorkerObservation.Connected,
                     ScenarioWorker(digest, WorkerState.Faulted, last: RunState.Failed))
             }, new(Recover(RecoveryReason.RuntimeFaulted), true, null, background, true)),
+            ("Worker 故障，提交的 Run 尚无结果", start with {
+                Running = a, Worker = Observed(WorkerObservation.Connected, ScenarioWorker(digest, WorkerState.Faulted))
+            }, new(Recover(RecoveryReason.RuntimeFaulted), false, runActive, background, true, Running: a)),
             ("Worker 故障时退出中", start with {
                 Worker = Observed(WorkerObservation.Connected, ScenarioWorker(digest, WorkerState.Faulted)),
                 Exiting = true
@@ -330,7 +338,7 @@ internal static partial class SelfTestRunner
             ("Worker 故障时正在显示子桌面", start with {
                 Worker = Observed(WorkerObservation.Connected, ScenarioWorker(digest, WorkerState.Faulted)),
                 PendingOperation = PendingOperation.ShowingDesktop
-            }, new(new RuntimeAction.Recover(false, RecoveryReason.RuntimeFaulted), false, runtimeBusy, waiting,
+            }, new(new RuntimeAction.Recover(false, RecoveryReason.RuntimeFaulted), true, null, waiting,
                 false)),
             ("分身已结束，最后快照仍在运行", stopped with {
                 Worker = Observed(WorkerObservation.ChildSessionEnded, running)
@@ -375,13 +383,14 @@ internal static partial class SelfTestRunner
                 new(new RuntimeAction.Stop(false), false, runActive, waiting, false, Running: a,
                     PlanAction: BlockedStart(StartBlocker.RunningElsewhere), Exiting: true)),
             ("正在结束分身", start with { Session = ScenarioSession(ChildSessionState.Disconnecting) },
-                new(new RuntimeAction.Prepare(false), false, runtimeBusy,
+                new(new RuntimeAction.Prepare(false), true, null,
                     waiting with { Status = DesktopStatus.Ending }, false)),
             ("正在结束运行环境", start with { Ending = true },
-                new(ending, false, runtimeBusy, waiting, false)),
-            ("运行中正在结束运行环境", start with {
-                Worker = Observed(WorkerObservation.Connected, running), Ending = true
-            }, new(ending, false, runActive, waiting, false)),
+                new(ending, true, null, waiting, false)),
+            ("运行中正在结束运行环境", viewingA with { Ending = true },
+                new(ending, false, runActive, waiting, false, Running: a)),
+            ("退出中正在结束运行环境", start with { Ending = true, Exiting = true },
+                new(ending, false, runtimeBusy, waiting, false, Exiting: true)),
             ("项目未加载但仍在运行", start with {
                 Worker = Observed(WorkerObservation.Connected, running), Project = ProjectReadiness.NotLoaded
             }, new(new RuntimeAction.Stop(true), false, null, background, true)),
