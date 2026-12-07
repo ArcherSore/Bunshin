@@ -231,6 +231,7 @@ internal static partial class SelfTestRunner
         var viewed = project.ActiveConfigurationId;
         var weekly = project.Configurations.Single(c => c.Name == "周常");
         project.SetInputValue(weekly.Id, "ServerRange", "server_range", "202");
+        var workerListed = true;
         WithFakeWorker(logger, Path.Combine(directory, "worker"), (coordinator, record, pipeName) => {
             using var session = new SimulatedWts().CreateManager(logger);
             WithRuntimeControlWindow(logger, directory, window => {
@@ -274,6 +275,8 @@ internal static partial class SelfTestRunner
                     Require(start.Result && window.Header.ScheduleStatusText.Text == "桌面分身运行中 · 周常",
                         "页头应显示设置选中的配置。");
                     RequireViewing(window, root, viewed);
+                    Require(window.Sidebar.HomeRunningIndicator.Visibility == Visibility.Visible,
+                        "周常运行时，查看其他配置仍应显示首页运行指示。");
                     var fault = running with { StateRevision = 3, WorkerState = WorkerState.Faulted,
                         RunState = RunState.Stopping, ActiveRun = active with { State = RunState.Stopping } };
                     Task.Run(() => pipe.WriteAsync(StateEvent(fault), token)).GetAwaiter().GetResult();
@@ -282,15 +285,16 @@ internal static partial class SelfTestRunner
                     Require(ConfigurationEditable(window) && !window.TaskPlanEditor.CanRenameOrDelete(weekly.Id),
                         "周常停止未确认时应保持只读，正在查看的配置应可编辑。");
                     var blocked = Named<FrameworkElement>(window, "StartPlanButton");
-                    Require(window.Sidebar.HomeRunningIndicator.Visibility == Visibility.Visible
+                    Require(window.Sidebar.HomeRunningIndicator.Visibility == Visibility.Collapsed
                         && blocked.IsVisible && !blocked.IsEnabled && blocked.ToolTip as string == "正在运行「周常」",
-                        "查看其他配置时，故障恢复仍应标出运行状态并说明周常占用环境。");
+                        "故障恢复时首页运行指示应熄灭，开始按钮仍应说明周常占用环境。");
                 } finally {
                     logger.EntryWritten -= ObservePlan;
                     pipe.DisposeAsync().AsTask().GetAwaiter().GetResult();
                 }
                 AwaitWorker(coordinator, state => state.Observation == WorkerObservation.IpcDisconnected, "应观察到断连。");
-                PumpUntil(() => window.RunningConfiguration?.Id == weekly.Id && window.Header.ScheduleStatusText.Text.EndsWith(" · 周常")
+                PumpUntil(() => window.RuntimeSidebar.RecoveryTitleText.Text == "Worker 失联"
+                    && window.RunningConfiguration?.Id == weekly.Id && window.Header.ScheduleStatusText.Text.EndsWith(" · 周常")
                     && window.Sidebar.NewConfigurationItem.IsEnabled && ConfigurationEditable(window),
                     "断连恢复期间应保留周常的运行归属，其他配置可编辑。");
                 RequireViewing(window, root, viewed);
@@ -299,9 +303,15 @@ internal static partial class SelfTestRunner
                     && !window.TaskPlanEditor.RenameConfiguration(weekly.Id, "误改", unattended: true)
                     && window.TaskPlanEditor.RenameConfiguration(viewed, "恢复中改名", unattended: true),
                     "恢复期间应能切回查看周常，且只允许修改其他配置。");
+                Volatile.Write(ref workerListed, false);
+                PumpUntil(() => coordinator.Snapshot.Observation == WorkerObservation.WorkerExited
+                    && window.RunningConfiguration is null && ConfigurationEditable(window),
+                    "确认原 Worker 退出后，正在查看的周常应解除只读。");
+                Require(window.TaskPlanEditor.RenameConfiguration(weekly.Id, "周常已恢复", unattended: true),
+                    "确认退出后应能重命名原运行中配置。");
             }, coordinator: coordinator, session: session,
                 prepareEnvironment: (_, _, _) => throw new InvalidOperationException("已就绪的 Worker 应直接开始。"));
-        }, runtimeProfileDigest: project.RuntimeProfileDigest);
+        }, workerListed: () => Volatile.Read(ref workerListed), runtimeProfileDigest: project.RuntimeProfileDigest);
     }
 
     private static void VerifyUnattendedStartupDialogs(AppLogger logger, string testDirectory)

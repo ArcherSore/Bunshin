@@ -96,7 +96,7 @@ internal sealed partial class RunLifecycleReducer(RunLifecycleState initial)
     private void ReleaseCompletedRuns()
     {
         foreach (var r in state.Runs.Values) {
-            if (r.Key == state.RunningKey || !r.Settled || r.ReusableAttempt != null || state.InFlight.ContainsKey(r.Key)
+            if (!r.Settled || r.ReusableAttempt != null || state.InFlight.ContainsKey(r.Key)
                 || state.Deliveries.Any(d => d.Item.Key == r.Key)) continue;
             if (r.Retired) {
                 state = state with { Runs = state.Runs.Remove(r.Key) };

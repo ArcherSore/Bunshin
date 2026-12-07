@@ -87,8 +87,6 @@ internal sealed partial class RunLifecycleReducer
     private void Connect(WorkerConnectionId id)
     {
         if (state.Connection is { } previous) Disconnect(previous, exited: false);
-        if (state.RunningKey is { } running && running.WorkerInstanceId != id.WorkerInstanceId)
-            state = state with { RunningKey = null };
         state = state with { Connection = id, LastGeneration = id.Generation, Current = WorkerCoordinatorSnapshot.Empty };
     }
 
@@ -166,20 +164,18 @@ internal sealed partial class RunLifecycleReducer
             r = new(key, snapshot.PlanDigest);
             if (!active || !CurrentShowsActive(r)) return;
         }
-        if (r.Digest != snapshot.PlanDigest) return;
+        if (r.Settled || r.Digest != snapshot.PlanDigest) return;
         if (!active) {
             // A revision gap alone does not open a reconnect query or invalidate a matching LastRun.
             if (deferUntilReconnected && r.AwaitingReconnectQuery) {
                 Save(r with { NeedQuery = true, ReconnectEvidence = frame });
             } else {
                 ReleaseRunningRun(key);
-                if (!r.Settled)
-                    Terminal(Conclude(r, StartConclusion.Accepted) with { AwaitingReconnectQuery = false,
-                        ReconnectEvidence = null, ReconnectFaultPending = false }, snapshot);
+                Terminal(Conclude(r, StartConclusion.Accepted) with { AwaitingReconnectQuery = false,
+                    ReconnectEvidence = null, ReconnectFaultPending = false }, snapshot);
             }
             return;
         }
-        if (r.Settled) return;
         if (r.AwaitingReconnectQuery && r.ReconnectEvidence?.LastRun is { } terminal
             && terminal.RunId == key.RunId && terminal.PlanDigest == r.Digest) return;
         if (CurrentShowsActive(r)) {
