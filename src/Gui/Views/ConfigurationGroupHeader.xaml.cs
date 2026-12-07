@@ -40,8 +40,15 @@ public partial class ConfigurationGroupHeader : System.Windows.Controls.UserCont
         var action = running ? "停止整组" : "运行整组";
         AutomationProperties.SetName(RunButton, action);
         RunButton.ToolTip = running || runnable ? action : MainWindow.NoRunMembersReason;
-        ProgressLabel.Text = running ? $"{run!.Index + 1}/{run.Members.Length}" : string.Empty;
-        ProgressLabel.Tag = running;
+    }
+
+    // The dot sums up the failures a folded group hides. A running member is always the active one, which a folded
+    // group still shows, so the dot is never green. The clock shows the group's own schedule.
+    internal void ShowStatus(bool hiddenFailed, bool scheduled)
+    {
+        StatusDot.Tag = hiddenFailed ? "Failed" : null;
+        ScheduleIndicator.Tag = scheduled;
+        AutomationProperties.SetName(ToggleButton, hiddenFailed ? $"{NameLabel.Text}，组内有配置上次运行失败" : NameLabel.Text);
     }
 
     internal void ShowDragPlaceholder(bool show)

@@ -37,20 +37,15 @@
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="24" />
                     <ColumnDefinition Width="20" />
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="NameLabel" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                            FontSize="{Binding FontSize, ElementName=SelectButton}"
                            Foreground="{Binding Foreground, ElementName=SelectButton}" />
-                <StackPanel x:Name="RunningIndicator" Grid.Column="1" Margin="8,0,0,0"
-                            Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
-                    <Ellipse Width="7" Height="7" Margin="0,0,6,0" VerticalAlignment="Center"
-                             Fill="{DynamicResource Brush.Success}" />
-                    <TextBlock Text="运行中" FontSize="14" Foreground="{DynamicResource Brush.Success.Foreground}" />
-                </StackPanel>
-                <ui:SymbolIcon x:Name="ScheduleIndicator" Grid.Column="2" Symbol="Clock16" FontSize="13"
-                               HorizontalAlignment="Right" VerticalAlignment="Center"
+                <!-- Two 24px cells at the right: the status dot shares the last with MenuButton, the clock sits left of it. -->
+                <ui:SymbolIcon x:Name="ScheduleIndicator" Grid.Column="1" Symbol="Clock16" FontSize="13"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"
                                Foreground="{DynamicResource Brush.Text.Muted}">
                     <ui:SymbolIcon.Style>
                         <Style TargetType="ui:SymbolIcon">
@@ -59,15 +54,25 @@
                                 <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
                                     <Setter Property="Visibility" Value="Visible" />
                                 </DataTrigger>
-                                <DataTrigger Binding="{Binding Opacity, ElementName=MenuButton}" Value="1">
-                                    <Setter Property="Visibility" Value="Collapsed" />
-                                </DataTrigger>
                             </Style.Triggers>
                         </Style>
                     </ui:SymbolIcon.Style>
                 </ui:SymbolIcon>
             </Grid>
         </views:RailItem>
+        <!-- Hidden while MenuButton shows: on hover, focus, an open menu and the selected row. -->
+        <Grid HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12.5,0">
+            <Grid.Style>
+                <Style TargetType="Grid">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding Opacity, ElementName=MenuButton}" Value="1">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Grid.Style>
+            <Ellipse x:Name="StatusDot" Style="{StaticResource SidebarStatusDotStyle}" />
+        </Grid>
         <Button x:Name="MenuButton" Width="24" Height="24" Margin="0,0,4,0"
                 VerticalAlignment="Center" HorizontalAlignment="Right"
                 FocusVisualStyle="{StaticResource ControlFocusVisualStyle}">
@@ -103,6 +108,9 @@
                             <Setter Property="Opacity" Value="1" />
                         </DataTrigger>
                         <DataTrigger Binding="{Binding ContextMenu.IsOpen, RelativeSource={RelativeSource Self}}" Value="True">
+                            <Setter Property="Opacity" Value="1" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding IsActive, ElementName=SelectButton}" Value="True">
                             <Setter Property="Opacity" Value="1" />
                         </DataTrigger>
                         <Trigger Property="IsEnabled" Value="False">

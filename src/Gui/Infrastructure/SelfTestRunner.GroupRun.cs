@@ -91,6 +91,24 @@ internal static partial class SelfTestRunner
             FinishGroupMember(f, AcceptGroupMember(f, 1), RunState.Succeeded);
             PumpUntil(() => f.Window.CurrentGroupRun is null, "失败后整组应继续到结束。");
             Require(failedBeforeC && f.Prepared.SequenceEqual([f.A, f.C]), "A 失败后应先交付提醒，再换场运行 C。");
+
+            // The failed configuration shows a red dot; a folded group sums up only the members it hides.
+            var failedRow = ConfigurationRows(f.Window).Single(r => r.Id == f.A);
+            PumpUntil(() => failedRow.StatusDot.Tag is "Failed", "失败的配置应显示红点。");
+            Require(failedRow.StatusDot.Visibility == Visibility.Visible
+                && ConfigurationRows(f.Window).Where(r => r != failedRow).All(r => r.StatusDot.Tag is null),
+                "只有失败的配置显示红点。");
+            var header = f.Window.Sidebar.ConfigurationList.Rows.Children.OfType<ConfigurationGroupHeader>().Single();
+            Require(header.StatusDot.Tag is null, "展开的组标题不汇总状态。");
+            ClickConfigurationButton(header.ToggleButton);
+            Require(header.StatusDot.Tag is "Failed" && header.StatusDot.Visibility == Visibility.Visible,
+                "折叠的组应汇总被藏起来的失败成员。");
+            ClickConfigurationButton(header.ToggleButton);
+            ClickConfiguration(f.Window, f.A);
+            PumpUntil(() => f.Project.ActiveConfigurationId == f.A, "应能选中失败的配置。");
+            ClickConfigurationButton(header.ToggleButton);
+            Require(header.StatusDot.Tag is null && ConfigurationRows(f.Window).Any(r => r.Id == f.A),
+                "失败的成员仍显示在折叠的组下时，组标题不再汇总它。");
         });
 
         // A member whose start the Worker refuses is reported under the group's label, like the rest of the group.
@@ -119,8 +137,11 @@ internal static partial class SelfTestRunner
             PumpUntil(() => HeaderShows(f.Window, "StopPlanButton", enabled: true), "A 运行中应可停止。");
             var header = f.Window.Sidebar.ConfigurationList.Rows.Children.OfType<ConfigurationGroupHeader>().Single();
             Require(System.Windows.Automation.AutomationProperties.GetName(header.RunButton) == "停止整组"
-                && header.StopGlyph.Visibility == Visibility.Visible && header.ProgressLabel.Text == "1/2",
-                "运行中组标题应提供停止并显示进度。");
+                && header.StopGlyph.Visibility == Visibility.Visible, "运行中组标题应提供停止。");
+            var runningRow = ConfigurationRows(f.Window).Single(r => r.Id == f.A);
+            Require(runningRow.StatusDot.Tag is "Running" && runningRow.StatusDot.Visibility == Visibility.Visible
+                && ConfigurationRows(f.Window).Where(r => r != runningRow).All(r => r.StatusDot.Tag is null),
+                "运行中的配置应显示绿点，其他配置不显示状态点。");
             var menu = OpenGroupMenu(header);
             Require(menu.Items.OfType<MenuItem>().Single(i => i.Name == "RunConfigurationGroupMenuItem").Header as string == "停止整组"
                 && !menu.Items.OfType<MenuItem>().Single(i => i.Name == "DeleteConfigurationGroupMenuItem").IsEnabled,
@@ -139,7 +160,7 @@ internal static partial class SelfTestRunner
             Require(f.Prepared.SequenceEqual([f.A]) && f.Session.HasChildSession && f.Wts.LogoffAttempts.Count == 0
                 && f.Activity.Contains("整组「日常组」已停止"), "停止整组不再运行剩余项，并保留分身。");
             Require(header.PlayGlyph.Visibility == Visibility.Visible && header.RunButton.IsEnabled
-                && header.ProgressLabel.Tag is false, "整组结束后组标题应恢复运行整组。");
+                && header.StopGlyph.Visibility == Visibility.Collapsed, "整组结束后组标题应恢复运行整组。");
         });
 
         // Stopping while C is being prepared does not submit C.

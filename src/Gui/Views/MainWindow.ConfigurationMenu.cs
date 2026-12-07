@@ -24,6 +24,7 @@ public partial class MainWindow
                 : TaskPlanEditor.RenameConfiguration(id, name, unattended));
         TaskPlanEditor.CommitConfigurationName = _configurationNameEditing.Commit;
         list.CanEdit = TaskPlanEditor.CanChangeConfiguration;
+        list.LastRunFailed = id => _runRecords.For(id)?.State == Protocol.RunState.Failed;
         list.NameEditing = _configurationNameEditing;
         list.ConfigurationRequested += (_, id) => {
             if (TaskPlanEditor.ActivateConfiguration(id)) {
