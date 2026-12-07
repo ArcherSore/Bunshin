@@ -136,7 +136,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         // Evidence reaches the lifecycle before the Worker's state event reaches the window, so the window takes the
         // coordinator's snapshot here too: the Running Configuration and the Run on screen come from the same moment.
         _lifecycle.Changed += () => {
-            _workerSnapshot = _workerCoordinator.Snapshot;
+            _workerSnapshot = _workerCoordinator.ReadPublishedSnapshot();
             RefreshRuntimeControls();
         };
         _lifecycle.ScheduledCompleted += terminal => ScheduledRunCompleted?.Invoke(this, terminal);

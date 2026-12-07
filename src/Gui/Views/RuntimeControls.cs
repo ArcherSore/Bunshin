@@ -86,13 +86,12 @@ internal static class RuntimeControls
             session.PreviewVisible ? DesktopAction.Hide : DesktopAction.Show,
             sessionConnected && commandsAvailable,
             DesktopStatusOf(session, action is RuntimeAction.InProgress { Kind: ProgressKind.PreparingEnvironment }));
-        // Exiting locks every configuration, so the Run no longer locks only its own.
-        var state = new RuntimeControlState(action, editable, configurationLock, desktop, commandsAvailable,
-            exiting ? null : running);
         // The panel follows the Active Configuration: while another configuration's Run goes on, this one can only
         // wait for it. Action keeps describing that Run for the environment-level controls.
-        return state.RunLocksOnlyItsConfiguration && running!.Id != activeId
-            ? state with { PlanAction = new RuntimeAction.Start(false, StartBlocker.RunningElsewhere) } : state;
+        RuntimeAction? planAction = running is { } other && other.Id != activeId && RunGoesOn(action)
+            ? new RuntimeAction.Start(false, StartBlocker.RunningElsewhere) : null;
+        return new RuntimeControlState(action, editable, configurationLock, desktop, commandsAvailable, running,
+            planAction, exiting);
     }
 
     // What the desktop toggle reports. It follows the Child Session, so a toggle that is briefly unavailable during
@@ -112,6 +111,10 @@ internal static class RuntimeControls
             _ => DesktopStatus.NotRunning
         };
     }
+
+    // A Run that starts, runs or stops, as opposed to preparation, ending or recovery around it.
+    internal static bool RunGoesOn(RuntimeAction action) => action is RuntimeAction.Stop
+        or RuntimeAction.InProgress { Kind: ProgressKind.StartingRun or ProgressKind.StoppingRun };
 
     // The Stop operation rechecks this when it runs, because the Run may move on while the operation waits.
     internal static bool IsStoppable(RunSnapshot run) => run.Items.Any(item =>
@@ -202,13 +205,13 @@ internal sealed record DesktopToggle(DesktopAction Action, bool Enabled, Desktop
 // Start and Stop.
 internal sealed record RuntimeControlState(
     RuntimeAction Action, bool ConfigurationEditable, LockReason? ConfigurationLock, DesktopToggle Desktop,
-    bool CommandsAvailable, RunningConfiguration? Running = null, RuntimeAction? PlanAction = null)
+    bool CommandsAvailable, RunningConfiguration? Running = null, RuntimeAction? PlanAction = null,
+    bool Exiting = false)
 {
-    // While a Run starts, runs or stops, and its configuration is known. Preparation, ending and recovery still lock
-    // every configuration.
+    // While a Run starts, runs or stops, and its configuration is known. Preparation, ending, recovery and exiting
+    // still lock every configuration.
     internal bool RunLocksOnlyItsConfiguration => ConfigurationLock == LockReason.RunActive && Running is not null
-        && Action is RuntimeAction.Stop
-            or RuntimeAction.InProgress { Kind: ProgressKind.StartingRun or ProgressKind.StoppingRun };
+        && !Exiting && RuntimeControls.RunGoesOn(Action);
 
     internal bool CanEdit(Guid configurationId) => ConfigurationEditable
         || RunLocksOnlyItsConfiguration && Running!.Id != configurationId;

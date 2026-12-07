@@ -326,7 +326,7 @@ internal static partial class SelfTestRunner
                 Worker = Observed(WorkerObservation.Connected, ScenarioWorker(digest, WorkerState.Faulted)),
                 Exiting = true
             }, new(new RuntimeAction.Recover(false, RecoveryReason.RuntimeFaulted), false, runtimeBusy, waiting,
-                false)),
+                false, Exiting: true)),
             ("Worker 故障时正在显示子桌面", start with {
                 Worker = Observed(WorkerObservation.Connected, ScenarioWorker(digest, WorkerState.Faulted)),
                 PendingOperation = PendingOperation.ShowingDesktop
@@ -367,9 +367,13 @@ internal static partial class SelfTestRunner
                 Worker = Observed(WorkerObservation.Connected, ScenarioWorker(digest, WorkerState.NotReady))
             }, new(new RuntimeAction.Prepare(true), true, null, background, true)),
             ("退出中", start with { Exiting = true },
-                new(BlockedStart(StartBlocker.CommandsUnavailable), false, runtimeBusy, waiting, false)),
+                new(BlockedStart(StartBlocker.CommandsUnavailable), false, runtimeBusy, waiting, false, Exiting: true)),
             ("退出中且运行中", start with { Worker = Observed(WorkerObservation.Connected, running), Exiting = true },
-                new(new RuntimeAction.Stop(false), false, runActive, waiting, false)),
+                new(new RuntimeAction.Stop(false), false, runActive, waiting, false, Exiting: true)),
+            // Exiting locks every configuration, yet the other configuration's panel still waits for the Run.
+            ("退出中且运行中，看其他配置", viewingA with { ActiveConfigurationId = Guid.NewGuid(), Exiting = true },
+                new(new RuntimeAction.Stop(false), false, runActive, waiting, false, Running: a,
+                    PlanAction: BlockedStart(StartBlocker.RunningElsewhere), Exiting: true)),
             ("正在结束分身", start with { Session = ScenarioSession(ChildSessionState.Disconnecting) },
                 new(new RuntimeAction.Prepare(false), false, runtimeBusy,
                     waiting with { Status = DesktopStatus.Ending }, false)),

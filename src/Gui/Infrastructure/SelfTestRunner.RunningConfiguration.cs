@@ -166,7 +166,7 @@ internal static partial class SelfTestRunner
                 "甲结束后应可编辑并显示上次运行。");
         }, beforePrepare: _ => {
             // A manual start submits only to a connected Child Session; group runs skip that check.
-            ConnectTestDesktop(fixture!.Session, fixture.SessionId);
+            ShowConnectedDesktop(fixture!.Window, fixture.Session, fixture.SessionId);
             return Task.CompletedTask;
         });
     }
