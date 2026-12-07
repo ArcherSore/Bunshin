@@ -284,6 +284,9 @@ internal static partial class SelfTestRunner
                     ShowConnectedDesktop(window, session, record.ChildSessionId);
                     PumpUntil(() => ShownRunRecord(window).StartsWith("本次运行", StringComparison.Ordinal),
                         "重连后应显示仍在运行的 Run。");
+                    PumpUntil(() => window.RunningConfiguration?.Id == daily
+                        && window.Header.ScheduleStatusText.Text.EndsWith(" · " + ProjectOf(window).Configurations.Single(c => c.Id == daily).Name),
+                        "接管已有 Run 时应按持久化归属显示运行配置。");
                     finish.SetResult();
                     PumpUntil(() => ShownRunRecord(window).Length == 0, "结果不应记到当前查看的其他配置。");
                     ShowConfiguration(window, daily);

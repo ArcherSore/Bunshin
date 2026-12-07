@@ -94,7 +94,7 @@ internal static partial class SelfTestRunner
         void Open(Action<MainWindow> verify, DispatcherTimer? timer = null) =>
             WithRuntimeControlWindow(logger, directory, verify, scheduleClock: clock, scheduleTimer: timer,
                 launchCommand: new(AutoStart: true), prepareEnvironment: (project, _, _) => {
-                    starts.Add(project.ActiveConfigurationId);
+                    starts.Add(PreparingConfiguration(project).Id);
                     throw new InvalidOperationException("模拟准备失败");
                 });
 
@@ -181,7 +181,7 @@ internal static partial class SelfTestRunner
             var d = project.CreateConfiguration();
             project.RenameConfiguration(d, "新启用");
             project.AddItem(Protocol.PlanItemKind.MaaTask, task);
-            project.ActivateConfiguration(c);
+            ShowConfiguration(window, c);
             ClickOnboarding(window, "ScheduleNavigationItem");
             var failures = new List<string>();
             var logs = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -198,9 +198,10 @@ internal static partial class SelfTestRunner
                 _ = window.CheckScheduledRunsAsync();
                 PumpUntil(() => preparations.Count == 1, "首份无效配置之后应开始准备下一份。");
                 Require(preparations.SequenceEqual([b]) && failures is [{ } failure] && failure.Contains("无任务")
-                    && project.ActiveConfigurationId == b, "同刻应先报告 A 无效，再按配置列表顺序接纳 B。");
-                Require(window.ScheduleView.IsVisible && window.Sidebar.ConfigurationList.ActiveConfigurationId == b,
-                    "定时页应保持可见，首页选中的配置应随获准启动更新。");
+                    && project.ActiveConfigurationId == c, "同刻应先报告 A 无效，再按配置列表顺序接纳 B。");
+                Require(window.ScheduleView.IsVisible && window.Sidebar.ConfigurationList.ActiveConfigurationId == c
+                    && window.Header.ScheduleStatusText.Text.EndsWith(" · 第一班"),
+                    "定时页应保持可见，页头显示准备目标，侧栏保留原选择。");
                 project.AddSchedulePolicy(d, "刚刚启用");
                 Require(window.CheckScheduledRunsAsync().IsCompletedSuccessfully
                     && logs.Any(line => line.Contains("新启用")),
@@ -217,7 +218,8 @@ internal static partial class SelfTestRunner
                 Require(activity.Contains("启动「第一班」（早班 08:00）") && activity.Contains("跳过「第二班」：与「第一班」同时到点")
                     && activity.Contains("跳过「第二班」：正在运行其他任务") && activity.Contains("「无任务」未能启动：执行计划为空")
                     && activity.Contains("「第一班」未能启动：桌面分身启动失败（准备失败）"), "运行动态应区分启动、跳过和启动失败。");
-                Require(preparations.SequenceEqual([b]) && failures.Count == 2
+                Require(window.RunningConfiguration is null && !window.Header.ScheduleStatusText.Text.Contains("第一班")
+                    && preparations.SequenceEqual([b]) && failures.Count == 2
                     && logs.Count(line => line.Contains("第二班")) == 2,
                     "B 准备失败不让位给 C，两分钟分别记录 C 的跳过原因，保持无重试、无额外通知。");
             } finally {
@@ -225,7 +227,7 @@ internal static partial class SelfTestRunner
                 logger.EntryWritten -= Record;
             }
         }, scheduleClock: clock, prepareEnvironment: async (project, _, _) => {
-            preparations.Add(project.ActiveConfigurationId);
+            preparations.Add(PreparingConfiguration(project).Id);
             await release.Task;
             throw new InvalidOperationException("准备失败");
         });
@@ -241,7 +243,7 @@ internal static partial class SelfTestRunner
             Guid a = default, b = default, u = default, group = default;
             void Open(Action<MainWindow> verify) => WithRuntimeControlWindow(logger, root, verify, scheduleClock: clock,
                 prepareEnvironment: (project, _, _) => {
-                    preparations.Add(project.ActiveConfigurationId);
+                    preparations.Add(PreparingConfiguration(project).Id);
                     throw new InvalidOperationException("模拟准备失败");
                 });
             Open(window => {
@@ -380,7 +382,7 @@ internal static partial class SelfTestRunner
                         "遇忙的机会应只记录一次跳过，不得通知失败或重试。");
                 }, scheduleClock: clock, launchCommand: new(AutoStart: true, Instance: boot.ToString()),
                     prepareEnvironment: async (project, _, _) => {
-                        preparations.Add(project.ActiveConfigurationId);
+                        preparations.Add(PreparingConfiguration(project).Id);
                         await release.Task;
                         throw new InvalidOperationException("结束模拟启动");
                     });

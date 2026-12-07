@@ -151,7 +151,7 @@ internal static partial class SelfTestRunner
                     "应复用已确认的分身注销结果，在 Worker 退出后准备目标配置。");
             }, session: session, coordinator: coordinator, environment: environment, scheduleClock: clock,
                 prepareEnvironment: (project, _, _) => {
-                    prepared.Add(project.ActiveConfigurationId);
+                    prepared.Add(PreparingConfiguration(project).Id);
                     throw new InvalidOperationException("模拟新环境准备失败");
                 });
         }, workerListed: () => true);

@@ -6,7 +6,7 @@ namespace Gui.Runtime;
 
 internal sealed partial class RunLifecycleReducer
 {
-    private void Observe(WorkerObservationBatch b, string? configurationName)
+    private void Observe(WorkerObservationBatch b, RunningConfiguration? configuration)
     {
         if (b.Kind == WorkerEvidenceKind.ProcessExited && b.Connection is { } exited) {
             Disconnect(exited, exited: true);
@@ -72,7 +72,7 @@ internal sealed partial class RunLifecycleReducer
             }
             // Settle the published view even if a full read is outstanding or its reply arrived behind it.
             if (fresh?.LastRun is { } currentLast) ObserveRun(fresh, currentLast, false);
-            if (frame.ActiveRun != null) ObserveRun(frame, frame.ActiveRun, true, configurationName);
+            if (frame.ActiveRun != null) ObserveRun(frame, frame.ActiveRun, true, configuration);
             foreach (var r in state.Runs.Values.Where(r => r.Key.WorkerInstanceId == id.WorkerInstanceId && !r.Settled)) {
                 if (!state.Current.Fresh || r.Conclusion == StartConclusion.Accepted && !CurrentShowsActive(r))
                     Save(r with { NeedQuery = true });
@@ -153,7 +153,7 @@ internal sealed partial class RunLifecycleReducer
         }
     }
 
-    private void ObserveRun(WorkerSnapshot frame, RunSnapshot snapshot, bool active, string? configurationName = null,
+    private void ObserveRun(WorkerSnapshot frame, RunSnapshot snapshot, bool active, RunningConfiguration? configuration = null,
         bool deferUntilReconnected = false)
     {
         var key = new RunKey(frame.WorkerInstanceId, snapshot.RunId);
@@ -177,8 +177,8 @@ internal sealed partial class RunLifecycleReducer
         if (r.AwaitingReconnectQuery && r.ReconnectEvidence?.LastRun is { } terminal
             && terminal.RunId == key.RunId && terminal.PlanDigest == r.Digest) return;
         if (CurrentShowsActive(r)) {
-            if (r.Owner == null && r.TakeoverConfigurationName == null && !string.IsNullOrWhiteSpace(configurationName))
-                r = r with { TakeoverConfigurationName = configurationName };
+            if (r.Owner == null && r.TakeoverConfiguration == null && configuration != null)
+                r = r with { TakeoverConfiguration = configuration };
             var faulted = state.Current.WorkerSnapshot!.WorkerState == WorkerState.Faulted;
             if (r.SeenActive && faulted && !r.SeenFaulted && r.Notification == NotificationSlot.Open)
                 r = r.AwaitingReconnectQuery ? r with { ReconnectFaultPending = true } : NotifyFault(r);

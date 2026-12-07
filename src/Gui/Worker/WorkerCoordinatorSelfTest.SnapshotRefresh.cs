@@ -16,8 +16,9 @@ internal static partial class WorkerCoordinatorSelfTest
         var cleaned = new List<RunKey>();
         var cleanupDelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var dispatcher = Dispatcher.CurrentDispatcher;
-        using var host = new RunLifecycleHost(f.Coordinator, dispatcher, () => "A",
+        using var host = new RunLifecycleHost(f.Coordinator, dispatcher, _ => new(Guid.Empty, "A"),
             notice => { notices.Add(notice); return Task.FromResult(true); }, () => { }, logger);
+        host.StartObserving();
         host.ScheduledCompleted += run => completed.Add(run.RunId);
         host.CleanupPending += own => {
             cleaned.Add(own.Key);

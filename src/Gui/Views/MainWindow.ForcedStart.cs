@@ -25,7 +25,7 @@ public partial class MainWindow
         var current = lifecycle.Current.WorkerSnapshot;
         var tracked = current?.ActiveRun is { } running
             ? lifecycle.Runs.GetValueOrDefault(new RunKey(current.WorkerInstanceId, running.RunId)) : null;
-        ForcedStartDialog.ShowCountdown(tracked?.Owner?.ConfigurationName ?? tracked?.TakeoverConfigurationName,
+        ForcedStartDialog.ShowCountdown(tracked?.Owner?.ConfigurationName ?? tracked?.TakeoverConfiguration?.Name,
             countdown.ConfigurationName);
         RememberWindowPromptFocus();
         ForcedStartOverlay.Visibility = Visibility.Visible;

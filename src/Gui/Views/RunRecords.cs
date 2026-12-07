@@ -47,6 +47,8 @@ internal sealed class RunRecords
         Load();
     }
 
+    internal Guid? ConfigurationForRun(Guid runId) => _claims.Find(claim => claim.RunId == runId)?.ConfigurationId;
+
     internal RunRecord? For(Guid configurationId) => _records.GetValueOrDefault(configurationId);
 
     // A retry with the same Run ID claims it again, so it counts from its latest submission.

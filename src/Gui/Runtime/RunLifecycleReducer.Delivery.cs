@@ -64,7 +64,7 @@ internal sealed partial class RunLifecycleReducer
 
     private static Present TerminalNotice(TrackedRun r, RunSnapshot terminal)
     {
-        var name = r.Owner?.ConfigurationName ?? r.TakeoverConfigurationName;
+        var name = r.Owner?.ConfigurationName ?? r.TakeoverConfiguration?.Name;
         var subject = string.IsNullOrWhiteSpace(name) ? "任务" : $"「{name}」";
         var succeeded = terminal.State == RunState.Succeeded;
         return new(r.Key, r.Owner, succeeded ? NoticeKind.Succeeded : NoticeKind.Failed,

@@ -7,7 +7,6 @@ namespace Gui.Views;
 public sealed partial class TaskPlanEditor
 {
     private bool _committingConfigurationInput;
-    private Guid? _shownConfigurationId;
 
     internal Func<bool, bool>? CommitConfigurationName { get; set; }
 
@@ -51,14 +50,24 @@ public sealed partial class TaskPlanEditor
     }
 
     // A blank name abandons the edit, as for a configuration name.
-    internal bool RenameConfigurationGroup(Guid id, string name, bool unattended) =>
-        string.IsNullOrWhiteSpace(name) ? Project is not null && Editable : ChangeConfiguration(() => {
+    internal bool RenameConfigurationGroup(Guid id, string name, bool unattended)
+    {
+        if (!Editable || Project is not { } project) return false;
+        if (string.IsNullOrWhiteSpace(name)) return true;
+        try {
             var from = ConfigurationGroupName(id);
-            Project!.RenameConfigurationGroup(id, name);
+            project.RenameConfigurationGroup(id, name);
             if (from != name.Trim()) {
                 _logger.Info($"已重命名配置组{AppLogger.Field("from", from)}{AppLogger.Field("to", name.Trim())}");
             }
-        }, unattended ? System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw : null, groupsOnly: true);
+            ConfigurationsRendered?.Invoke(this, project);
+            RefreshConfigurationValidity(project);
+            return true;
+        } catch (Exception exception) when (!unattended) {
+            HandleProjectEditError("保存任务配置失败", exception);
+            return false;
+        }
+    }
 
     internal bool DeleteConfigurationGroup(Guid id) => ChangeConfiguration(() => {
         var name = ConfigurationGroupName(id);
@@ -140,10 +149,6 @@ public sealed partial class TaskPlanEditor
     private string? ConfigurationName(Guid id) =>
         Project?.Configurations.FirstOrDefault(item => item.Id == id)?.Name;
 
-    // A scheduled start has already saved the activation, so the workspace only follows it.
-    internal void RenderActivatedConfiguration(Guid configurationId) =>
-        RenderConfigurationChange(_shownConfigurationId != configurationId);
-
     private void RenderConfigurationChange(bool switched)
     {
         if (switched) {
@@ -157,14 +162,11 @@ public sealed partial class TaskPlanEditor
         RenderTaskPlan();
     }
 
-    // An unattended activation supplies its own failure reporting, without a dialog nobody can answer.
     // Configuration groups change only the sidebar, so the shown plan and its expanded task stay as they are.
-    internal bool ChangeConfiguration(Action change, Action<Exception>? unattendedFailure = null,
-        bool allowInvalidDraft = false, bool groupsOnly = false)
+    private bool ChangeConfiguration(Action change, bool allowInvalidDraft = false, bool groupsOnly = false)
     {
         try {
             if (!CanChangeConfiguration(allowInvalidDraft)) {
-                unattendedFailure?.Invoke(new InvalidOperationException("无法切换到所选配置。"));
                 return false;
             }
             var project = Project!;
@@ -178,11 +180,7 @@ public sealed partial class TaskPlanEditor
             }
             return true;
         } catch (Exception exception) {
-            if (unattendedFailure is not null) {
-                unattendedFailure(exception);
-            } else {
-                HandleProjectEditError("保存任务配置失败", exception);
-            }
+            HandleProjectEditError("保存任务配置失败", exception);
             return false;
         }
     }

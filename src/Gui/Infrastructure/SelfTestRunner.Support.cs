@@ -338,8 +338,8 @@ internal static partial class SelfTestRunner
                     project.ActivateConfiguration(project.Configurations.Single(c => c.Name == "周常").Id);
                     Publish(last: success);
                     Publish(last: success);
-                    Require(probe.Balloons is [{ Title: "「日常」已完成", Message: "所有任务已执行完成。", Failed: false }],
-                        "成功应使用观察 Run 时的配置名并恰好发出一次气泡。");
+                    Require(probe.Balloons is [{ Title: "任务已完成", Message: "所有任务已执行完成。", Failed: false }],
+                        "没有持久归属的 Run 完成时应省略配置名，只提醒一次。");
                     probe.Balloons.Clear();
                     foreach (var (result, reconnect) in new[] {
                         (RunState.Failed, false), (RunState.Cancelled, false), (RunState.Failed, true)
@@ -347,6 +347,7 @@ internal static partial class SelfTestRunner
                         var fixture = CreateNotificationSnapshot(RunState.Running);
                         var run = fixture.WorkerSnapshot!.ActiveRun!;
                         var terminal = FinishNotificationRun(fixture, result).WorkerSnapshot!.LastRun!;
+                        ClaimRun(window, run.RunId);
                         Publish(run);
                         if (result == RunState.Cancelled) Publish(run with { State = RunState.Stopping });
                         if (reconnect) {

@@ -26,7 +26,7 @@ internal sealed partial class RunLifecycleReducer(RunLifecycleState initial)
     {
         switch (input) {
             case SubmissionStarted e: Register(e); break;
-            case Observed e: Observe(e.Batch, e.ConfigurationName); break;
+            case Observed e: Observe(e.Batch, e.Configuration); break;
             case ConfirmNow e when state.Runs.TryGetValue(e.Key, out var pending) && !pending.Settled:
                 CancelTimer(pending);
                 Save(pending with { NeedQuery = true, Confirmation = pending.Confirmation with { Timer = 0, Due = null } });
