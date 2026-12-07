@@ -57,15 +57,16 @@ public partial class MainWindow
             RuntimeSidebar.RuntimeProgressText.Text = $"{progressText}…";
         }
         ApplyMoreMenu(state);
-        var progress = CurrentRunProgress;
+        var progress = RunProgressFor(state);
         ApplyRuntimeStatus(state);
         ApplyPanelSummary(state, progress);
         RuntimeSidebar.ShowRunResult(state.Action is RuntimeAction.Recover ? null : progress);
         _runTimer.IsEnabled = progress is { Active: true };
 
-        TaskPlanEditor.ApplyConfigurationLock(state.ConfigurationEditable, state.ConfigurationLock);
+        var activeEditable = _projectPlan is { } project && state.CanEdit(project.ActiveConfigurationId);
+        TaskPlanEditor.ApplyConfigurationLock(activeEditable, activeEditable ? null : state.ConfigurationLock);
         TaskPlanEditor.ApplyRunPresentation(state, progress,
-            PlanStartBlocker(action) is { } blocker ? StartBlockerText(blocker) : null);
+            PlanStartBlocker(state.PlanAction ?? action) is { } blocker ? StartBlockerText(blocker, state) : null);
         // 继续运行 is offered beside the result and can be used exactly when 运行 can, for the same reason.
         var continueRun = RuntimeSidebar.ContinueRunButton;
         var continuation = Continuation(progress);
@@ -73,7 +74,7 @@ public partial class MainWindow
         continueRun.IsEnabled = TaskPlanEditor.StartPlanButton.IsEnabled;
         continueRun.ToolTip = continueRun.IsEnabled && continuation is { From: var from }
             ? $"从「{from.TaskLabel}」开始" : TaskPlanEditor.StartPlanButton.ToolTip;
-        ApplyConfigurationLockToShell(state.ConfigurationEditable, state.ConfigurationLock);
+        ApplyConfigurationLockToShell(state);
 
         static Visibility Visible(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
 
@@ -118,7 +119,8 @@ public partial class MainWindow
         RuntimeSidebar.RuntimeStatusPill.ToolTip = state.Desktop.Status == DesktopStatus.Connecting ? PreparationStage() : null;
     }
 
-    private static string StartBlockerText(StartBlocker blocker) => blocker switch {
+    private static string StartBlockerText(StartBlocker blocker, RuntimeControlState state) => blocker switch {
+        StartBlocker.RunningElsewhere => $"正在运行「{state.Running!.Name}」",
         StartBlocker.CommandsUnavailable => "当前操作完成后可开始任务",
         StartBlocker.ProjectNotLoaded => "项目未加载，无法开始任务",
         StartBlocker.NoTasks => "请先添加或勾选要执行的任务",
@@ -158,9 +160,10 @@ public partial class MainWindow
         RuntimeSidebar.EndEnvironmentMenuItem.ToolTip = endBlocker ?? "注销分身，游戏随之关闭";
     }
 
-    // The running Run, or else the 运行记录 of the configuration on screen.
-    private RunProgressView? CurrentRunProgress => _projectPlan is { } project
-        ? RunProgress.Derive(_workerSnapshot.CurrentWorkerSnapshot, _runRecords.For(project.ActiveConfigurationId))
+    // The running Run while it belongs to the configuration on screen, or else that configuration's 运行记录.
+    private RunProgressView? RunProgressFor(RuntimeControlState state) => _projectPlan is { } project
+        ? RunProgress.Derive(state.Running is null || state.Running.Id == project.ActiveConfigurationId
+            ? _workerSnapshot.CurrentWorkerSnapshot : null, _runRecords.For(project.ActiveConfigurationId))
         : null;
 
     // The part of the current plan 继续运行 covers, and the record's item it starts from, as it was named in that Run.
@@ -211,7 +214,7 @@ public partial class MainWindow
             // A failed Run leaves nothing to retry here, so a ready Runtime Environment reads as ready.
             RuntimeAction.Start or RuntimeAction.Retry { Target: RetryTarget.Start } =>
                 PlanStartBlocker(state.Action) is { } blocker
-                    ? (StatusTone.Ok, "就绪", StartBlockerText(blocker), true)
+                    ? (StatusTone.Ok, "就绪", StartBlockerText(blocker, state), true)
                     : (StatusTone.Ok, "就绪", string.Empty, false),
             RuntimeAction.Retry => (StatusTone.Bad, "需重试", "重新准备运行环境后再开始任务", false),
             RuntimeAction.Recover { Reason: var reason } => (StatusTone.Bad, "故障", RecoveryText(reason), false),
@@ -248,7 +251,7 @@ public partial class MainWindow
 
     private void RefreshRunTiming()
     {
-        var progress = CurrentRunProgress;
+        var progress = RunProgressFor(CurrentControls);
         if (progress is not { Active: true }) {
             return;
         }

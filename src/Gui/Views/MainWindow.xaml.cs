@@ -102,7 +102,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         ScheduleView.Attach(() => _projectPlan,
             () => _projectPlan is { } project ? ScheduleTargets(project) : [], ScheduleInvalidReason, HandleOperationError, _scheduleClock,
             Path.Combine(_applicationDirectory, "config", "schedule-share-hint.txt"));
-        TaskPlanEditor.Attach(logger, () => _projectPlan, () => CurrentControls.ConfigurationEditable,
+        TaskPlanEditor.Attach(logger, () => _projectPlan, () => CurrentControls,
             HandleOperationError, OpenTaskDescriptionLink);
         TaskPlanEditor.PlanEdited += (_, _) => {
             _lastStartKey = null;
@@ -415,8 +415,9 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
 
     private void StartPlan(bool continueRun)
     {
-        switch (CurrentControls.Action) {
-            case RuntimeAction.Prepare { Enabled: true } when PlanStartBlocker(CurrentControls.Action) is null:
+        var controls = CurrentControls;
+        switch (controls.PlanAction ?? controls.Action) {
+            case RuntimeAction.Prepare { Enabled: true } when PlanStartBlocker(controls.Action) is null:
             case RuntimeAction.Retry { Target: RetryTarget.Prepare, Enabled: true }:
                 PrepareAndRun(continueRun);
                 break;
@@ -456,7 +457,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
     private bool TryReadContinuation(bool continueRun,
         out IReadOnlyList<(PlanItemKind Kind, string Name)>? tail)
     {
-        tail = continueRun ? Continuation(CurrentRunProgress)?.Tail : null;
+        tail = continueRun ? Continuation(RunProgressFor(CurrentControls))?.Tail : null;
         return !continueRun || tail is not null;
     }
 
@@ -1130,7 +1131,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             && worker.Fresh
             ? PendingOperation.StartingRun : CurrentOperation,
         _environmentPreparationFailed, _exitInProgress, _environment.Ending,
-        _environment.EndUnconfirmed));
+        _environment.EndUnconfirmed, RunningConfiguration, _projectPlan?.ActiveConfigurationId));
 
     // The only refresh path for runtime inputs.
     private void RefreshRuntimeControls()

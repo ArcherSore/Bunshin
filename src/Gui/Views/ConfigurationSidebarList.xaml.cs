@@ -36,6 +36,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     private Guid? _runningConfigurationId;
     private bool _editable;
     private LockReason? _lockReason;
+    private Guid? _lockedConfigurationId;
     private FrameworkElement? _pressed;
     private FrameworkElement? _dragging;
     private WpfPoint _pressPoint;
@@ -55,7 +56,10 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         };
     }
 
+    // Whether configurations may be switched, created, reordered and grouped; committing a focused input first.
     internal Func<bool> CanEdit { get; set; } = () => false;
+    // Whether one configuration may be renamed, which its own Run prevents.
+    internal Func<Guid, bool> CanRename { get; set; } = _ => false;
     // Whether the configuration's latest Run failed; read on every refresh.
     internal Func<Guid, bool> LastRunFailed { get; set; } = _ => false;
     internal ConfigurationNameEditing? NameEditing { get; set; }
@@ -171,19 +175,20 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         }
     }
 
-    internal void ApplyLock(bool editable, LockReason? reason)
+    internal void ApplyLock(bool editable, LockReason? reason, Guid? locked)
     {
-        if (_editable == editable && _lockReason == reason) {
+        if (_editable == editable && _lockReason == reason && _lockedConfigurationId == locked) {
             return;
         }
         _editable = editable;
         _lockReason = reason;
+        _lockedConfigurationId = locked;
         RefreshRows();
     }
 
     internal bool BeginRename(Guid id)
     {
-        if (!CanEdit()) return false;
+        if (_headers.ContainsKey(id) ? !CanEdit() : !CanRename(id)) return false;
         _pressed = null;
         if (_headers.TryGetValue(id, out var header)) {
             NameEditing?.Begin(id, header.NameEditor, header.NameLabel.Text);
@@ -250,7 +255,8 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
             // A folded group still shows its active member, so only the others are summed up.
             var hidden = _collapsed.Contains(group.Id)
                 ? group.MemberIds.Where(id => id != ActiveConfigurationId).ToArray() : [];
-            _headers[group.Id].ShowStatus(hidden.Any(LastRunFailed), group.SchedulePolicies.Count != 0);
+            _headers[group.Id].ShowStatus(hidden.Any(IsRunning), hidden.Any(LastRunFailed),
+                group.SchedulePolicies.Count != 0);
         }
         foreach (var configuration in _configurations) {
             RefreshRow(configuration, _rows[configuration.Id]);
@@ -264,7 +270,9 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         var active = configuration.Id == ActiveConfigurationId;
         var scheduled = configuration.SchedulePolicies.Count != 0;
         var state = scheduled ? _schedule?.ListState(configuration.Id) : null;
-        var reason = _lockReason is null ? null : RuntimeControls.LockMessage(_lockReason);
+        // While only the running configuration is locked, only its row says so.
+        var reason = _lockReason is null || _editable && configuration.Id != _lockedConfigurationId
+            ? null : RuntimeControls.LockMessage(_lockReason);
         row.Show(configuration.Name, _homeActive && active, IsRunning(configuration.Id), LastRunFailed(configuration.Id), scheduled,
             state is { Outcome: not null } next ? $"下次定时 {next.Text}" : null, _editable, active || _editable, reason,
             skippedByGroup: _groupMembers.Contains(configuration.Id) && !configuration.ParticipatesInGroupRun);

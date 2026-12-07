@@ -40,11 +40,12 @@ public partial class ShellSidebar : System.Windows.Controls.UserControl
     internal void FocusToggle() => SidebarToggleButton.Focus();
     internal void FocusSettings() => SettingsNavigationItem.Focus();
     internal void ShowProjectName(string? name) => Wordmark.Text = name ?? AppIdentity.Name;
-    internal void ApplyConfigurationLock(bool editable, LockReason? reason)
+    // locked is the configuration a Run locks on its own while the others stay editable.
+    internal void ApplyConfigurationLock(bool editable, LockReason? reason, Guid? locked)
     {
         NewConfigurationItem.IsEnabled = editable;
         NewGroupButton.IsEnabled = editable;
-        ConfigurationList.ApplyLock(editable, reason);
+        ConfigurationList.ApplyLock(editable, reason, locked);
     }
 
     internal event EventHandler? ToggleRequested;

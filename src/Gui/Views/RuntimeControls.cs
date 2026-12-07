@@ -1,4 +1,5 @@
 using Gui.ChildSession;
+using Gui.Runtime;
 using Protocol;
 using Gui.Worker;
 
@@ -12,7 +13,7 @@ internal static class RuntimeControls
 
     internal static RuntimeControlState Derive(RuntimeControlInputs inputs)
     {
-        var (session, observed, project, pending, preparationFailed, exiting, ending, endUnconfirmed) = inputs;
+        var (session, observed, project, pending, preparationFailed, exiting, ending, endUnconfirmed, running, activeId) = inputs;
         var commandsAvailable = pending == PendingOperation.None && !exiting && !ending
             && session.State is not (ChildSessionState.Connecting or ChildSessionState.Disconnecting);
         var sessionConnected = session.State == ChildSessionState.Connected;
@@ -85,7 +86,11 @@ internal static class RuntimeControls
             session.PreviewVisible ? DesktopAction.Hide : DesktopAction.Show,
             sessionConnected && commandsAvailable,
             DesktopStatusOf(session, action is RuntimeAction.InProgress { Kind: ProgressKind.PreparingEnvironment }));
-        return new RuntimeControlState(action, editable, configurationLock, desktop, commandsAvailable);
+        var state = new RuntimeControlState(action, editable, configurationLock, desktop, commandsAvailable, running);
+        // The panel follows the Active Configuration: while another configuration's Run goes on, this one can only
+        // wait for it. Action keeps describing that Run for the environment-level controls.
+        return state.RunLocksOnlyItsConfiguration && running!.Id != activeId
+            ? state with { PlanAction = new RuntimeAction.Start(false, StartBlocker.RunningElsewhere) } : state;
     }
 
     // What the desktop toggle reports. It follows the Child Session, so a toggle that is briefly unavailable during
@@ -127,7 +132,7 @@ internal sealed record ProjectReadiness(
 internal sealed record RuntimeControlInputs(
     ChildSessionSnapshot Session, WorkerCoordinatorSnapshot Worker, ProjectReadiness Project,
     PendingOperation PendingOperation, bool EnvironmentPreparationFailed, bool Exiting, bool Ending,
-    bool EndUnconfirmed);
+    bool EndUnconfirmed, RunningConfiguration? Running = null, Guid? ActiveConfigurationId = null);
 
 internal enum RetryTarget
 {
@@ -142,7 +147,7 @@ internal enum ProgressKind
 // Why Start cannot run, listed in the order checked so the reason a user can act on comes first.
 internal enum StartBlocker
 {
-    CommandsUnavailable, ProjectNotLoaded, NoTasks, ConfigurationInvalid, RuntimeNotReady
+    CommandsUnavailable, ProjectNotLoaded, NoTasks, ConfigurationInvalid, RuntimeNotReady, RunningElsewhere
 }
 
 // Why only ending the Runtime Environment can recover, in the words the recovery action explains it with.
@@ -189,7 +194,23 @@ internal abstract record RuntimeAction
 // Action is what a click does and Status what the toggle reports; they differ while preparation shows the viewer.
 internal sealed record DesktopToggle(DesktopAction Action, bool Enabled, DesktopStatus Status);
 
-// ConfigurationLock is the lock badge reason; it is null while editing is allowed or no project is loaded.
+// ConfigurationEditable and ConfigurationLock describe the Runtime Environment as a whole; ConfigurationLock is null
+// while editing is allowed or no project is loaded. A Run locks only its Running Configuration once its configuration
+// is known, so the others stay editable. PlanAction, when set, replaces Action for the Active Configuration's own
+// Start and Stop.
 internal sealed record RuntimeControlState(
     RuntimeAction Action, bool ConfigurationEditable, LockReason? ConfigurationLock, DesktopToggle Desktop,
-    bool CommandsAvailable);
+    bool CommandsAvailable, RunningConfiguration? Running = null, RuntimeAction? PlanAction = null)
+{
+    // While a Run starts, runs or stops, and its configuration is known. Preparation, ending and recovery still lock
+    // every configuration.
+    internal bool RunLocksOnlyItsConfiguration => ConfigurationLock == LockReason.RunActive && Running is not null
+        && Action is RuntimeAction.Stop
+            or RuntimeAction.InProgress { Kind: ProgressKind.StartingRun or ProgressKind.StoppingRun };
+
+    internal bool CanEdit(Guid configurationId) => ConfigurationEditable
+        || RunLocksOnlyItsConfiguration && Running!.Id != configurationId;
+
+    // Switching, creating, reordering and grouping configurations, which never change the running one's content.
+    internal bool CanChangeConfigurations => ConfigurationEditable || RunLocksOnlyItsConfiguration;
+}

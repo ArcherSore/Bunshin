@@ -610,8 +610,9 @@ internal static partial class SelfTestRunner
             && System.Windows.Automation.AutomationProperties.GetName(ring) == text;
     }
 
+    // Whether the Active Configuration's content may change; a Run locks only its own configuration.
     private static bool ConfigurationEditable(MainWindow window) =>
-        window.Sidebar.NewConfigurationItem.IsEnabled;
+        window.TaskPlanEditor.TaskShelfHeaderButton.IsEnabled;
 
     private static string? LockText(MainWindow window) =>
         Named<UIElement>(window, "ConfigurationLockBadge").IsVisible

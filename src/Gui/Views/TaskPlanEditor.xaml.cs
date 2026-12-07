@@ -25,7 +25,7 @@ public sealed partial class TaskPlanEditor : System.Windows.Controls.UserControl
 {
     private AppLogger _logger = null!;
     private Func<ProjectPlanModule?> _project = () => null;
-    private Func<bool> _editable = () => false;
+    private Func<RuntimeControlState> _controls = null!;
     private Action<string, Exception> _editFailed = (_, _) => { };
     private Action<Uri> _openDescriptionLink = _ => { };
     private bool _updatingOptionEditors;
@@ -79,21 +79,24 @@ public sealed partial class TaskPlanEditor : System.Windows.Controls.UserControl
     internal event RoutedEventHandler? StartRequested;
     internal event RoutedEventHandler? StopRequested;
 
-    // The window owns the project and the runtime state. Editable and the lock are read fresh on every check, so a
-    // click never acts on a lock the window no longer shows; editFailed reports an edit that could not be saved.
-    internal void Attach(AppLogger logger, Func<ProjectPlanModule?> project, Func<bool> editable,
+    // The window owns the project and the runtime state. The controls are read fresh on every check, so a click never
+    // acts on a lock the window no longer shows; editFailed reports an edit that could not be saved.
+    internal void Attach(AppLogger logger, Func<ProjectPlanModule?> project, Func<RuntimeControlState> controls,
         Action<string, Exception> editFailed, Action<Uri> openDescriptionLink)
     {
         _logger = logger;
         _project = project;
-        _editable = editable;
+        _controls = controls;
         _editFailed = editFailed;
         _openDescriptionLink = openDescriptionLink;
     }
 
     private ProjectPlanModule? Project => _project();
 
-    private bool Editable => _editable();
+    private RuntimeControlState Controls => _controls();
+
+    // Whether the Active Configuration's content may change; a Run locks only its own configuration.
+    private bool Editable => Project is { } project && Controls.CanEdit(project.ActiveConfigurationId);
 
     private ProjectPlanModule RequireProject() =>
         Project ?? throw new InvalidOperationException("项目尚未加载。");

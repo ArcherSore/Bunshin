@@ -24,6 +24,7 @@ public partial class MainWindow
                 : TaskPlanEditor.RenameConfiguration(id, name, unattended));
         TaskPlanEditor.CommitConfigurationName = _configurationNameEditing.Commit;
         list.CanEdit = TaskPlanEditor.CanChangeConfiguration;
+        list.CanRename = TaskPlanEditor.CanChangeConfiguration;
         list.LastRunFailed = id => _runRecords.For(id)?.State == Protocol.RunState.Failed;
         list.NameEditing = _configurationNameEditing;
         list.ConfigurationRequested += (_, id) => {
@@ -52,9 +53,11 @@ public partial class MainWindow
         list.GroupRunToggled += (_, id) => ToggleGroupRun(id);
         Sidebar.NewGroupRequested += (_, _) => CreateSidebarGroup(null);
         Sidebar.NewConfigurationRequested += (_, anchor) => OpenNewConfigurationMenu(anchor);
-        Header.CanEditConfiguration = TaskPlanEditor.CanChangeConfiguration;
+        Header.CanOpenConfigurationMenu = TaskPlanEditor.CanChangeConfiguration;
+        Header.CanRenameConfiguration = () =>
+            _projectPlan is { } project && TaskPlanEditor.CanChangeConfiguration(project.ActiveConfigurationId);
         Header.ConfigurationRenameRequested += (_, _) => {
-            if (TaskPlanEditor.CanChangeConfiguration() && _projectPlan is { } project) {
+            if (_projectPlan is { } project && TaskPlanEditor.CanChangeConfiguration(project.ActiveConfigurationId)) {
                 _configurationNameEditing.Begin(project.ActiveConfigurationId, Header.ConfigurationNameInput, ActiveConfigurationName);
             }
         };
@@ -173,8 +176,11 @@ public partial class MainWindow
             || project.Configurations.FirstOrDefault(c => c.Id == id) is not { } configuration) {
             return;
         }
+        // The running configuration keeps its name and stays; everything else about it may change.
+        var ownEditable = CurrentControls.CanEdit(id);
         var menu = new ConfigurationMenu { HorizontalOffset = -9 };
         var rename = menu.Item("重命名", Symbol.Edit16, "F2", () => {
+            if (!TaskPlanEditor.CanChangeConfiguration(id)) return;
             if (id == project.ActiveConfigurationId && Sidebar.ConfigurationList.ActiveButton is null) {
                 _configurationNameEditing.Begin(id, Header.ConfigurationNameInput, configuration.Name);
                 return;
@@ -185,6 +191,7 @@ public partial class MainWindow
             Sidebar.ConfigurationList.BeginRename(id);
         });
         rename.Name = "RenameConfigurationMenuItem";
+        rename.IsEnabled = ownEditable;
         menu.Items.Add(rename);
         var duplicate = menu.Item("创建副本", Symbol.Copy16, action: () =>
             ShowNewConfiguration(TaskPlanEditor.DuplicateConfiguration(id)));
@@ -223,7 +230,7 @@ public partial class MainWindow
         var delete = menu.Item("删除", Symbol.Delete16, action: () => TaskPlanEditor.DeleteConfiguration(id),
             destructive: true);
         delete.Name = "DeleteConfigurationMenuItem";
-        delete.IsEnabled = project.Configurations.Count > 1;
+        delete.IsEnabled = ownEditable && project.Configurations.Count > 1;
         menu.Items.Add(delete);
         ShowConfigurationMenu(menu, anchor);
     }
@@ -299,15 +306,18 @@ public partial class MainWindow
         menu.IsOpen = true;
     }
 
-    private void ApplyConfigurationLockToShell(bool editable, LockReason? reason)
+    // A Run locks only its own configuration, so a menu or a rename of another one survives its updates.
+    private void ApplyConfigurationLockToShell(RuntimeControlState state)
     {
-        if (!editable) {
+        var editable = state.CanChangeConfigurations;
+        if (!editable || _configurationNameEditing.EditingId is { } editing && !state.CanEdit(editing)) {
             _configurationNameEditing.Cancel();
         }
         if (!editable && _configurationMenu is { } menu) {
             menu.IsOpen = false;
         }
-        Sidebar.ApplyConfigurationLock(editable, reason);
-        Header.AllowConfigurationMenu(editable);
+        Sidebar.ApplyConfigurationLock(editable, state.ConfigurationLock, state.Running?.Id);
+        Header.AllowConfigurationMenu(editable,
+            _projectPlan is { } project && state.CanEdit(project.ActiveConfigurationId));
     }
 }

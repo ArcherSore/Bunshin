@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using Gui.ChildSession;
+using Gui.Runtime;
 using ProjectModel;
 using Protocol;
 using Gui.Views;
@@ -66,13 +67,17 @@ internal static partial class SelfTestRunner
                 (new RuntimeAction.Start(false, StartBlocker.ConfigurationInvalid), "StartPlanButton", true),
                 (new RuntimeAction.Start(false, StartBlocker.RuntimeNotReady), "StartPlanButton", true),
                 (new RuntimeAction.Retry(RetryTarget.Start, true), "StartPlanButton", false),
-                (new RuntimeAction.Retry(RetryTarget.Start, false, StartBlocker.NoTasks), "StartPlanButton", true)
+                (new RuntimeAction.Retry(RetryTarget.Start, false, StartBlocker.NoTasks), "StartPlanButton", true),
+                (new RuntimeAction.Start(false, StartBlocker.RunningElsewhere), "StartPlanButton", true)
             }) {
-                window.ApplyRuntimeControls(new RuntimeControlState(action, true, null, idleDesktop, true));
+                window.ApplyRuntimeControls(new RuntimeControlState(action, true, null, idleDesktop, true,
+                    Running: new(Guid.NewGuid(), "另一份配置")));
                 var button = Named<FrameworkElement>(window, control);
                 Require(button.ToolTip is string == explained && ToolTipService.GetShowOnDisabled(button)
                     && AutomationProperties.GetHelpText(button) == (button.ToolTip as string ?? ""),
                     $"{action} 的说明不符。");
+                Require(action is not RuntimeAction.Start { Blocker: StartBlocker.RunningElsewhere }
+                    || (string)button.ToolTip! == "正在运行「另一份配置」", "被运行中配置挡住时应说出它的名称。");
                 if (action is RuntimeAction.Start && explained) {
                     reasons.Add((string)button.ToolTip!);
                 }
@@ -123,6 +128,18 @@ internal static partial class SelfTestRunner
                 Require(window.Sidebar.NewConfigurationItem.IsEnabled == editable
                     && Named<UIElement>(window, "ConfigurationLockBadge").IsVisible == lockReason is not null,
                     $"配置可编辑={editable}、锁定原因={lockReason} 的显示不符。");
+            }
+            // A Run locks only its own configuration: the others stay editable and show no lock.
+            var active = ProjectOf(window).ActiveConfigurationId;
+            foreach (var (runningId, locked) in new[] { (active, true), (Guid.NewGuid(), false) }) {
+                window.ApplyRuntimeControls(state with {
+                    Action = new RuntimeAction.Stop(true), ConfigurationEditable = false,
+                    ConfigurationLock = LockReason.RunActive,
+                    Running = new(runningId, "运行中的配置")
+                });
+                Require(window.Sidebar.NewConfigurationItem.IsEnabled && ConfigurationEditable(window) != locked
+                    && Named<UIElement>(window, "ConfigurationLockBadge").IsVisible == locked,
+                    $"运行中配置{(locked ? "是" : "不是")}激活配置时，锁定显示不符。");
             }
 
             // The header toggle always shows, even while it cannot be clicked, and names what a click does.
@@ -198,6 +215,9 @@ internal static partial class SelfTestRunner
         var retryPrepare = new RuntimeAction.Retry(RetryTarget.Prepare, true);
         const LockReason runActive = LockReason.RunActive;
         const LockReason runtimeBusy = LockReason.RuntimeBusy;
+        // The panel follows the Active Configuration; only the Running Configuration's own panel offers Stop.
+        var a = new RunningConfiguration(Guid.NewGuid(), "甲");
+        var viewingA = start with { Worker = Observed(WorkerObservation.Connected, running), Running = a, ActiveConfigurationId = a.Id };
         return [
             ("无分身冷启动", stopped,
                 new(new RuntimeAction.Prepare(true), true, null, notRunning, true)),
@@ -251,6 +271,11 @@ internal static partial class SelfTestRunner
             }, new(starting, false, runActive, background, true)),
             ("运行中", start with { Worker = Observed(WorkerObservation.Connected, running) },
                 new(new RuntimeAction.Stop(true), false, runActive, background, true)),
+            ("运行中，看运行中配置", viewingA,
+                new(new RuntimeAction.Stop(true), false, runActive, background, true, Running: a)),
+            ("运行中，看其他配置", viewingA with { ActiveConfigurationId = Guid.NewGuid() },
+                new(new RuntimeAction.Stop(true), false, runActive, background, true, Running: a,
+                    PlanAction: BlockedStart(StartBlocker.RunningElsewhere))),
             ("正在停止任务", start with {
                 Worker = Observed(WorkerObservation.Connected, running), PendingOperation = PendingOperation.StoppingRun
             }, new(stopping, false, runActive, waiting, false)),
@@ -259,6 +284,10 @@ internal static partial class SelfTestRunner
             }, new(stopping, false, runActive, background, true)),
             ("运行中 IPC 暂时断线", start with { Worker = Observed(WorkerObservation.IpcDisconnected, running) },
                 new(Recover(RecoveryReason.WorkerLost), false, runActive, background, true)),
+            // Recovery still locks every configuration, so the other configuration's panel is not told to wait.
+            ("运行中 IPC 暂时断线，看其他配置", viewingA with {
+                Worker = Observed(WorkerObservation.IpcDisconnected, running), ActiveConfigurationId = Guid.NewGuid()
+            }, new(Recover(RecoveryReason.WorkerLost), false, runActive, background, true, Running: a)),
             ("空闲时 IPC 断线", start with { Worker = Observed(WorkerObservation.IpcDisconnected, idle) },
                 new(Recover(RecoveryReason.WorkerLost), false, runtimeBusy, background, true)),
             ("快照断档等待刷新", start with {

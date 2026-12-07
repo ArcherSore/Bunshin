@@ -18,9 +18,13 @@ public sealed partial class TaskPlanEditor
         return CommitConfigurationName?.Invoke(unattended) ?? true;
     }
 
+    // Switching, creating, reordering and grouping; a Run leaves these open once its configuration is known.
     internal bool CanChangeConfiguration() => CanChangeConfiguration(allowInvalidDraft: false);
 
-    private bool CanChangeConfiguration(bool allowInvalidDraft) => Project is not null && Editable
+    // Renaming or deleting one configuration, which its own Run locks.
+    internal bool CanChangeConfiguration(Guid id) => CanChangeConfiguration() && Controls.CanEdit(id);
+
+    private bool CanChangeConfiguration(bool allowInvalidDraft) => Project is not null && Controls.CanChangeConfigurations
         && (CommitFocusedConfigurationInput() || allowInvalidDraft
             && Keyboard.FocusedElement is WpfTextBox { Tag: OptionInputTag tag } editor
             && _invalidInputDrafts.TryGetValue(tag.Key, out var draft) && draft.Text == GetInputText(editor));
@@ -52,7 +56,7 @@ public sealed partial class TaskPlanEditor
     // A blank name abandons the edit, as for a configuration name.
     internal bool RenameConfigurationGroup(Guid id, string name, bool unattended)
     {
-        if (!Editable || Project is not { } project) return false;
+        if (!Controls.CanChangeConfigurations || Project is not { } project) return false;
         if (string.IsNullOrWhiteSpace(name)) return true;
         try {
             var from = ConfigurationGroupName(id);
@@ -114,18 +118,23 @@ public sealed partial class TaskPlanEditor
             + AppLogger.Field("name", ConfigurationName(copy)));
     });
 
-    internal void DeleteConfiguration(Guid id) => ChangeConfiguration(() => {
-        var name = ConfigurationName(id);
-        if (Project!.DeleteConfiguration(id)) {
-            _logger.Info($"已删除配置{AppLogger.Field("name", name)}"
-                + AppLogger.Field("active", ConfigurationName(Project.ActiveConfigurationId)));
-            ConfigurationDeleted?.Invoke(this, id);
-        }
-    });
+    // Checked here as well as on the menu item, because a menu opened before a Run started stays open.
+    internal void DeleteConfiguration(Guid id)
+    {
+        if (!Controls.CanEdit(id)) return;
+        ChangeConfiguration(() => {
+            var name = ConfigurationName(id);
+            if (Project!.DeleteConfiguration(id)) {
+                _logger.Info($"已删除配置{AppLogger.Field("name", name)}"
+                    + AppLogger.Field("active", ConfigurationName(Project.ActiveConfigurationId)));
+                ConfigurationDeleted?.Invoke(this, id);
+            }
+        });
+    }
 
     internal bool RenameConfiguration(Guid id, string name, bool unattended)
     {
-        if (!Editable || Project is not { } project) {
+        if (!Controls.CanEdit(id) || Project is not { } project) {
             return false;
         }
         if (string.IsNullOrWhiteSpace(name)) {
@@ -188,8 +197,10 @@ public sealed partial class TaskPlanEditor
     private bool CommitOptionInput(WpfTextBox textBox, bool unattended = false)
     {
         var text = GetInputText(textBox);
-        if (_updatingOptionEditors || _committingConfigurationInput || !Editable
-            || textBox.Tag is not OptionInputTag tag || tag.Submitted && text == tag.Value) {
+        // Judged by the configuration the input writes to, which a focus change may have left after a switch.
+        if (_updatingOptionEditors || _committingConfigurationInput
+            || textBox.Tag is not OptionInputTag tag || !Controls.CanEdit(tag.ConfigurationId)
+            || tag.Submitted && text == tag.Value) {
             return true;
         }
         if (_invalidInputDrafts.TryGetValue(tag.Key, out var draft) && draft.Text == text) {
