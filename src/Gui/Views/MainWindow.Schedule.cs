@@ -1,3 +1,4 @@
+using Gui.Runtime;
 using ProjectModel;
 using Protocol;
 
@@ -38,13 +39,18 @@ public partial class MainWindow
     private string? ConfigurationName(Guid id) =>
         _projectPlan?.Configurations.FirstOrDefault(item => item.Id == id)?.Name;
 
+    internal RunningConfiguration? RunningConfiguration => _lifecycle.Orchestration.RunningConfiguration;
+
+    private RunningConfiguration? ClaimedConfiguration(Guid runId) =>
+        _runRecords.ConfigurationForRun(runId) is { } id && ConfigurationName(id) is { } name ? new(id, name) : null;
+
     private void ApplyScheduleHeaderStatus(StatusTone tone, string runStatus)
     {
-        var name = ActiveConfigurationName;
+        var suffix = RunningConfiguration is { } configuration ? $" · {configuration.Name}" : "";
         (string Text, string? Brush) status = tone switch {
-            StatusTone.Busy => ($"桌面分身{runStatus} · {name}", "Brush.Warning"),
-            StatusTone.Run => ($"桌面分身运行中 · {name}", "Brush.Success"),
-            StatusTone.Bad => ($"桌面分身{runStatus} · {name}", "Brush.Error"),
+            StatusTone.Busy => ($"桌面分身{runStatus}{suffix}", "Brush.Warning"),
+            StatusTone.Run => ($"桌面分身运行中{suffix}", "Brush.Success"),
+            StatusTone.Bad => ($"桌面分身{runStatus}{suffix}", "Brush.Error"),
             StatusTone.Ok => ("桌面分身已就绪", "Brush.Success"),
             _ => ("桌面分身未启动", null)
         };

@@ -15,7 +15,7 @@ internal sealed class RunLifecycleHost : IDisposable
 {
     private readonly WorkerCoordinator _worker;
     private readonly Dispatcher _dispatcher;
-    private readonly Func<string> _configurationName;
+    private readonly Func<Guid, RunningConfiguration?> _claimedConfiguration;
     private readonly Func<Payload, Task<bool>> _present;
     private readonly Action _requestQuit;
     private readonly AppLogger _logger;
@@ -35,19 +35,20 @@ internal sealed class RunLifecycleHost : IDisposable
     internal event Func<ScheduledSettlement, Task>? CleanupPending;
     internal event Action? Changed;
 
-    internal RunLifecycleHost(WorkerCoordinator worker, Dispatcher dispatcher, Func<string> configurationName,
+    internal RunLifecycleHost(WorkerCoordinator worker, Dispatcher dispatcher, Func<Guid, RunningConfiguration?> claimedConfiguration,
         Func<Payload, Task<bool>> present, Action requestQuit, AppLogger logger, TimeProvider? clock = null)
     {
         _worker = worker;
         _dispatcher = dispatcher;
-        _configurationName = configurationName;
+        _claimedConfiguration = claimedConfiguration;
         _present = present;
         _requestQuit = requestQuit;
         _logger = logger;
         _clock = clock ?? TimeProvider.System;
         _origin = _clock.GetTimestamp();
-        worker.SubscribeStartEvidence(Observe);
     }
+
+    internal void StartObserving() => _worker.SubscribeStartEvidence(Observe);
 
     private void Observe(object? sender, WorkerObservationBatch batch) => Enqueue(new LifecycleEvent.Observed(batch));
 
@@ -77,6 +78,19 @@ internal sealed class RunLifecycleHost : IDisposable
         Orchestration = scheduled ? Orchestration with { ScheduledOperation = operation }
             : Orchestration with { WindowOperation = operation };
         PostDeliveries();
+    }
+
+    internal void BeginPreparation(RunIntent intent)
+    {
+        Orchestration = Orchestration with { Preparing = intent };
+        Changed?.Invoke();
+    }
+
+    internal void EndPreparation(Guid intentId)
+    {
+        if (Orchestration.Preparing?.Id != intentId) return;
+        Orchestration = Orchestration with { Preparing = null };
+        Changed?.Invoke();
     }
 
     internal void SetGroup(GroupRunState? group)
@@ -155,12 +169,25 @@ internal sealed class RunLifecycleHost : IDisposable
 
     private void Reduce(LifecycleEvent input)
     {
-        if (input is LifecycleEvent.Observed { Batch.ObservedSnapshot.ActiveRun: not null } observed)
-            input = observed with { ConfigurationName = _configurationName() };
+        if (input is LifecycleEvent.Observed { Batch.ObservedSnapshot.ActiveRun: { } active } observed)
+            input = observed with { Configuration = _claimedConfiguration(active.RunId) };
         if (input is LifecycleEvent.RetryDue due) CancelTimer(due.Token);
         var transition = RunLifecycleReducer.Reduce(State, input with { At = _clock.GetElapsedTime(_origin) },
             dispatchDelivery: input is LifecycleEvent.DispatchPending, holdManualErrors: HoldManualErrors);
-        Orchestration = Orchestration with { Lifecycle = transition.State };
+        var state = transition.State;
+        var key = Orchestration.RunningKey;
+        var preparing = Orchestration.Preparing;
+        if (input is LifecycleEvent.SubmissionStarted started) {
+            key = started.Key;
+            if (preparing?.Id == started.Intent.Id) preparing = null;
+        }
+        if (key is { } previous && state.Runs.GetValueOrDefault(previous) is not { Settled: false })
+            key = null;
+        if (key == null && state.Current is { Fresh: true, WorkerSnapshot: { ActiveRun: { } takeover } worker }) {
+            var observedKey = new RunKey(worker.WorkerInstanceId, takeover.RunId);
+            if (state.Runs.GetValueOrDefault(observedKey) is { Settled: false }) key = observedKey;
+        }
+        Orchestration = Orchestration with { Lifecycle = state, RunningKey = key, Preparing = preparing };
         if (input is LifecycleEvent.SubmissionStarted { Intent.Source: RunSource.Scheduled } submission)
             Orchestration = Orchestration with { Scheduled = new(submission.Key, submission.Intent.ConfigurationName) };
         foreach (var completion in transition.Effects.OfType<CompleteScheduled>()) {

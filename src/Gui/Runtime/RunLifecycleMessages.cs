@@ -8,7 +8,7 @@ internal abstract record LifecycleEvent
 {
     internal TimeSpan At { get; init; }
     internal sealed record SubmissionStarted(RunIntent Intent, RunKey Key, Submission Submission, RunStartAttempt Attempt) : LifecycleEvent;
-    internal sealed record Observed(WorkerObservationBatch Batch, string? ConfigurationName = null) : LifecycleEvent;
+    internal sealed record Observed(WorkerObservationBatch Batch, RunningConfiguration? Configuration = null) : LifecycleEvent;
     internal sealed record ConfirmNow(RunKey Key) : LifecycleEvent;
     internal sealed record RetryDue(RunKey Key, long Token) : LifecycleEvent;
     internal sealed record Delivered(long Id, bool Presented = true) : LifecycleEvent;

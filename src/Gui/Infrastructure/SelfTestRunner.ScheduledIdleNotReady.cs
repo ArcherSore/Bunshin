@@ -63,12 +63,13 @@ internal static partial class SelfTestRunner
 
             launched = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var target = project.Configurations.Single(c => c.Name == "周常");
-            var activatedBeforeLogoff = false;
+            var viewed = project.ActiveConfigurationId;
+            var keptSelection = false;
             wts.DuringLogoff = _ => {
                 listed = false;
                 using var saved = JsonDocument.Parse(File.ReadAllBytes(configPath));
-                activatedBeforeLogoff = saved.RootElement.GetProperty("ActiveConfigurationId").GetGuid() == target.Id
-                    && window.Dispatcher.Invoke(() => window.Sidebar.ConfigurationList.ActiveConfigurationId == target.Id
+                keptSelection = saved.RootElement.GetProperty("ActiveConfigurationId").GetGuid() == viewed
+                    && window.Dispatcher.Invoke(() => window.Sidebar.ConfigurationList.ActiveConfigurationId == viewed
                         && window.LogLines.OfType<LogEntry>()
                             .Any(e => e.TaskLabel == "定时" && e.Message == $"启动「{target.Name}」"));
             };
@@ -76,7 +77,7 @@ internal static partial class SelfTestRunner
             await Task.WhenAny(start, launched.Task).WaitAsync(token);
             Require(launched.Task.IsCompletedSuccessfully && wts.LogoffAttempts.SequenceEqual([sessionId]),
                 "旧 Worker 空闲且 NotReady 时应注销旧分身并准备新的 Worker。");
-            Require(activatedBeforeLogoff, "注销旧分身前，应已写盘、显示目标标签并记下启动动态。");
+            Require(keptSelection, "注销旧分身前应保留激活配置，并记下目标配置的启动动态。");
             wts.DuringLogoff = _ => listed = false;
             await oldPipe.DisposeAsync();
             var next = await launched.Task;

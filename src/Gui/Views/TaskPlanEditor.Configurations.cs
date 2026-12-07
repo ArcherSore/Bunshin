@@ -7,7 +7,6 @@ namespace Gui.Views;
 public sealed partial class TaskPlanEditor
 {
     private bool _committingConfigurationInput;
-    private Guid? _shownConfigurationId;
 
     internal Func<bool, bool>? CommitConfigurationName { get; set; }
 
@@ -140,10 +139,6 @@ public sealed partial class TaskPlanEditor
     private string? ConfigurationName(Guid id) =>
         Project?.Configurations.FirstOrDefault(item => item.Id == id)?.Name;
 
-    // A scheduled start has already saved the activation, so the workspace only follows it.
-    internal void RenderActivatedConfiguration(Guid configurationId) =>
-        RenderConfigurationChange(_shownConfigurationId != configurationId);
-
     private void RenderConfigurationChange(bool switched)
     {
         if (switched) {
@@ -157,7 +152,7 @@ public sealed partial class TaskPlanEditor
         RenderTaskPlan();
     }
 
-    // An unattended activation supplies its own failure reporting, without a dialog nobody can answer.
+    // Unattended edits propagate save failures to the operation that requested the commit.
     // Configuration groups change only the sidebar, so the shown plan and its expanded task stay as they are.
     internal bool ChangeConfiguration(Action change, Action<Exception>? unattendedFailure = null,
         bool allowInvalidDraft = false, bool groupsOnly = false)

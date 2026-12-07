@@ -26,7 +26,7 @@ internal sealed record TrackedRun(RunKey Key, string Digest)
     internal RunStartAttempt? Attempt { get; init; }
     internal Submission? Submission { get; init; }
     internal ImmutableDictionary<Guid, SendRecord> Sends { get; init; } = ImmutableDictionary<Guid, SendRecord>.Empty;
-    internal string? TakeoverConfigurationName { get; init; }
+    internal RunningConfiguration? TakeoverConfiguration { get; init; }
     internal StartConclusion? Conclusion { get; init; }
     internal string? RejectionCode { get; init; }
     internal bool Settled => TerminalState != null || Conclusion is StartConclusion.NotStarted or StartConclusion.StartUnknown

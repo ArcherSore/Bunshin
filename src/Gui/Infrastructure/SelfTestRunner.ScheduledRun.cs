@@ -43,11 +43,11 @@ internal static partial class SelfTestRunner
             var run = window.TryStartScheduledRunAsync(target);
             PumpUntil(() => run.IsCompleted, "旧分身清理未确认时应结束本轮。");
             Require(run.Result.Disposition == ScheduledRunDisposition.Admitted
-                && project.ActiveConfigurationId == target && !prepared
+                && project.ActiveConfigurationId == original && !prepared
                 && wts.LogoffAttempts.SequenceEqual([7u])
-                && !window.IsVisible && window.Sidebar.ConfigurationList.ActiveConfigurationId == target
+                && !window.IsVisible && window.Sidebar.ConfigurationList.ActiveConfigurationId == original
                 && failures.Single() == $"定时任务未能启动 / 「{targetName}」：旧的桌面分身未能关闭",
-                "获准后激活目标，旧分身未结束必须报告失败并保留现场。");
+                "旧分身未结束必须报告失败并保留当前配置。");
         }, session: session, prepareEnvironment: (_, _, _) => {
             prepared = true;
             return Task.CompletedTask;
@@ -67,13 +67,13 @@ internal static partial class SelfTestRunner
                 release.SetResult();
                 PumpUntil(() => schedule.IsCompleted && boot.IsCompleted, "两种启动都应返回。");
                 var winner = bootFirst ? daily : weekly;
-                Require(preparedIds.SequenceEqual([winner]) && ProjectOf(window).ActiveConfigurationId == winner
+                Require(preparedIds.SequenceEqual([winner]) && ProjectOf(window).ActiveConfigurationId == daily && window.RunningConfiguration is null
                     && boot.Result == bootFirst && schedule.Result.Disposition == (bootFirst
                         ? ScheduledRunDisposition.Busy : ScheduledRunDisposition.Admitted),
                     "先获准者独占准备，另一来源不能切换配置或排队。");
             }, beforeLoad: TwoConfigurations(), launchCommand: new LaunchCommand(AutoStart: true, Instance: "日常"),
                 prepareEnvironment: async (project, _, _) => {
-                    preparedIds.Add(project.ActiveConfigurationId);
+                    preparedIds.Add(PreparingConfiguration(project).Id);
                     await release.Task;
                     throw new InvalidOperationException("模拟环境准备失败");
                 });
@@ -151,6 +151,7 @@ internal static partial class SelfTestRunner
                     wts.ReportedId = 77;
                     wts.Sessions.Add(77);
                 }
+                var viewed = project.ActiveConfigurationId;
                 var start = window.TryStartScheduledRunAsync(target);
                 PumpUntil(() => connected?.IsCompleted == true || start.IsCompleted, "定时执行应接纳新 Worker。");
                 var pipe = connected!.GetAwaiter().GetResult();
@@ -205,6 +206,7 @@ internal static partial class SelfTestRunner
                     PumpUntil(() => start.IsCompleted
                         && coordinator.Snapshot.Observation == WorkerObservation.IpcDisconnected,
                         "丢失回包后应保留现场等待 Worker 重连。");
+                    Require(window.RunningConfiguration?.Id == target, "断连且启动结果未确认时应保留所属配置。");
                     ExpectBusy();
                     connected = Task.Run(() => WorkerCoordinatorSelfTest.OpenConnectionAsync(
                         pipeName, record!, 0, token, activeRun: own, stateRevision: 3));
@@ -241,8 +243,8 @@ internal static partial class SelfTestRunner
                     Require(!window.IsVisible, "定时启动和进度更新应保持窗口隐藏。");
                     window.Show();
                     PumpUntil(() => window.RuntimeSidebar.RunResultSection.IsVisible, "打开窗口后应显示当前运行的进度。");
-                    Require(window.Sidebar.ConfigurationList.ActiveConfigurationId == target && !window.TaskPlanEditor.EmptyPlanPanel.IsVisible,
-                        "恢复可见时目标标签、执行计划与正在运行的任务应一致。");
+                    RequireViewing(window, Path.Combine(directory, "project"), viewed);
+                    Require(window.TaskPlanEditor.EmptyPlanPanel.IsVisible, "恢复窗口后应继续显示用户选中的空配置。");
                     Require(failures.Count == 0 && start.Result.Reason is null, "Worker 已运行时回复超时不得报告启动失败。");
                 } else {
                     var accepted = WireEnvelope.Response(request.Result.Operation, request.Result.RequestId!.Value,
@@ -284,12 +286,12 @@ internal static partial class SelfTestRunner
                 } else if (tickBeforeDispatch) {
                     // Advance IPC on the pool while the dispatcher is still handling the clock tick.
                     var received = snapshot with { LastRun = done, StateRevision = cleanupCollision ? 4 : 3 };
-                    var task = project.SelectedTaskNames.First();
+                    var task = own.Plan.Items.Single().TaskName;
                     var nextTarget = project.CreateConfiguration();
                     project.RenameConfiguration(nextTarget, "下一班");
                     project.AddItem(PlanItemKind.MaaTask, task);
                     project.AddSchedulePolicy(nextTarget, "早班");
-                    project.ActivateConfiguration(target);
+                    project.ActivateConfiguration(viewed);
                     if (cleanupCollision && failCleanup) wts.DuringLogoff = _ => throw new IOException("模拟旧分身注销失败");
                     if (order == SettlementOrder.Reconnect) {
                         received = received with { StateRevision = 6 };
@@ -358,7 +360,7 @@ internal static partial class SelfTestRunner
                         var failedBeforeSwitch = false;
                         window.NotificationRequested += (_, n) => {
                             if (n.Title == $"「{name}」运行失败")
-                                failedBeforeSwitch = project.ActiveConfigurationId == target && completed.SequenceEqual([own.RunId])
+                                failedBeforeSwitch = project.ActiveConfigurationId == viewed && completed.SequenceEqual([own.RunId])
                                     && session.HasChildSession && wts.LogoffAttempts.Count == 0 && exitRequests == 0;
                         };
                         clock.Advance(TimeSpan.FromMinutes(1));
@@ -366,7 +368,7 @@ internal static partial class SelfTestRunner
                         PumpUntil(() => tick.IsCompleted || connected != firstPeer && connected!.IsCompleted,
                             "普通定时 B 应在补查回包前获准启动。");
                         var label = own.Plan.Items.Single().TaskLabel;
-                        Require(failedBeforeSwitch && preparations == 2 && project.ActiveConfigurationId == nextTarget
+                        Require(failedBeforeSwitch && preparations == 2 && project.ActiveConfigurationId == viewed
                             && completed.SequenceEqual([own.RunId]) && wts.LogoffAttempts.SequenceEqual([sessionId])
                             && failures.SequenceEqual([$"「{name}」运行失败 / 失败任务：{label}。打开 Bunshin 查看运行动态。"]),
                             "普通定时 B 到点应先处理 A 的失败，再启动 B。");
@@ -393,8 +395,8 @@ internal static partial class SelfTestRunner
                         || line.Contains("未能启动") || line.StartsWith("启动")));
                     Require(completed.SequenceEqual([own.RunId]) && wts.LogoffAttempts.SequenceEqual([77u, sessionId])
                         && cleanup >= 0 && nextAction > cleanup && preparations == (failCleanup ? 1 : 2)
-                        && project.ActiveConfigurationId == (failCleanup ? target : nextTarget),
-                        "下一班到点时必须先完成原 Run 的收尾动态，再决定是否激活新配置。");
+                        && project.ActiveConfigurationId == viewed,
+                        "下一班到点时必须先完成原 Run 的收尾动态，再决定是否运行下一班。");
                     var expected = new List<string> { $"「{name}」已完成" };
                     if (failCleanup) expected.Add($"「{name}」收尾失败");
                     if (!failCleanup || forceCollision) expected.Add("定时任务未能启动");

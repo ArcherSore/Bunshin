@@ -33,7 +33,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     private GroupRunState? _groupRun;
     private SchedulePreview? _schedule;
     private bool _homeActive;
-    private bool _running;
+    private Guid? _runningConfigurationId;
     private bool _editable;
     private LockReason? _lockReason;
     private FrameworkElement? _pressed;
@@ -156,9 +156,9 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         RefreshRows();
     }
 
-    internal void ShowRunning(bool running)
+    internal void ShowRunning(Guid? configurationId)
     {
-        _running = running;
+        _runningConfigurationId = configurationId;
         RefreshRows();
     }
 
@@ -257,7 +257,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         }
     }
 
-    private bool IsRunning(Guid id) => _running && id == ActiveConfigurationId;
+    private bool IsRunning(Guid id) => id == _runningConfigurationId;
 
     private void RefreshRow(TaskConfiguration configuration, ConfigurationSidebarRow row)
     {

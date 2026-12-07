@@ -117,7 +117,7 @@ internal static partial class RunLifecycleSelfTest
                 active, last, 0, 0);
         }
 
-        internal void Evidence(WorkerObservationBatch b) => Step(new Observed(b, ConfigurationName));
+        internal void Evidence(WorkerObservationBatch b) => Step(new Observed(b, ConfigurationName is { } name ? new(Guid.Empty, name) : null));
         internal void FrameEvent(WorkerSnapshot observed, WorkerCoordinatorSnapshot? current = null) =>
             Evidence(new(Connection, WorkerEvidenceKind.Snapshot,
                 Current: current ?? new(WorkerObservation.Connected, true, observed, ""), ObservedSnapshot: observed));

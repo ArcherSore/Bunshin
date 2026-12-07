@@ -12,41 +12,56 @@ namespace Gui.Infrastructure;
 
 internal static partial class SelfTestRunner
 {
-    private static void VerifyScheduledActivationSaveFailure(AppLogger logger, string directory, string root)
+    private static void VerifyScheduledReadOnlyConfiguration(AppLogger logger, string directory)
     {
-        TwoConfigurations()(root);
-        var wts = new SimulatedWts { Sessions = [7] };
-        using var session = wts.CreateManager(logger);
-        WithRuntimeControlWindow(logger, directory, window => {
-            var project = ProjectOf(window);
-            var original = project.ActiveConfigurationId;
-            var target = project.Configurations.Single(c => c.Name == "周常");
-            Require(original != target.Id && project.CreateRunStartAttempt(target.Id).Plan.Items.Count > 0,
-                "目标配置应与当前配置不同且可执行。");
-            wts.ReportedId = 7;
+        WithGroupRun(logger, directory, f => {
+            var root = Path.Combine(directory, "project");
             var path = Path.Combine(root, "config", "configurations.json");
-            // Allow ordinary reads and writes. Only replacing the destination needs delete sharing.
-            using var locked = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            f.Project.SetInputValue(f.C, "ServerRange", "server_range", "202");
+            // Reads are allowed, but an activation would have to replace this file.
+            using var locked = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             var saved = File.ReadAllBytes(path);
-            var start = window.TryStartScheduledRunAsync(target.Id);
-            PumpUntil(() => start.IsCompleted, "配置替换失败后应结束本次定时启动。");
-            start.GetAwaiter().GetResult();
-            var activity = window.LogLines.OfType<LogEntry>().Where(e => e.TaskLabel == "定时").ToList();
-            Require(activity.Where(e => e.Level == LogLevel.Error).ToArray() is [var failure]
-                && failure.Message.Contains(target.Name)
-                && !activity.Any(e => e.Message.StartsWith("启动「")),
-                "配置替换失败时，运行动态应显示一次目标配置失败且没有启动记录。");
-            Require(wts.LogoffAttempts.Count == 0 && session.HasChildSession
-                && window.Sidebar.ConfigurationList.ActiveConfigurationId == original && project.ActiveConfigurationId == original
-                && saved.SequenceEqual(File.ReadAllBytes(path)),
-                "配置替换失败必须保留当前标签和配置文件，且不注销旧分身。");
-        }, session: session, captureProcesses: () => [],
-            prepareEnvironment: (_, _, _) => throw new InvalidOperationException("不应准备新环境"));
+            var start = f.Window.TryStartScheduledRunAsync(f.C);
+            var member = AcceptGroupMember(f, 0);
+            PumpUntil(() => start.IsCompleted && f.Window.Header.ScheduleStatusText.Text == "桌面分身运行中 · 丙",
+                "定时 Run 应已开始，页头应显示丙。");
+            Require(start.Result.RunId == member.Run.RunId, "启动回执应对应丙的 Run。");
+            RequireServerRange(member.Run, "202");
+            RequireViewing(f.Window, root, f.A);
+            FinishGroupMember(f, member, RunState.Succeeded);
+            var config = Path.Combine(root, "config");
+            PumpUntil(() => !f.Session.HasChildSession && f.Window.RunningConfiguration is null
+                && new RunRecords(config, logger).For(f.C)?.RunId == member.Run.RunId, "丙的成功终态应写入丙的记录。");
+            Require(new RunRecords(config, logger).For(f.A) is null && saved.SequenceEqual(File.ReadAllBytes(path)),
+                "定时运行另一份配置应保留甲的记录和原配置文件。");
+            RequireViewing(f.Window, root, f.A);
+        });
+    }
+
+    private static void VerifyScheduledFocusedInput(AppLogger logger, string directory)
+    {
+        WithGroupRun(logger, directory, f => {
+            var window = f.Window;
+            SetExpandedTask(window, "RealTask");
+            InvokeEditor(window, "RenderTaskPlan");
+            var editor = ConfigurationDescendants(window.TaskPlanEditor.PlanItemsPanel).OfType<TextBox>()
+                .Single(box => AutomationProperties.GetName(box) == "Server range · Server");
+            window.Activate();
+            RequireFocus(ReferenceEquals(Keyboard.Focus(editor), editor), "定时到点前参数输入框应持有焦点。");
+            editor.Text = "303";
+            var start = window.TryStartScheduledRunAsync(f.A);
+            var member = AcceptGroupMember(f, 0);
+            PumpUntil(() => start.IsCompleted, "应已提交激活配置的定时 Run。");
+            RequireServerRange(member.Run, "303");
+            RequireViewing(window, Path.Combine(directory, "project"), f.A);
+            FinishGroupMember(f, member, RunState.Cancelled);
+            PumpUntil(() => window.RunningConfiguration is null, "取消终态应释放运行中配置。");
+        });
     }
 
     private static void VerifyScheduledEdits(AppLogger logger, string directory)
     {
-        RunOnboardingScenario(logger, directory, (window, _) => {
+        RunOnboardingScenario(logger, directory, (window, projectDirectory) => {
             CompleteOnboardingStartup(window);
             EndTour(window);
             var project = ProjectOf(window);
@@ -67,11 +82,13 @@ internal static partial class SelfTestRunner
                 PumpUntil(() => start.IsCompleted, "定时配置校验和模拟准备必须返回。");
                 return start.Result.Disposition;
             }
-            Require(Start(other) == ScheduledRunDisposition.Admitted && project.ActiveConfigurationId == other,
-                "原配置正在编辑的无效输入应保存为草稿，并允许定时配置启动。");
+            Require(Start(other) == ScheduledRunDisposition.Admitted && project.ActiveConfigurationId == id,
+                "定时启动其他配置时，当前无效输入应保留为草稿，侧栏和磁盘上的激活配置都应保持原样。");
+            RequireViewing(window, projectDirectory, id);
+            ShowConfiguration(window, other);
             Require(Start(id) == ScheduledRunDisposition.Invalid && project.ActiveConfigurationId == other,
-                "非当前配置中可以执行到的无效输入也应阻止切换。");
-            project.ActivateConfiguration(id);
+                "非当前配置中可以执行到的无效输入也应阻止该配置运行。");
+            ShowConfiguration(window, id);
             Require(Start(id) == ScheduledRunDisposition.Invalid, "当前可执行任务中的无效输入应阻止定时执行。");
             project.SetSelectedCase("Mode", "Minimal");
             Require(Start(id) == ScheduledRunDisposition.Admitted, "已离开的分支中的旧草稿不应阻止定时执行。");

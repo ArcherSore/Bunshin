@@ -27,12 +27,22 @@ internal static partial class SelfTestRunner
         var project = ProjectPlanModule.Open(root, Path.Combine(root, "config", "configurations.json"));
         var target = project.Configurations.Single(item => item.Name == "周常").Id;
         project.AddSchedulePolicy(target, "早班");
+        var daily = project.ActiveConfigurationId;
+        project.SetInputValue(daily, "ServerRange", "server_range", "101");
+        project.SetInputValue(target, "ServerRange", "server_range", "202");
+        var viewed = project.CreateConfiguration();
         if (scenario == ScheduleScenario.AdjacentMinutes) {
-            var daily = project.ActiveConfigurationId;
             var policy = project.AddSchedulePolicy(daily, "下一班");
             project.UpdateSchedulePolicy(daily, policy with { Times = [new(8, 1)] });
         }
-        CreateIdleSettings(root, logger).ForceScheduledStart.Value = true;
+        var settings = CreateIdleSettings(root, logger);
+        settings.ForceScheduledStart.Value = true;
+        var fromSettings = scenario == ScheduleScenario.ManuallyEnded;
+        if (fromSettings) {
+            settings.UpdateAutoRunConfigurations(AutoRunTarget.Of(project));
+            settings.AutoRunConfiguration.Selected = settings.AutoRunConfiguration.Options.Single(o => o.Name == "日常");
+            settings.AutoRunOnManualLaunch.Value = true;
+        }
 
         var clock = new ScheduleTestClock();
         var exitRequested = false;
@@ -88,6 +98,7 @@ internal static partial class SelfTestRunner
                         PumpUntil(() => HeaderShows(window, "StopPlanButton", enabled: true), "命令行任务应可停止。");
                     }
                 }
+                RequireViewing(window, root, viewed);
                 window.NotificationRequested += (_, notice) => {
                     if (notice.Message.Contains("运行结果未确认")) unconfirmedNotices++;
                 };
@@ -173,11 +184,12 @@ internal static partial class SelfTestRunner
                 if (scenario == ScheduleScenario.Disconnected)
                     Require(noticesAtPreparation == 1 && unconfirmedNotices == 1, "确认旧 Worker 退出后应先发出唯一结论，再进入新环境准备。");
                 Require(!exitRequested && workers.Count == 2 && wts.LogoffAttempts.SequenceEqual([sessionId])
-                    && window.Sidebar.ConfigurationList.ActiveConfigurationId == target,
+                    && window.RunningConfiguration?.Id == target,
                     "新分身应运行所选定时配置。");
+                RequireViewing(window, root, viewed);
             }, session: session, coordinator: coordinator,
                 environment: environment,
-                launchCommand: new(AutoStart: true, Instance: "日常", QuitAfterRun: quitAfterRun), quitAfterRun: () => exitRequested = true,
+                launchCommand: fromSettings ? new() : new(AutoStart: true, Instance: "日常", QuitAfterRun: quitAfterRun), quitAfterRun: () => exitRequested = true,
                 scheduleClock: clock, prepareEnvironment: async (plan, options, _) => {
                     if (workers.Count == 1) noticesAtPreparation = unconfirmedNotices;
                     if (workers.Count == 1 && scenario == ScheduleScenario.AdjacentMinutes) {
@@ -211,7 +223,7 @@ internal static partial class SelfTestRunner
         async Task RunWorker(WorkerAdmissionRecord record, bool boot)
         {
             var previous = boot && scenario == ScheduleScenario.BoundInGate
-                ? WorkerCoordinatorSelfTest.CreateActiveRun(project.CreateRunStartAttempt(project.ActiveConfigurationId)) : null;
+                ? WorkerCoordinatorSelfTest.CreateActiveRun(project.CreateRunStartAttempt(daily)) : null;
             await using var pipe = await WorkerCoordinatorSelfTest.OpenConnectionAsync(pipeName, record, 0, token, previous);
             if (previous != null) {
                 await finishPreviousRun.Task.WaitAsync(token);
@@ -223,6 +235,7 @@ internal static partial class SelfTestRunner
             var request = ProtocolJson.Deserialize<RunStartRequest>(start.Data);
             var attempt = new RunStartAttempt(request.RunId, request.Plan, request.PlanDigest);
             var active = WorkerCoordinatorSelfTest.CreateActiveRun(attempt);
+            RequireServerRange(active, boot ? "101" : "202");
             var running = WorkerCoordinatorSelfTest.CreateSnapshot(record, 0, active) with { StateRevision = previous == null ? 2 : 3 };
             if (!boot || scenario != ScheduleScenario.PendingStart) {
                 await pipe.WriteAsync(StateEvent(running), token);

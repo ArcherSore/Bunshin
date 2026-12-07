@@ -18,9 +18,22 @@ internal sealed record ScheduledSettlement(RunKey Key, string Name,
     internal bool NeedsCleanup => Cleanup is CleanupStage.Pending or CleanupStage.WaitingForGate;
 }
 
+internal sealed record RunningConfiguration(Guid Id, string Name);
+
 // Dispatcher-owned immutable view. An open presenter remains in flight until its receipt.
 internal sealed record RunOrchestration(RunLifecycleState Lifecycle)
 {
+    internal RunIntent? Preparing { get; init; }
+    internal RunKey? RunningKey { get; init; }
+    internal RunningConfiguration? RunningConfiguration {
+        get {
+            if (Preparing is { } preparing) return new(preparing.Input.ConfigurationId, preparing.ConfigurationName);
+            if (RunningKey is not { } key) return null;
+            var run = Lifecycle.Runs[key];
+            return run.Owner is { } owner ? new(owner.Input.ConfigurationId, owner.ConfigurationName) : run.TakeoverConfiguration;
+        }
+    }
+
     internal ScheduledSettlement? Scheduled { get; init; }
     internal PendingOperation WindowOperation { get; init; }
     internal PendingOperation ScheduledOperation { get; init; }

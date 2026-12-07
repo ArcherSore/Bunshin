@@ -50,14 +50,6 @@ public partial class MainWindow
 
     internal event EventHandler<RunSnapshot>? ScheduledRunCompleted;
 
-    private void RenderScheduledActivation(Guid configurationId)
-    {
-        TaskPlanEditor.RenderActivatedConfiguration(configurationId);
-        if (ScheduleView.IsVisible) {
-            ScheduleView.Refresh();
-        }
-    }
-
     // Called on the GUI dispatcher. Invalid leaves the opportunity to the next candidate.
     internal Task<ScheduledRunResult> TryStartScheduledRunAsync(Guid configurationId, string? policyTime = null)
     {
@@ -320,7 +312,7 @@ public partial class MainWindow
 
     private sealed record ChangeOverResult(ScheduledRunResult Result, bool OldSessionUnconfirmed);
 
-    // Activates the configuration, confirms the old Child Session ended, prepares a new one and submits the Run.
+    // Confirms the old Child Session ended, prepares a new one and submits the Run.
     // A group passes stopRequested, checked where a priority request would also prevent the submission, and learns
     // the submitted Run's key through submitting.
     private async Task<ChangeOverResult> ChangeOverAsync(ProjectPlanModule project, Guid configurationId, string name,
@@ -328,12 +320,13 @@ public partial class MainWindow
         string label = ScheduleLabel, Func<bool>? stopRequested = null, Action<RunKey>? submitting = null)
     {
         Guid? submitted = null;
+        var intent = CreateRunIntent(RunSource.Scheduled, configurationId, name) with {
+            KeepEnvironment = keepEnvironment, Label = label
+        };
         var endingOldSession = false;
         ChangeOverResult Done(ScheduledRunResult result) => new(result, endingOldSession);
         SetPendingOperation(PendingOperation.PreparingEnvironment, scheduled: true);
         try {
-            project.ActivateConfiguration(configurationId);
-            RenderScheduledActivation(configurationId);
             AddScheduleActivity(startLine, label: label);
             endingOldSession = true;
             var ended = await _environment.EndWhileExclusiveAsync();
@@ -348,6 +341,7 @@ public partial class MainWindow
                 AddScheduleActivity("已关闭旧的桌面分身", label: label);
             }
             if (!ScheduledStartClosing(exitGeneration)) {
+                _lifecycle.BeginPreparation(intent);
                 await PrepareProjectEnvironmentAsync(project, showDesktop: false);
                 if (!ScheduledStartClosing(exitGeneration) && await WaitForRunStartAsync(scheduled: true)
                     && !ScheduledStartClosing(exitGeneration)) {
@@ -360,8 +354,7 @@ public partial class MainWindow
                     var key = new RunKey(worker.WorkerInstanceId, attempt.RunId);
                     submitted = attempt.RunId;
                     submitting?.Invoke(key);
-                    await SubmitRunAsync(CreateRunIntent(RunSource.Scheduled, configurationId, name)
-                        with { KeepEnvironment = keepEnvironment, Label = label }, key, attempt);
+                    await SubmitRunAsync(intent, key, attempt);
                 }
             }
             return Done(new(ScheduledRunDisposition.Admitted, submitted));
@@ -379,6 +372,7 @@ public partial class MainWindow
             ReportScheduledStartFailure(name, reason, exception, label);
             return Done(new(ScheduledRunDisposition.Admitted, submitted, exception.Message));
         } finally {
+            _lifecycle.EndPreparation(intent.Id);
             SetPendingOperation(PendingOperation.None, scheduled: true);
         }
     }

@@ -113,7 +113,6 @@ public sealed partial class TaskPlanEditor : System.Windows.Controls.UserControl
     internal void ShowProjectUnavailable(string title, string detail)
     {
         _invalidInputDrafts.Clear();
-        _shownConfigurationId = null;
         _expandedTask = null;
         AvailableTasksPanel.Children.Clear();
         PlanItemsPanel.Children.Clear();
@@ -492,7 +491,6 @@ public sealed partial class TaskPlanEditor : System.Windows.Controls.UserControl
         var project = RequireProject();
         _updatingOptionEditors = true;
         try {
-            _shownConfigurationId = project.ActiveConfigurationId;
             ConfigurationsRendered?.Invoke(this, project);
             RenderAvailableTaskShelf(project);
             RenderPlanItems(project);
