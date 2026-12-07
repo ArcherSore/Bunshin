@@ -16,7 +16,9 @@ internal static partial class SelfTestRunner
 {
     private static void VerifyRunningConfigurationLock(AppLogger logger, string directory)
     {
+        GroupRunFixture? fixture = null;
         WithGroupRun(logger, directory, f => {
+            fixture = f;
             var window = f.Window;
             var start = Named<WpfButton>(window, "StartPlanButton");
             var stop = Named<WpfButton>(window, "StopPlanButton");
@@ -162,6 +164,10 @@ internal static partial class SelfTestRunner
             View(f.A);
             Require(ConfigurationEditable(window) && headerName.IsEnabled && toggle.Content as string == "上次运行",
                 "甲结束后应可编辑并显示上次运行。");
+        }, beforePrepare: _ => {
+            // A manual start submits only to a connected Child Session; group runs skip that check.
+            ConnectTestDesktop(fixture!.Session, fixture.SessionId);
+            return Task.CompletedTask;
         });
     }
 }

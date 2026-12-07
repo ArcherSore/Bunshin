@@ -133,7 +133,12 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         ClearDebugFilesOnStartup();
         _environment = environment;
         _lifecycle = new(workerCoordinator, Dispatcher, ClaimedConfiguration, PresentRunAction, RequestQuitAfterRun, logger, scheduleClock);
-        _lifecycle.Changed += RefreshRuntimeControls;
+        // Evidence reaches the lifecycle before the Worker's state event reaches the window, so the window takes the
+        // coordinator's snapshot here too: the Running Configuration and the Run on screen come from the same moment.
+        _lifecycle.Changed += () => {
+            _workerSnapshot = _workerCoordinator.Snapshot;
+            RefreshRuntimeControls();
+        };
         _lifecycle.ScheduledCompleted += terminal => ScheduledRunCompleted?.Invoke(this, terminal);
         _lifecycle.ScheduledCleanupCompleted += () => AddScheduleActivity("全部完成，已关闭桌面分身");
         _lifecycle.CleanupPending += EndScheduledRunAsync;

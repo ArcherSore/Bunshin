@@ -86,7 +86,9 @@ internal static class RuntimeControls
             session.PreviewVisible ? DesktopAction.Hide : DesktopAction.Show,
             sessionConnected && commandsAvailable,
             DesktopStatusOf(session, action is RuntimeAction.InProgress { Kind: ProgressKind.PreparingEnvironment }));
-        var state = new RuntimeControlState(action, editable, configurationLock, desktop, commandsAvailable, running);
+        // Exiting locks every configuration, so the Run no longer locks only its own.
+        var state = new RuntimeControlState(action, editable, configurationLock, desktop, commandsAvailable,
+            exiting ? null : running);
         // The panel follows the Active Configuration: while another configuration's Run goes on, this one can only
         // wait for it. Action keeps describing that Run for the environment-level controls.
         return state.RunLocksOnlyItsConfiguration && running!.Id != activeId
