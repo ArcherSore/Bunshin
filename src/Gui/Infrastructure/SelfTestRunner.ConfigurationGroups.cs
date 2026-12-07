@@ -76,8 +76,13 @@ internal static partial class SelfTestRunner
         Press(SelectButton(loose), Key.Up);
         Require(project.ActiveConfigurationId == active, "向上应越过标题到上一份可见配置。");
         ClickConfigurationButton(header.ToggleButton);
+        Require(ConfigurationRows(window).Select(row => row.Id).SequenceEqual([active, loose]),
+            "折叠组应在组标题下保留当前选中的成员。");
         Press(SelectButton(loose), Key.Home);
-        Require(project.ActiveConfigurationId == loose, "Home 应跳过折叠成员。");
+        Require(project.ActiveConfigurationId == active, "Home 应落到折叠组中选中的成员。");
+        Press(SelectButton(active), Key.Down);
+        Require(project.ActiveConfigurationId == loose && ConfigurationRows(window).Single().Id == loose,
+            "选中别的配置后，折叠组应隐藏原来选中的成员。");
         window.SetPendingOperation(PendingOperation.PreparingEnvironment);
         Press(header.ToggleButton, Key.Apps);
         Require(!window.Sidebar.NewGroupButton.IsEnabled && header.ToggleButton.ContextMenu is null

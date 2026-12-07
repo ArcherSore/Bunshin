@@ -112,10 +112,9 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
             for (var index = 0; index < group.MemberIds.Count; index++) {
                 _placement[group.MemberIds[index]] = (group.Id, index);
             }
-            if (!folded) {
-                foreach (var id in group.MemberIds) {
-                    ordered.Add(_rows[id]);
-                }
+            // A folded group still shows its active member under the title, as Claude Desktop does.
+            foreach (var id in group.MemberIds.Where(id => !folded || id == active)) {
+                ordered.Add(_rows[id]);
             }
         }
         _groupMembers = members;
