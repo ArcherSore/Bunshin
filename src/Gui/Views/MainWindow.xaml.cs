@@ -1136,7 +1136,8 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             && worker.Fresh
             ? PendingOperation.StartingRun : CurrentOperation,
         _environmentPreparationFailed, _exitInProgress, _environment.Ending,
-        _environment.EndUnconfirmed, RunningConfiguration, _projectPlan?.ActiveConfigurationId));
+        _environment.EndUnconfirmed, RunningConfiguration, _projectPlan?.ActiveConfigurationId,
+        _lifecycle.Orchestration.Group?.GroupId));
 
     // The only refresh path for runtime inputs.
     private void RefreshRuntimeControls()

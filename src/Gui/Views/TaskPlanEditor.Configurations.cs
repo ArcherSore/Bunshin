@@ -24,6 +24,14 @@ public sealed partial class TaskPlanEditor
     // Renaming or deleting one configuration, which its own Run locks.
     internal bool CanChangeConfiguration(Guid id) => CanChangeConfiguration() && Controls.CanEdit(id);
 
+    // Moving into, out of or within a group, group-run participation, and deleting a group or its members, which a
+    // whole-group run locks for its own group. Null stands for no group.
+    internal bool CanChangeGroup(Guid? groupId) => CanChangeConfiguration() && Controls.CanChangeGroup(groupId);
+
+    // The group a configuration belongs to.
+    private Guid? GroupOf(Guid configurationId) =>
+        Project?.ConfigurationGroups.SingleOrDefault(group => group.MemberIds.Contains(configurationId))?.Id;
+
     private bool CanChangeConfiguration(bool allowInvalidDraft) => Project is not null && Controls.CanChangeConfigurations
         && (CommitFocusedConfigurationInput() || allowInvalidDraft
             && Keyboard.FocusedElement is WpfTextBox { Tag: OptionInputTag tag } editor
@@ -33,14 +41,14 @@ public sealed partial class TaskPlanEditor
         var id = Project!.CreateConfiguration(groupId);
         _logger.Info($"已新建配置{AppLogger.Field("name", ConfigurationName(id))}"
             + (groupId is { } group ? AppLogger.Field("group", ConfigurationGroupName(group)) : ""));
-    });
+    }, groups: [groupId]);
 
     internal bool CreatePresetConfiguration(string name, Guid? groupId = null) => ChangeConfiguration(() => {
         var id = Project!.CreateConfigurationFromPreset(name, groupId);
         _logger.Info($"已从预设新建配置{AppLogger.Field("preset", name)}"
             + AppLogger.Field("name", ConfigurationName(id))
             + (groupId is { } group ? AppLogger.Field("group", ConfigurationGroupName(group)) : ""));
-    });
+    }, groups: [groupId]);
 
     internal Guid? CreateConfigurationGroup(Guid? withConfiguration)
     {
@@ -49,7 +57,7 @@ public sealed partial class TaskPlanEditor
             id = Project!.CreateConfigurationGroup(withConfiguration);
             _logger.Info($"已新建配置组{AppLogger.Field("name", ConfigurationGroupName(id))}"
                 + (withConfiguration is { } member ? AppLogger.Field("member", ConfigurationName(member)) : ""));
-        }, groupsOnly: true);
+        }, groupsOnly: true, groups: [withConfiguration is { } leaving ? GroupOf(leaving) : null]);
         return changed ? id : null;
     }
 
@@ -77,24 +85,24 @@ public sealed partial class TaskPlanEditor
         var name = ConfigurationGroupName(id);
         Project!.DeleteConfigurationGroup(id);
         _logger.Info($"已删除配置组{AppLogger.Field("name", name)}");
-    }, groupsOnly: true);
+    }, groupsOnly: true, groups: [id]);
 
     internal bool MoveConfigurationToGroup(Guid id, Guid? groupId, int? position = null) => ChangeConfiguration(() => {
         Project!.MoveConfigurationToGroup(id, groupId, position);
         _logger.Info($"已移动配置{AppLogger.Field("name", ConfigurationName(id))}"
             + AppLogger.Field("to", groupId is { } group ? ConfigurationGroupName(group) : "未分组"));
-    }, groupsOnly: true);
+    }, groupsOnly: true, groups: [GroupOf(id), groupId]);
 
     internal bool MoveConfiguration(Guid id, int position) => ChangeConfiguration(() => {
         Project!.MoveConfiguration(id, position);
         _logger.Info($"已调整配置顺序{AppLogger.Field("name", ConfigurationName(id))}"
             + AppLogger.Field("position", position + 1));
-    }, groupsOnly: true);
+    }, groupsOnly: true, groups: [GroupOf(id)]);
 
     internal bool SetParticipatesInGroupRun(Guid id, bool participates) => ChangeConfiguration(() => {
         Project!.SetParticipatesInGroupRun(id, participates);
         _logger.Info($"已{(participates ? "加入" : "退出")}组运行{AppLogger.Field("name", ConfigurationName(id))}");
-    }, groupsOnly: true);
+    }, groupsOnly: true, groups: [GroupOf(id)]);
 
     internal bool MoveConfigurationGroup(Guid id, int position) => ChangeConfiguration(() => {
         Project!.MoveConfigurationGroup(id, position);
@@ -116,12 +124,12 @@ public sealed partial class TaskPlanEditor
         var copy = Project!.DuplicateConfiguration(id);
         _logger.Info($"已创建配置副本{AppLogger.Field("from", ConfigurationName(id))}"
             + AppLogger.Field("name", ConfigurationName(copy)));
-    });
+    }, groups: [GroupOf(id)]);
 
     // Checked here as well as on the menu item, because a menu opened before a Run started stays open.
     internal void DeleteConfiguration(Guid id)
     {
-        if (!Controls.CanEdit(id)) return;
+        if (!Controls.CanEdit(id) || !Controls.CanChangeGroup(GroupOf(id))) return;
         ChangeConfiguration(() => {
             var name = ConfigurationName(id);
             if (Project!.DeleteConfiguration(id)) {
@@ -172,10 +180,13 @@ public sealed partial class TaskPlanEditor
     }
 
     // Configuration groups change only the sidebar, so the shown plan and its expanded task stay as they are.
-    private bool ChangeConfiguration(Action change, bool allowInvalidDraft = false, bool groupsOnly = false)
+    // groups are the ones the change adds to, removes from or reorders, which a whole-group run of any of them forbids.
+    private bool ChangeConfiguration(Action change, bool allowInvalidDraft = false, bool groupsOnly = false,
+        Guid?[]? groups = null)
     {
         try {
-            if (!CanChangeConfiguration(allowInvalidDraft)) {
+            if (groups?.Any(group => !Controls.CanChangeGroup(group)) == true
+                || !CanChangeConfiguration(allowInvalidDraft)) {
                 return false;
             }
             var project = Project!;

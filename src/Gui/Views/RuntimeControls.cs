@@ -13,7 +13,8 @@ internal static class RuntimeControls
 
     internal static RuntimeControlState Derive(RuntimeControlInputs inputs)
     {
-        var (session, observed, project, pending, preparationFailed, exiting, ending, endUnconfirmed, running, activeId) = inputs;
+        var (session, observed, project, pending, preparationFailed, exiting, ending, endUnconfirmed, running, activeId,
+            runningGroupId) = inputs;
         var commandsAvailable = pending == PendingOperation.None && !exiting && !ending
             && session.State is not (ChildSessionState.Connecting or ChildSessionState.Disconnecting);
         var sessionConnected = session.State == ChildSessionState.Connected;
@@ -91,7 +92,7 @@ internal static class RuntimeControls
         RuntimeAction? planAction = running is { } other && other.Id != activeId && RunGoesOn(action)
             ? new RuntimeAction.Start(false, StartBlocker.RunningElsewhere) : null;
         return new RuntimeControlState(action, editable, configurationLock, desktop, commandsAvailable, running,
-            planAction, exiting);
+            planAction, exiting, runningGroupId);
     }
 
     // What the desktop toggle reports. It follows the Child Session, so a toggle that is briefly unavailable during
@@ -137,7 +138,8 @@ internal sealed record ProjectReadiness(
 internal sealed record RuntimeControlInputs(
     ChildSessionSnapshot Session, WorkerCoordinatorSnapshot Worker, ProjectReadiness Project,
     PendingOperation PendingOperation, bool EnvironmentPreparationFailed, bool Exiting, bool Ending,
-    bool EndUnconfirmed, RunningConfiguration? Running = null, Guid? ActiveConfigurationId = null);
+    bool EndUnconfirmed, RunningConfiguration? Running = null, Guid? ActiveConfigurationId = null,
+    Guid? RunningGroupId = null);
 
 internal enum RetryTarget
 {
@@ -202,11 +204,11 @@ internal sealed record DesktopToggle(DesktopAction Action, bool Enabled, Desktop
 // ConfigurationEditable and ConfigurationLock describe the Runtime Environment as a whole; ConfigurationLock is null
 // while editing is allowed or no project is loaded. A Run locks only its Running Configuration once its configuration
 // is known, so the others stay editable. PlanAction, when set, replaces Action for the Active Configuration's own
-// Start and Stop.
+// Start and Stop. RunningGroupId is the group a whole-group run is going through, whose structure that run locks.
 internal sealed record RuntimeControlState(
     RuntimeAction Action, bool ConfigurationEditable, LockReason? ConfigurationLock, DesktopToggle Desktop,
     bool CommandsAvailable, RunningConfiguration? Running = null, RuntimeAction? PlanAction = null,
-    bool Exiting = false)
+    bool Exiting = false, Guid? RunningGroupId = null)
 {
     // While a Run starts, runs or stops, and its configuration is known. Preparation, ending, recovery and exiting
     // still lock every configuration.
@@ -218,4 +220,9 @@ internal sealed record RuntimeControlState(
 
     // Switching, creating, reordering and grouping configurations, which never change the running one's content.
     internal bool CanChangeConfigurations => ConfigurationEditable || RunLocksOnlyItsConfiguration;
+
+    // Moving configurations into, out of or within a group, their group-run participation, and deleting the group or
+    // its members. A whole-group run locks these for its own group only; null stands for no group.
+    internal bool CanChangeGroup(Guid? groupId) =>
+        CanChangeConfigurations && (groupId is null || groupId != RunningGroupId);
 }
