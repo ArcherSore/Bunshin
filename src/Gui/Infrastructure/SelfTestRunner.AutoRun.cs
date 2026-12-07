@@ -286,8 +286,7 @@ internal static partial class SelfTestRunner
                     pipe.DisposeAsync().AsTask().GetAwaiter().GetResult();
                 }
                 AwaitWorker(coordinator, state => state.Observation == WorkerObservation.IpcDisconnected, "应观察到断连。");
-                PumpOnboarding();
-                Require(window.RunningConfiguration?.Id == weekly.Id && window.Header.ScheduleStatusText.Text.EndsWith(" · 周常")
+                PumpUntil(() => window.RunningConfiguration?.Id == weekly.Id && window.Header.ScheduleStatusText.Text.EndsWith(" · 周常")
                     && window.Sidebar.NewConfigurationItem.IsEnabled && ConfigurationEditable(window),
                     "断连恢复期间应保留周常的运行归属，其他配置可编辑。");
                 RequireViewing(window, root, viewed);
