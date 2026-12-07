@@ -136,7 +136,7 @@ internal static partial class SelfTestRunner
             Guid[] before = [f.A, f.B, f.C];
             Require(!editor.MoveConfigurationToGroup(loose, f.Group) && !editor.MoveConfigurationToGroup(f.C, null)
                 && !editor.MoveConfigurationToGroup(f.C, f.Group, 0) && !editor.MoveConfigurationToGroup(f.C, other)
-                && !editor.MoveConfigurationToGroup(member, f.Group) && !editor.MoveConfiguration(f.C, 0)
+                && !editor.MoveConfigurationToGroup(member, f.Group)
                 && !editor.SetParticipatesInGroupRun(f.B, true) && !editor.SetParticipatesInGroupRun(f.C, false)
                 && !editor.DuplicateConfiguration(f.C) && !editor.CreateEmptyConfiguration(f.Group)
                 && editor.CreateConfigurationGroup(f.C) is null && !editor.DeleteConfigurationGroup(f.Group),
@@ -147,7 +147,13 @@ internal static partial class SelfTestRunner
                 && !Participates(f.B) && Participates(f.C) && project.Configurations.Count == configurationCount
                 && project.ConfigurationGroups.Count == 2, "被拒绝的编辑不应改变任何配置或组。");
 
-            // Dragging reaches the same methods through the sidebar's drop.
+            // The sidebar itself refuses to start dragging a member of the running group and to accept a drop into it.
+            Require(list.InRunningGroup(Row(f.A)) && list.InRunningGroup(Row(f.C)) && !list.InRunningGroup(Row(loose))
+                && !list.InRunningGroup(Row(member)), "运行中组的成员不应能开始拖动，其他配置可以。");
+            Require(!list.CanDropAt(At(f.Group, 0.5)) && !list.CanDropAt(At(f.A, 0.25)) && !list.CanDropAt(At(f.C, 0.75))
+                && list.CanDropAt(At(other, 0.5)) && list.CanDropAt(At(loose, 0.25)),
+                "不应能拖放到运行中的组，其他组和未分组仍可。");
+            // Dropping reaches the same methods through the sidebar's drop.
             list.DropAt(loose, false, At(f.Group, 0.5));
             list.DropAt(f.C, false, At(f.A, 0.25));
             list.DropAt(f.C, false, At(other, 0.5));
@@ -206,7 +212,7 @@ internal static partial class SelfTestRunner
                 "整组运行结束后组结构应恢复可编辑。");
         });
 
-        // Stopping the group gives the structure back while the stopped member is still ending.
+        // Stopping the group gives the structure back once the stopped member has ended.
         WithGroupRun(logger, Path.Combine(directory, "stop"), f => {
             var window = f.Window;
             var loose = AddLoose(f);

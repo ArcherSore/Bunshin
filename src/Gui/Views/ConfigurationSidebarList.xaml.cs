@@ -456,9 +456,9 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         && Equals(e.Data.GetData(_dragging is ConfigurationGroupHeader ? GroupDragFormat : DragFormat, false), DraggedId);
 
     // A whole-group run keeps its group's members as they are: none leaves, joins or changes place.
-    private bool InRunningGroup(ConfigurationSidebarRow row) => _groupRun is { } run && _placement[row.Id].Group == run.GroupId;
+    internal bool InRunningGroup(ConfigurationSidebarRow row) => _groupRun is { } run && _placement[row.Id].Group == run.GroupId;
 
-    private bool CanDropAt(double y) => _dragging is ConfigurationGroupHeader || _groupRun is null
+    internal bool CanDropAt(double y) => _dragging is ConfigurationGroupHeader || _groupRun is null
         || ConfigurationDropPoint(y).Group != _groupRun.GroupId;
 
     private DropPoint ConfigurationDropPoint(double y)

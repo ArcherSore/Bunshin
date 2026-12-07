@@ -97,7 +97,7 @@ public sealed partial class TaskPlanEditor
         Project!.MoveConfiguration(id, position);
         _logger.Info($"已调整配置顺序{AppLogger.Field("name", ConfigurationName(id))}"
             + AppLogger.Field("position", position + 1));
-    }, groupsOnly: true, groups: [GroupOf(id)]);
+    }, groupsOnly: true);
 
     internal bool SetParticipatesInGroupRun(Guid id, bool participates) => ChangeConfiguration(() => {
         Project!.SetParticipatesInGroupRun(id, participates);
