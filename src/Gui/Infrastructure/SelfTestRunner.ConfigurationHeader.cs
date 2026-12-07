@@ -50,7 +50,7 @@ internal static partial class SelfTestRunner
             tick.GetAwaiter().GetResult();
             Require(starts.SequenceEqual([second]), "调整侧栏顺序后，同刻定时应由侧栏中排在前面的配置获准。");
         }, scheduleClock: clock, prepareEnvironment: (project, _, _) => {
-            starts.Add(project.ActiveConfigurationId);
+            starts.Add(PreparingConfiguration(project).Id);
             throw new InvalidOperationException("模拟准备结束");
         });
 

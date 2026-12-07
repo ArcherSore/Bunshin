@@ -353,6 +353,16 @@ internal static partial class SelfTestRunner
     private static void InvokeOnboarding(MainWindow window, string name) => typeof(MainWindow)
         .GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null);
 
+    // A window whose Loaded never runs skips startup, which observes the Worker only after the project loads.
+    private static void LoadProjectAndObserve(MainWindow window)
+    {
+        InvokeOnboarding(window, "LoadProject");
+        StartLifecycleObservation(window);
+    }
+
+    private static void StartLifecycleObservation(MainWindow window) => ((Gui.Runtime.RunLifecycleHost)typeof(MainWindow)
+        .GetField("_lifecycle", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!).StartObserving();
+
     private static void SetOnboardingField(MainWindow window, string name, object value) => typeof(MainWindow)
         .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(window, value);
 

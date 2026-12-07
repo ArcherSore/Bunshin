@@ -160,6 +160,11 @@ internal static partial class SelfTestRunner
             var projectDirectory = CreateProjectFixture(windowDirectory);
             var project = ProjectPlanModule.Open(projectDirectory, Path.Combine(projectDirectory, "plan.json"));
             var expected = project.CreateRunStartAttempt(project.ActiveConfigurationId);
+            // A launch decides from the Worker coordinator itself, so it starts without a live Worker and
+            // preparation admits one, as at boot.
+            var fromLaunch = scenario == "launch-end-waiting";
+            var listed = !fromLaunch;
+            var admitted = new TaskCompletionSource<WorkerAdmissionRecord>(TaskCreationOptions.RunContinuationsAsynchronously);
             WithFakeWorker(logger, Path.Combine(windowDirectory, "worker"), (coordinator, record, pipeName) => {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 var begin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -174,15 +179,16 @@ internal static partial class SelfTestRunner
                 var worker = Task.Run(async () => {
                     try {
                         await begin.Task.WaitAsync(timeout.Token);
+                        var peer = fromLaunch ? await admitted.Task.WaitAsync(timeout.Token) : record;
                         await using var pipe = await WorkerCoordinatorSelfTest.OpenConnectionAsync(
-                            pipeName, record, 0, timeout.Token,
+                            pipeName, peer, 0, timeout.Token,
                             initialState: starting ? WorkerState.Starting : WorkerState.Ready);
                         if (starting) {
                             await ready.Task.WaitAsync(timeout.Token);
-                            await pipe.WriteAsync(StateEvent(WorkerCoordinatorSelfTest.CreateSnapshot(record, 0)
+                            await pipe.WriteAsync(StateEvent(WorkerCoordinatorSelfTest.CreateSnapshot(peer, 0)
                                 with { StateRevision = 2 }), timeout.Token);
                         }
-                        var current = WorkerCoordinatorSelfTest.CreateSnapshot(record, 0) with { StateRevision = starting ? 2 : 1 };
+                        var current = WorkerCoordinatorSelfTest.CreateSnapshot(peer, 0) with { StateRevision = starting ? 2 : 1 };
                         while (true) {
                             var request = await WorkerCoordinatorSelfTest.ReadRequestAsync(
                                 pipe, ProtocolOperations.RunStart, timeout.Token, current);
@@ -341,11 +347,12 @@ internal static partial class SelfTestRunner
                             "仅启动或取消准备不得提交任务，一键启动只能提交一次。");
                     }, session: session, coordinator: coordinator, environment: environment,
                         launchCommand: scenario == "launch-end-waiting" ? new(AutoStart: true) : null,
-                        prepareEnvironment: async (_, _, showDesktop) => {
+                        prepareEnvironment: async (prepareProject, _, showDesktop) => {
                             prepareCount++;
                             Require(showDesktop == (scenario == "prepare-only"),
                                 "“启动并运行”默认不显示分身窗口；只有手动“仅启动分身”才显示。");
                             begin.TrySetResult();
+                            if (fromLaunch) await coordinator.PrepareWorkerAsync(record.ChildSessionId, prepareProject, timeout.Token);
                             await prepared.Task;
                             if (scenario == "cancel") {
                                 throw new OperationCanceledException("scripted preparation cancellation");
@@ -364,7 +371,10 @@ internal static partial class SelfTestRunner
                     timeout.Cancel();
                     worker.GetAwaiter().GetResult();
                 }
-            }, runtimeProfileDigest: project.RuntimeProfileDigest);
+            }, () => Volatile.Read(ref listed), project.RuntimeProfileDigest, launchPeer: (next, _) => {
+                Volatile.Write(ref listed, true);
+                admitted.SetResult(next);
+            });
         }
     }
 

@@ -355,6 +355,7 @@ internal static partial class SelfTestRunner
                 window.StartInTray();
                 launch = Task.CompletedTask;
             } else {
+                StartLifecycleObservation(window);
                 launch = window.AutoRunOnLaunchAsync();
             }
             var boot = await WorkerCoordinatorSelfTest.ReadRequestAsync(pipe, ProtocolOperations.RunStart, token);
