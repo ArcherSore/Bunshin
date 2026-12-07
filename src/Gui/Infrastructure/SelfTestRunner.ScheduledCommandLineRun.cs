@@ -95,7 +95,9 @@ internal static partial class SelfTestRunner
                     if (scenario == ScheduleScenario.PendingStart) {
                         Require(coordinator.Snapshot.WorkerSnapshot?.ActiveRun is null, "开始应答可以先于运行快照。");
                     } else {
-                        PumpUntil(() => HeaderShows(window, "StopPlanButton", enabled: true), "命令行任务应可停止。");
+                        PumpUntil(() => window.RunningConfiguration?.Id == daily && ObservedWorker(window)?.ActiveRun is not null
+                            && Named<System.Windows.FrameworkElement>(window, "StartPlanButton").ToolTip as string == "正在运行「日常」",
+                            "命令行任务应在运行，看其他配置时面板应等待它。");
                     }
                 }
                 RequireViewing(window, root, viewed);
@@ -133,7 +135,9 @@ internal static partial class SelfTestRunner
                         && wts.LogoffAttempts.Count == 0 && !stopReply.Task.IsCompleted,
                         "跳过时不得追加倒计时、停止任务或更换分身。");
                     var scheduleEntries = window.LogLines.OfType<LogEntry>().Count(e => e.TaskLabel == "定时");
-                    PumpUntil(() => HeaderShows(window, "StopPlanButton", enabled: true), "命令行任务仍应可停止。");
+                    // Stop belongs to the running configuration's own panel.
+                    ClickConfiguration(window, daily);
+                    PumpUntil(() => HeaderShows(window, "StopPlanButton", enabled: true), "切到命令行任务的配置后应可停止它。");
                     Click(window, "StopPlanButton");
                     PumpUntil(() => stopReply.Task.IsCompleted && window.CurrentOperation == PendingOperation.None,
                         "窗口应已处理本次停止应答。");

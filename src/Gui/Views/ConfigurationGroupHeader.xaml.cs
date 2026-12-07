@@ -42,13 +42,14 @@ public partial class ConfigurationGroupHeader : System.Windows.Controls.UserCont
         RunButton.ToolTip = running || runnable ? action : MainWindow.NoRunMembersReason;
     }
 
-    // The dot sums up the failures a folded group hides. A running member is always the active one, which a folded
-    // group still shows, so the dot is never green. The clock shows the group's own schedule.
-    internal void ShowStatus(bool hiddenFailed, bool scheduled)
+    // The dot sums up the members a folded group hides, a running one before a failed one. The clock shows the
+    // group's own schedule.
+    internal void ShowStatus(bool hiddenRunning, bool hiddenFailed, bool scheduled)
     {
-        StatusDot.Tag = hiddenFailed ? "Failed" : null;
+        StatusDot.Tag = hiddenRunning ? "Running" : hiddenFailed ? "Failed" : null;
         ScheduleIndicator.Tag = scheduled;
-        AutomationProperties.SetName(ToggleButton, hiddenFailed ? $"{NameLabel.Text}，组内有配置上次运行失败" : NameLabel.Text);
+        AutomationProperties.SetName(ToggleButton, hiddenRunning ? $"{NameLabel.Text}，组内有配置正在运行"
+            : hiddenFailed ? $"{NameLabel.Text}，组内有配置上次运行失败" : NameLabel.Text);
     }
 
     internal void ShowDragPlaceholder(bool show)

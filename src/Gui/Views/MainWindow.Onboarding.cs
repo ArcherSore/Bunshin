@@ -47,7 +47,7 @@ public partial class MainWindow
         && OnboardingOverlay.Visibility == Visibility.Visible;
 
     private bool OnboardingCommandsAvailable => CurrentControls.CommandsAvailable
-        && CurrentRunProgress is not { Active: true };
+        && _workerSnapshot.CurrentWorkerSnapshot?.ActiveRun is null;
 
     private bool CanPresentOnboarding => !_onboardingClosed && OnboardingCommandsAvailable
         && IsLoaded && IsVisible && WindowState != WindowState.Minimized

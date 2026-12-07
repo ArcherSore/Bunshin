@@ -266,8 +266,11 @@ internal static partial class SelfTestRunner
                         await pipe.WriteAsync(WireEnvelope.Response(request.Operation, request.RequestId!.Value,
                             new RunStartResponse("accepted")), token);
                     }).GetAwaiter().GetResult();
-                    PumpUntil(() => start.IsCompleted && HeaderShows(window, "StopPlanButton", enabled: true),
-                        "设置启动应直接运行周常。");
+                    // The panel follows the configuration on screen, which waits for 周常 rather than stopping it.
+                    PumpUntil(() => start.IsCompleted && ObservedWorker(window)?.ActiveRun is not null
+                        && HeaderShows(window, "StartPlanButton", enabled: false)
+                        && Named<FrameworkElement>(window, "StartPlanButton").ToolTip as string == "正在运行「周常」",
+                        "设置启动应直接运行周常，看其他配置时面板应等待它。");
                     Require(start.Result && window.Header.ScheduleStatusText.Text == "桌面分身运行中 · 周常",
                         "页头应显示设置选中的配置。");
                     RequireViewing(window, root, viewed);

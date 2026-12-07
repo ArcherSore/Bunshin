@@ -12,6 +12,8 @@ internal sealed class ConfigurationNameEditing(Window window, Func<Guid, string,
     private Edit? _edit;
     private bool _committing;
     internal bool IsEditing => _edit is not null;
+    // The configuration or group being renamed.
+    internal Guid? EditingId => _edit?.ConfigurationId;
 
     internal void Begin(Guid id, WpfTextBox input, string name)
     {

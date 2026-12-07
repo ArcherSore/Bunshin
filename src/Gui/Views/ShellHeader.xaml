@@ -59,7 +59,7 @@
                                HorizontalAlignment="Left" Visibility="Collapsed">
                         <Button x:Name="ConfigurationMenuButton" DockPanel.Dock="Right" Margin="2,0,0,0" Cursor="Hand"
                                 WindowChrome.IsHitTestVisibleInChrome="True" Click="ConfigurationMenu_Click"
-                                PreviewMouseLeftButtonDown="ConfigurationAction_PreviewMouseLeftButtonDown"
+                                PreviewMouseLeftButtonDown="ConfigurationMenu_PreviewMouseLeftButtonDown"
                                 ToolTip="更多配置操作" AutomationProperties.Name="更多配置操作">
                             <Path Data="M1,1 L4.5,4.5 L8,1" StrokeThickness="1.2" StrokeStartLineCap="Round"
                                   StrokeEndLineCap="Round" StrokeLineJoin="Round"
@@ -69,7 +69,7 @@
                             <Button x:Name="ConfigurationNameButton" Width="Auto" Height="32" Padding="8,0" Cursor="Hand"
                                     ToolTip="重命名配置"
                                     WindowChrome.IsHitTestVisibleInChrome="True" Click="ConfigurationName_Click"
-                                    PreviewMouseLeftButtonDown="ConfigurationAction_PreviewMouseLeftButtonDown"
+                                    PreviewMouseLeftButtonDown="ConfigurationName_PreviewMouseLeftButtonDown"
                                     Foreground="{DynamicResource Brush.Text.Primary}">
                                 <Button.Style>
                                     <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">

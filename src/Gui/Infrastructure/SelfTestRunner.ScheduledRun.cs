@@ -242,7 +242,9 @@ internal static partial class SelfTestRunner
                     PumpUntil(() => start.IsCompleted, "观察到运行中的任务后应完成定时提交。");
                     Require(!window.IsVisible, "定时启动和进度更新应保持窗口隐藏。");
                     window.Show();
-                    PumpUntil(() => window.RuntimeSidebar.RunResultSection.IsVisible, "打开窗口后应显示当前运行的进度。");
+                    PumpUntil(() => Named<System.Windows.FrameworkElement>(window, "StartPlanButton").ToolTip as string == $"正在运行「{name}」",
+                        "打开窗口后，看另一份配置时应提示正在运行的配置。");
+                    Require(!window.RuntimeSidebar.RunResultSection.IsVisible, "看另一份配置时不应显示运行中配置的进度。");
                     RequireViewing(window, Path.Combine(directory, "project"), viewed);
                     Require(window.TaskPlanEditor.EmptyPlanPanel.IsVisible, "恢复窗口后应继续显示用户选中的空配置。");
                     Require(failures.Count == 0 && start.Result.Reason is null, "Worker 已运行时回复超时不得报告启动失败。");

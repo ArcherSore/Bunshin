@@ -282,13 +282,22 @@ internal static partial class SelfTestRunner
                 WithRuntimeControlWindow(logger, windowDirectory, window => {
                     ShowConfiguration(window, other);
                     ShowConnectedDesktop(window, session, record.ChildSessionId);
-                    PumpUntil(() => ShownRunRecord(window).StartsWith("本次运行", StringComparison.Ordinal),
-                        "重连后应显示仍在运行的 Run。");
+                    var dailyName = ProjectOf(window).Configurations.Single(c => c.Id == daily).Name;
                     PumpUntil(() => window.RunningConfiguration?.Id == daily
-                        && window.Header.ScheduleStatusText.Text.EndsWith(" · " + ProjectOf(window).Configurations.Single(c => c.Id == daily).Name),
+                        && window.Header.ScheduleStatusText.Text.EndsWith(" · " + dailyName),
                         "接管已有 Run 时应按持久化归属显示运行配置。");
+                    // The panel follows the configuration on screen; only daily's own panel shows the running Run.
+                    Require(ShownRunRecord(window).Length == 0
+                        && Named<FrameworkElement>(window, "StartPlanButton").ToolTip as string == $"正在运行「{dailyName}」",
+                        "看其他配置时不应显示 daily 的本次运行，开始应等待它。");
+                    ShowConfiguration(window, daily);
+                    PumpUntil(() => ShownRunRecord(window).StartsWith("本次运行", StringComparison.Ordinal),
+                        "重连后运行中配置应显示仍在运行的 Run。");
+                    ShowConfiguration(window, other);
                     finish.SetResult();
-                    PumpUntil(() => ShownRunRecord(window).Length == 0, "结果不应记到当前查看的其他配置。");
+                    PumpUntil(() => window.RunningConfiguration is null && ObservedWorker(window)?.ActiveRun is null,
+                        "daily 的 Run 应结束。");
+                    Require(ShownRunRecord(window).Length == 0, "结果不应记到当前查看的其他配置。");
                     ShowConfiguration(window, daily);
                     var shown = ShownRunRecord(window);
                     Require(shown.StartsWith("上次运行", StringComparison.Ordinal) && shown.Contains("1 / 1 项成功"),
