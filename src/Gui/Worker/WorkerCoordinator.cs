@@ -42,6 +42,7 @@ internal sealed record WorkerCoordinatorSnapshot(
 
     // Editing depends on whether a Run owns the configuration, regardless of Worker readiness.
     internal bool FreshIdle => Fresh && WorkerSnapshot is { ActiveRun: null, RunState: RunState.Idle };
+    internal bool NoLiveAdmissionOrFreshIdle => NoLiveAdmission || FreshIdle;
 
     // Starting a Run also requires the Worker to be ready to execute it.
     internal bool FreshReadyToStart => FreshIdle && WorkerSnapshot is { WorkerState: WorkerState.Ready };

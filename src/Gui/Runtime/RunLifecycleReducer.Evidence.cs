@@ -11,6 +11,7 @@ internal sealed partial class RunLifecycleReducer
         if (b.Kind == WorkerEvidenceKind.ProcessExited && b.Connection is { } exited) {
             Disconnect(exited, exited: true);
             foreach (var old in state.Runs.Values.Where(r => r.Key.WorkerInstanceId == exited.WorkerInstanceId)) {
+                ReleaseRunningRun(old.Key);
                 ApplyReconnectEvidence(old with { ReconnectFaultPending = false });
                 var retired = state.Runs[old.Key] with { Retired = true };
                 Save(retired);
@@ -86,6 +87,8 @@ internal sealed partial class RunLifecycleReducer
     private void Connect(WorkerConnectionId id)
     {
         if (state.Connection is { } previous) Disconnect(previous, exited: false);
+        if (state.RunningKey is { } running && running.WorkerInstanceId != id.WorkerInstanceId)
+            state = state with { RunningKey = null };
         state = state with { Connection = id, LastGeneration = id.Generation, Current = WorkerCoordinatorSnapshot.Empty };
     }
 
@@ -163,17 +166,20 @@ internal sealed partial class RunLifecycleReducer
             r = new(key, snapshot.PlanDigest);
             if (!active || !CurrentShowsActive(r)) return;
         }
-        if (r.Settled || r.Digest != snapshot.PlanDigest) return;
+        if (r.Digest != snapshot.PlanDigest) return;
         if (!active) {
             // A revision gap alone does not open a reconnect query or invalidate a matching LastRun.
             if (deferUntilReconnected && r.AwaitingReconnectQuery) {
                 Save(r with { NeedQuery = true, ReconnectEvidence = frame });
             } else {
-                Terminal(Conclude(r, StartConclusion.Accepted) with { AwaitingReconnectQuery = false,
-                    ReconnectEvidence = null, ReconnectFaultPending = false }, snapshot);
+                ReleaseRunningRun(key);
+                if (!r.Settled)
+                    Terminal(Conclude(r, StartConclusion.Accepted) with { AwaitingReconnectQuery = false,
+                        ReconnectEvidence = null, ReconnectFaultPending = false }, snapshot);
             }
             return;
         }
+        if (r.Settled) return;
         if (r.AwaitingReconnectQuery && r.ReconnectEvidence?.LastRun is { } terminal
             && terminal.RunId == key.RunId && terminal.PlanDigest == r.Digest) return;
         if (CurrentShowsActive(r)) {
@@ -231,6 +237,7 @@ internal sealed partial class RunLifecycleReducer
             // The registry and both slots were read under the same Worker lock. A registered Run
             // absent from both slots has been superseded, if the snapshot contains a successor.
             if (snapshot.ActiveRun != null || snapshot.LastRun != null) {
+                ReleaseRunningRun(r.Key);
                 Settle(r, StartConclusion.EndUnconfirmed, LastError(r));
                 return;
             }

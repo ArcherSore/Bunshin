@@ -279,8 +279,12 @@ internal static partial class SelfTestRunner
                     Task.Run(() => pipe.WriteAsync(StateEvent(fault), token)).GetAwaiter().GetResult();
                     PumpUntil(() => window.Header.ScheduleStatusText.Text == "桌面分身故障 · 周常",
                         "停止未确认时应继续显示周常。");
-                    Require(ConfigurationEditable(window) && !window.TaskPlanEditor.CanChangeConfiguration(weekly.Id),
+                    Require(ConfigurationEditable(window) && !window.TaskPlanEditor.CanRenameOrDelete(weekly.Id),
                         "周常停止未确认时应保持只读，正在查看的配置应可编辑。");
+                    var blocked = Named<FrameworkElement>(window, "StartPlanButton");
+                    Require(window.Sidebar.HomeRunningIndicator.Visibility == Visibility.Visible
+                        && blocked.IsVisible && !blocked.IsEnabled && blocked.ToolTip as string == "正在运行「周常」",
+                        "查看其他配置时，故障恢复仍应标出运行状态并说明周常占用环境。");
                 } finally {
                     logger.EntryWritten -= ObservePlan;
                     pipe.DisposeAsync().AsTask().GetAwaiter().GetResult();

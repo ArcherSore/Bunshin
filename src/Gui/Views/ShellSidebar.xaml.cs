@@ -80,10 +80,10 @@ public partial class ShellSidebar : System.Windows.Controls.UserControl
         UpdateConfigurationTooltip();
     }
 
-    internal void ShowRunning(Guid? configurationId)
+    internal void ShowRunning(Guid? configurationId, bool runActive)
     {
-        ConfigurationList.ShowRunning(configurationId);
-        HomeRunningIndicator.Visibility = configurationId.HasValue && configurationId == ConfigurationList.ActiveConfigurationId ? Visibility.Visible : Visibility.Collapsed;
+        ConfigurationList.ShowRunning(runActive ? configurationId : null);
+        HomeRunningIndicator.Visibility = configurationId.HasValue ? Visibility.Visible : Visibility.Collapsed;
         UpdateConfigurationTooltip();
     }
 

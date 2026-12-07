@@ -64,6 +64,14 @@ internal sealed record TrackedRun(RunKey Key, string Digest)
 internal sealed record RunLifecycleState
 {
     internal ImmutableDictionary<RunKey, TrackedRun> Runs { get; init; } = ImmutableDictionary<RunKey, TrackedRun>.Empty;
+    internal RunKey? RunningKey { get; init; }
+    internal RunningConfiguration? RunningConfiguration {
+        get {
+            if (RunningKey is not { } key) return null;
+            var run = Runs[key];
+            return run.Owner is { } owner ? new(owner.Input.ConfigurationId, owner.ConfigurationName) : run.TakeoverConfiguration;
+        }
+    }
     internal ImmutableList<LifecycleEffect.Deliver> Deliveries { get; init; } = [];
     internal ImmutableDictionary<RunKey, LifecycleEffect.Deliver> InFlight { get; init; } = ImmutableDictionary<RunKey, LifecycleEffect.Deliver>.Empty;
     // A quit request can outlive its Worker's retirement and its delivery receipt.

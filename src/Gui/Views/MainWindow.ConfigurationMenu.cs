@@ -24,7 +24,7 @@ public partial class MainWindow
                 : TaskPlanEditor.RenameConfiguration(id, name, unattended));
         TaskPlanEditor.CommitConfigurationName = _configurationNameEditing.Commit;
         list.CanEdit = TaskPlanEditor.CanChangeConfiguration;
-        list.CanRename = TaskPlanEditor.CanChangeConfiguration;
+        list.CanRename = TaskPlanEditor.CanRenameOrDelete;
         list.LastRunFailed = id => _runRecords.For(id)?.State == Protocol.RunState.Failed;
         list.NameEditing = _configurationNameEditing;
         list.ConfigurationRequested += (_, id) => {
@@ -55,9 +55,9 @@ public partial class MainWindow
         Sidebar.NewConfigurationRequested += (_, anchor) => OpenNewConfigurationMenu(anchor);
         Header.CanOpenConfigurationMenu = TaskPlanEditor.CanChangeConfiguration;
         Header.CanRenameConfiguration = () =>
-            _projectPlan is { } project && TaskPlanEditor.CanChangeConfiguration(project.ActiveConfigurationId);
+            _projectPlan is { } project && TaskPlanEditor.CanRenameOrDelete(project.ActiveConfigurationId);
         Header.ConfigurationRenameRequested += (_, _) => {
-            if (_projectPlan is { } project && TaskPlanEditor.CanChangeConfiguration(project.ActiveConfigurationId)) {
+            if (_projectPlan is { } project && TaskPlanEditor.CanRenameOrDelete(project.ActiveConfigurationId)) {
                 _configurationNameEditing.Begin(project.ActiveConfigurationId, Header.ConfigurationNameInput, ActiveConfigurationName);
             }
         };
@@ -183,7 +183,7 @@ public partial class MainWindow
         var membershipEditable = CurrentControls.CanChangeGroup(current?.Id);
         var menu = new ConfigurationMenu { HorizontalOffset = -9 };
         var rename = menu.Item("重命名", Symbol.Edit16, "F2", () => {
-            if (!TaskPlanEditor.CanChangeConfiguration(id)) return;
+            if (!TaskPlanEditor.CanRenameOrDelete(id)) return;
             if (id == project.ActiveConfigurationId && Sidebar.ConfigurationList.ActiveButton is null) {
                 _configurationNameEditing.Begin(id, Header.ConfigurationNameInput, configuration.Name);
                 return;

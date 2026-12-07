@@ -22,7 +22,7 @@ public sealed partial class TaskPlanEditor
     internal bool CanChangeConfiguration() => CanChangeConfiguration(allowInvalidDraft: false);
 
     // Renaming or deleting one configuration, which its own Run locks.
-    internal bool CanChangeConfiguration(Guid id) => CanChangeConfiguration() && Controls.CanEdit(id);
+    internal bool CanRenameOrDelete(Guid id) => CanChangeConfiguration() && Controls.CanEdit(id);
 
     // Moving into, out of or within a group, group-run participation, and deleting a group or its members, which a
     // whole-group run locks for its own group. Null stands for no group.
@@ -64,21 +64,14 @@ public sealed partial class TaskPlanEditor
     // A blank name abandons the edit, as for a configuration name.
     internal bool RenameConfigurationGroup(Guid id, string name, bool unattended)
     {
-        if (!Controls.CanChangeConfigurations || Project is not { } project) return false;
-        if (string.IsNullOrWhiteSpace(name)) return true;
-        try {
+        if (string.IsNullOrWhiteSpace(name)) return Project is not null && Controls.CanChangeConfigurations;
+        return ChangeConfiguration(() => {
             var from = ConfigurationGroupName(id);
-            project.RenameConfigurationGroup(id, name);
+            Project!.RenameConfigurationGroup(id, name);
             if (from != name.Trim()) {
                 _logger.Info($"已重命名配置组{AppLogger.Field("from", from)}{AppLogger.Field("to", name.Trim())}");
             }
-            ConfigurationsRendered?.Invoke(this, project);
-            RefreshConfigurationValidity(project);
-            return true;
-        } catch (Exception exception) when (!unattended) {
-            HandleProjectEditError("保存任务配置失败", exception);
-            return false;
-        }
+        }, groupsOnly: true, unattended: unattended);
     }
 
     internal bool DeleteConfigurationGroup(Guid id) => ChangeConfiguration(() => {
@@ -182,7 +175,7 @@ public sealed partial class TaskPlanEditor
     // Configuration groups change only the sidebar, so the shown plan and its expanded task stay as they are.
     // groups are the ones the change adds to, removes from or reorders, which a whole-group run of any of them forbids.
     private bool ChangeConfiguration(Action change, bool allowInvalidDraft = false, bool groupsOnly = false,
-        Guid?[]? groups = null)
+        Guid?[]? groups = null, bool unattended = false)
     {
         try {
             if (groups?.Any(group => !Controls.CanChangeGroup(group)) == true
@@ -199,7 +192,7 @@ public sealed partial class TaskPlanEditor
                 RenderConfigurationChange(project.ActiveConfigurationId != previous);
             }
             return true;
-        } catch (Exception exception) {
+        } catch (Exception exception) when (!unattended) {
             HandleProjectEditError("保存任务配置失败", exception);
             return false;
         }

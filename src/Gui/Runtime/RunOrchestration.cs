@@ -24,15 +24,8 @@ internal sealed record RunningConfiguration(Guid Id, string Name);
 internal sealed record RunOrchestration(RunLifecycleState Lifecycle)
 {
     internal RunIntent? Preparing { get; init; }
-    internal RunKey? RunningKey { get; init; }
-    internal RunningConfiguration? RunningConfiguration {
-        get {
-            if (Preparing is { } preparing) return new(preparing.Input.ConfigurationId, preparing.ConfigurationName);
-            if (RunningKey is not { } key) return null;
-            var run = Lifecycle.Runs[key];
-            return run.Owner is { } owner ? new(owner.Input.ConfigurationId, owner.ConfigurationName) : run.TakeoverConfiguration;
-        }
-    }
+    internal RunningConfiguration? RunningConfiguration => Preparing is { } preparing
+        ? new(preparing.Input.ConfigurationId, preparing.ConfigurationName) : Lifecycle.RunningConfiguration;
 
     internal ScheduledSettlement? Scheduled { get; init; }
     internal PendingOperation WindowOperation { get; init; }

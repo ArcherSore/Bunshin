@@ -19,7 +19,7 @@ internal static class AutoRunPlanner
 {
     internal static bool RuntimeAllows(RuntimeAction action, WorkerCoordinatorSnapshot worker) =>
         action switch {
-            RuntimeAction.Prepare { Enabled: true } => worker.NoLiveAdmission || worker.FreshIdle,
+            RuntimeAction.Prepare { Enabled: true } => worker.NoLiveAdmissionOrFreshIdle,
             RuntimeAction.Start { Enabled: true } or RuntimeAction.Retry { Target: RetryTarget.Start, Enabled: true } => true,
             RuntimeAction.Start { Blocker: StartBlocker.NoTasks or StartBlocker.ConfigurationInvalid }
                 or RuntimeAction.Retry { Target: RetryTarget.Start,

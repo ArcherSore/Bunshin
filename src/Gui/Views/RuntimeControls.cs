@@ -79,11 +79,10 @@ internal static class RuntimeControls
         // Ending the old environment can protect both its Run and the validated target of the next one.
         LockReason? configurationLock = action switch {
             _ when !project.Loaded => null,
-            _ when !exiting && changeOverTargetId is not null => LockReason.RunActive,
+            _ when !exiting && (running is not null || changeOverTargetId is not null) => LockReason.RunActive,
             _ when !exiting && (ending || session.State == ChildSessionState.Disconnecting
-                || action is RuntimeAction.Recover or RuntimeAction.InProgress { Kind: ProgressKind.PreparingEnvironment }) =>
-                running is null ? null : LockReason.RunActive,
-            _ when commandsAvailable && (observed.NoLiveAdmission || observed.FreshIdle) => null,
+                || action is RuntimeAction.Recover or RuntimeAction.InProgress { Kind: ProgressKind.PreparingEnvironment }) => null,
+            _ when commandsAvailable && observed.NoLiveAdmissionOrFreshIdle => null,
             _ when active is not null || pending == PendingOperation.StartingRun => LockReason.RunActive,
             _ => LockReason.RuntimeBusy
         };
@@ -94,7 +93,7 @@ internal static class RuntimeControls
             DesktopStatusOf(session, action is RuntimeAction.InProgress { Kind: ProgressKind.PreparingEnvironment }));
         // The panel follows the Active Configuration: while another configuration's Run goes on, this one can only
         // wait for it. Action keeps describing that Run for the environment-level controls.
-        RuntimeAction? planAction = running is { } other && other.Id != activeId && RunGoesOn(action)
+        RuntimeAction? planAction = running is { } other && other.Id != activeId && (!exiting || RunGoesOn(action))
             ? new RuntimeAction.Start(false, StartBlocker.RunningElsewhere) : null;
         return new RuntimeControlState(action, editable, configurationLock, desktop, commandsAvailable, running,
             planAction, exiting, runningGroupId, changeOverTargetId);
@@ -119,7 +118,7 @@ internal static class RuntimeControls
     }
 
     // A Run that starts, runs or stops, as opposed to preparation, ending or recovery around it.
-    internal static bool RunGoesOn(RuntimeAction action) => action is RuntimeAction.Stop
+    private static bool RunGoesOn(RuntimeAction action) => action is RuntimeAction.Stop
         or RuntimeAction.InProgress { Kind: ProgressKind.StartingRun or ProgressKind.StoppingRun };
 
     // The Stop operation rechecks this when it runs, because the Run may move on while the operation waits.

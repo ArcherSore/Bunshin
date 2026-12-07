@@ -174,15 +174,7 @@ internal sealed class RunLifecycleHost : IDisposable
         if (input is LifecycleEvent.RetryDue due) CancelTimer(due.Token);
         var transition = RunLifecycleReducer.Reduce(State, input with { At = _clock.GetElapsedTime(_origin) },
             dispatchDelivery: input is LifecycleEvent.DispatchPending, holdManualErrors: HoldManualErrors);
-        var state = transition.State;
-        var key = input is LifecycleEvent.SubmissionStarted started ? started.Key : Orchestration.RunningKey;
-        if (key is { } previous && state.Runs.GetValueOrDefault(previous) is not { Settled: false })
-            key = null;
-        if (key == null && state.Current is { Fresh: true, WorkerSnapshot: { ActiveRun: { } takeover } worker }) {
-            var observedKey = new RunKey(worker.WorkerInstanceId, takeover.RunId);
-            if (state.Runs.GetValueOrDefault(observedKey) is { Settled: false }) key = observedKey;
-        }
-        Orchestration = Orchestration with { Lifecycle = state, RunningKey = key };
+        Orchestration = Orchestration with { Lifecycle = transition.State };
         if (input is LifecycleEvent.SubmissionStarted { Intent.Source: RunSource.Scheduled } submission)
             Orchestration = Orchestration with { Scheduled = new(submission.Key, submission.Intent.ConfigurationName) };
         foreach (var completion in transition.Effects.OfType<CompleteScheduled>()) {

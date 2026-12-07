@@ -67,21 +67,24 @@ internal static partial class SelfTestRunner
                 (new RuntimeAction.Start(false, StartBlocker.ConfigurationInvalid), "StartPlanButton", true),
                 (new RuntimeAction.Start(false, StartBlocker.RuntimeNotReady), "StartPlanButton", true),
                 (new RuntimeAction.Retry(RetryTarget.Start, true), "StartPlanButton", false),
-                (new RuntimeAction.Retry(RetryTarget.Start, false, StartBlocker.NoTasks), "StartPlanButton", true),
-                (new RuntimeAction.Start(false, StartBlocker.RunningElsewhere), "StartPlanButton", true)
+                (new RuntimeAction.Retry(RetryTarget.Start, false, StartBlocker.NoTasks), "StartPlanButton", true)
             }) {
-                window.ApplyRuntimeControls(new RuntimeControlState(action, true, null, idleDesktop, true,
-                    Running: new(Guid.NewGuid(), "另一份配置")));
+                window.ApplyRuntimeControls(new RuntimeControlState(action, true, null, idleDesktop, true));
                 var button = Named<FrameworkElement>(window, control);
                 Require(button.ToolTip is string == explained && ToolTipService.GetShowOnDisabled(button)
                     && AutomationProperties.GetHelpText(button) == (button.ToolTip as string ?? ""),
                     $"{action} 的说明不符。");
-                Require(action is not RuntimeAction.Start { Blocker: StartBlocker.RunningElsewhere }
-                    || (string)button.ToolTip! == "正在运行「另一份配置」", "被运行中配置挡住时应说出它的名称。");
                 if (action is RuntimeAction.Start && explained) {
                     reasons.Add((string)button.ToolTip!);
                 }
             }
+            var other = new RunningConfiguration(Guid.NewGuid(), "另一份配置");
+            window.ApplyRuntimeControls(new(new RuntimeAction.Stop(true), false, LockReason.RunActive, idleDesktop,
+                true, Running: other, PlanAction: new RuntimeAction.Start(false, StartBlocker.RunningElsewhere)));
+            var blocked = Named<FrameworkElement>(window, "StartPlanButton");
+            Require(blocked.ToolTip as string == "正在运行「另一份配置」" && ToolTipService.GetShowOnDisabled(blocked)
+                && AutomationProperties.GetHelpText(blocked) == (string)blocked.ToolTip!, "被运行中配置挡住时应说出它的名称。");
+            reasons.Add((string)blocked.ToolTip!);
             Require(reasons.Distinct().Count() == reasons.Count, "不同的阻止原因应有不同的说明。");
 
             // After a failed Run the panel only repeats what blocks the next one; Run itself is the way to retry, so
@@ -142,6 +145,8 @@ internal static partial class SelfTestRunner
                     $"运行中配置{(locked ? "是" : "不是")}激活配置时，锁定显示不符。");
             }
 
+            VerifyUnconfirmedConfigurationMapping(window);
+
             // The header toggle always shows, even while it cannot be clicked, and names what a click does.
             foreach (var desktop in new DesktopToggle[] {
                 new(DesktopAction.Show, false, DesktopStatus.NotRunning),
@@ -160,6 +165,49 @@ internal static partial class SelfTestRunner
                     $"{desktop} 的分身按钮显示不符。");
             }
         });
+    }
+
+    private static void VerifyUnconfirmedConfigurationMapping(MainWindow window)
+    {
+        // Exercise the conclusion independently of the exit or successor evidence that normally accompanies it.
+        var viewedId = ProjectOf(window).ActiveConfigurationId;
+        var worker = ScenarioWorker("profile");
+        var sample = ResultRun(RunState.Running, ("巡逻", PlanItemState.Running, null));
+        var key = new RunKey(worker.WorkerInstanceId, sample.RunId);
+        var connection = new WorkerConnectionId(worker.WorkerInstanceId, 1);
+        var snapshot = new WorkerObservationBatch(connection, WorkerEvidenceKind.Snapshot,
+            Current: new(WorkerObservation.Connected, true, worker, ""), ObservedSnapshot: worker);
+        var connected = RunLifecycleReducer.Reduce(new(), new LifecycleEvent.Observed(snapshot)).State;
+        foreach (var conclusion in new[] { StartConclusion.StartUnknown, StartConclusion.EndUnconfirmed }) {
+            foreach (var configurationId in new[] { viewedId, Guid.NewGuid() }) {
+                var intent = new RunIntent(Guid.NewGuid(), RunSource.Manual, "开始任务",
+                    new(configurationId, 1, 1), "甲");
+                var submission = new Submission(Guid.NewGuid(), intent.Id, key, sample.PlanDigest);
+                var registered = RunLifecycleReducer.Reduce(connected, new LifecycleEvent.SubmissionStarted(
+                    intent, key, submission, new(key.RunId, sample.Plan, sample.PlanDigest))).State;
+                var settled = registered with { Runs = registered.Runs.SetItem(key,
+                    registered.Runs[key] with { Conclusion = conclusion }) };
+                var recovery = RunLifecycleReducer.Reduce(settled, new LifecycleEvent.Observed(
+                    new(connection, WorkerEvidenceKind.Disconnected))).State;
+                var inputs = new RuntimeControlInputs(ScenarioSession(ChildSessionState.Connected), recovery.Current,
+                    new(true, 1, true, "profile"), PendingOperation.None, false, false, false, false,
+                    new RunOrchestration(recovery).RunningConfiguration, viewedId);
+                window.ApplyRuntimeControls(RuntimeControls.Derive(inputs));
+                Require(ConfigurationEditable(window) == (configurationId != viewedId)
+                    && window.Sidebar.NewConfigurationItem.IsEnabled && HeaderShows(window, "RecoverEnvironmentButton", true),
+                    $"{conclusion} 无退出或后继证据时只应锁住甲，并保留环境恢复操作。");
+                if (configurationId != viewedId) {
+                    var button = Named<FrameworkElement>(window, "StartPlanButton");
+                    Require(button.IsVisible && !button.IsEnabled && button.ToolTip as string == "正在运行「甲」",
+                        "查看其他配置时应说明甲占用运行环境。");
+                }
+                var exited = RunLifecycleReducer.Reduce(recovery, new LifecycleEvent.Observed(
+                    new(connection, WorkerEvidenceKind.ProcessExited))).State;
+                window.ApplyRuntimeControls(RuntimeControls.Derive(inputs with {
+                    Worker = exited.Current, Running = new RunOrchestration(exited).RunningConfiguration }));
+                Require(ConfigurationEditable(window), "原 Worker 确认退出后应释放配置。");
+            }
+        }
     }
 
     private static void VerifyRuntimeControlScenarios()
@@ -217,6 +265,7 @@ internal static partial class SelfTestRunner
         const LockReason runtimeBusy = LockReason.RuntimeBusy;
         // The panel follows the Active Configuration; only the Running Configuration's own panel offers Stop.
         var a = new RunningConfiguration(Guid.NewGuid(), "甲");
+        var nextTarget = Guid.NewGuid();
         var viewingA = start with { Worker = Observed(WorkerObservation.Connected, running), Running = a, ActiveConfigurationId = a.Id };
         return [
             ("无分身冷启动", stopped,
@@ -244,7 +293,8 @@ internal static partial class SelfTestRunner
                 new(new RuntimeAction.Start(true), true, null, viewing, true)),
             ("准备并开始，看其他配置", stopped with {
                 PendingOperation = PendingOperation.PreparingEnvironment, Running = a, ActiveConfigurationId = Guid.NewGuid()
-            }, new(preparing, false, runActive, notRunning, false, Running: a)),
+            }, new(preparing, false, runActive, notRunning, false, Running: a,
+                PlanAction: BlockedStart(StartBlocker.RunningElsewhere))),
             ("准备中，登录用的子桌面可见", start with {
                 Session = start.Session with { PreviewVisible = true },
                 PendingOperation = PendingOperation.PreparingEnvironment
@@ -290,7 +340,8 @@ internal static partial class SelfTestRunner
             // The recovery command stays available whichever configuration is on screen.
             ("运行中 IPC 暂时断线，看其他配置", viewingA with {
                 Worker = Observed(WorkerObservation.IpcDisconnected, running), ActiveConfigurationId = Guid.NewGuid()
-            }, new(Recover(RecoveryReason.WorkerLost), false, runActive, background, true, Running: a)),
+            }, new(Recover(RecoveryReason.WorkerLost), false, runActive, background, true, Running: a,
+                PlanAction: BlockedStart(StartBlocker.RunningElsewhere))),
             ("空闲时 IPC 断线", start with { Worker = Observed(WorkerObservation.IpcDisconnected, idle) },
                 new(Recover(RecoveryReason.WorkerLost), true, null, background, true)),
             ("快照断档等待刷新", start with {
@@ -328,7 +379,8 @@ internal static partial class SelfTestRunner
                     ScenarioWorker(digest, WorkerState.Faulted, last: RunState.Failed))
             }, new(Recover(RecoveryReason.RuntimeFaulted), true, null, background, true)),
             ("Worker 故障，提交的 Run 尚无结果", start with {
-                Running = a, Worker = Observed(WorkerObservation.Connected, ScenarioWorker(digest, WorkerState.Faulted))
+                Running = a, ActiveConfigurationId = a.Id,
+                Worker = Observed(WorkerObservation.Connected, ScenarioWorker(digest, WorkerState.Faulted))
             }, new(Recover(RecoveryReason.RuntimeFaulted), false, runActive, background, true, Running: a)),
             ("Worker 故障时退出中", start with {
                 Worker = Observed(WorkerObservation.Connected, ScenarioWorker(digest, WorkerState.Faulted)),
@@ -389,6 +441,12 @@ internal static partial class SelfTestRunner
                 new(ending, true, null, waiting, false)),
             ("运行中正在结束运行环境", viewingA with { Ending = true },
                 new(ending, false, runActive, waiting, false, Running: a)),
+            ("换场结束旧分身，看新目标", viewingA with {
+                Ending = true, ActiveConfigurationId = nextTarget, ChangeOverTargetId = nextTarget
+            }, new(ending, false, runActive, waiting, false, Running: a,
+                PlanAction: BlockedStart(StartBlocker.RunningElsewhere), ChangeOverTargetId: nextTarget)),
+            ("退出中结束分身，看其他配置", viewingA with { Ending = true, Exiting = true, ActiveConfigurationId = nextTarget },
+                new(ending, false, runActive, waiting, false, Running: a, Exiting: true)),
             ("退出中正在结束运行环境", start with { Ending = true, Exiting = true },
                 new(ending, false, runtimeBusy, waiting, false, Exiting: true)),
             ("项目未加载但仍在运行", start with {

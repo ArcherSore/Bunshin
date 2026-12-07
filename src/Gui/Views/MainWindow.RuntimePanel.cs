@@ -221,7 +221,7 @@ public partial class MainWindow
             _ => (StatusTone.Idle, string.Empty, string.Empty, false)
         };
         ApplyScheduleHeaderStatus(tone, pill);
-        Sidebar.ShowRunning(tone == StatusTone.Run ? RunningConfiguration?.Id : null);
+        Sidebar.ShowRunning(state.Running?.Id, tone == StatusTone.Run);
         RuntimeSidebar.RecoveryTitleText.Visibility = state.Action is RuntimeAction.Recover
             ? Visibility.Visible : Visibility.Collapsed;
         if (state.Action is RuntimeAction.Recover { Reason: var recovery }) {

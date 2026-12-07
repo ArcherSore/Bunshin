@@ -73,7 +73,7 @@ internal static partial class SelfTestRunner
             ExpectGroupBusy(f);
             FinishGroupMember(f, a, RunState.Succeeded);
             PumpUntil(() => cWaiting, "A 结束后应换场到 C。");
-            Require(f.Window.TaskPlanEditor.CanChangeConfiguration(f.A) && !f.Window.TaskPlanEditor.CanChangeConfiguration(f.C)
+            Require(f.Window.TaskPlanEditor.CanRenameOrDelete(f.A) && !f.Window.TaskPlanEditor.CanRenameOrDelete(f.C)
                 && !f.Window.TaskPlanEditor.CanChangeGroup(f.Group),
                 "换场准备丙时，甲应可编辑，丙和整组结构仍只读。");
             ExpectGroupBusy(f);
@@ -238,8 +238,8 @@ internal static partial class SelfTestRunner
             var keptOwnership = false;
             f.Wts.DuringLogoff = _ => f.Window.Dispatcher.Invoke(() => {
                 var editor = f.Window.TaskPlanEditor;
-                keptOwnership = f.Window.RunningConfiguration?.Id == f.A && !editor.CanChangeConfiguration(f.A)
-                    && !editor.RenameConfiguration(f.C, "误改", unattended: true) && editor.CanChangeConfiguration(f.B);
+                keptOwnership = f.Window.RunningConfiguration?.Id == f.A && !editor.CanRenameOrDelete(f.A)
+                    && !editor.RenameConfiguration(f.C, "误改", unattended: true) && editor.CanRenameOrDelete(f.B);
             });
             var faulted = WorkerCoordinatorSelfTest.CreateSnapshot(a.Record, 0) with {
                 StateRevision = 3, WorkerState = WorkerState.Faulted, RunState = RunState.Running, ActiveRun = a.Run
