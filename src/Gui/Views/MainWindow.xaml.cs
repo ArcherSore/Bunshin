@@ -598,7 +598,9 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             throw new InvalidOperationException("Child Session 尚未连接，当前不能开始任务。 ");
         }
         var project = RequireProject();
-        if (intent.Source == RunSource.Manual && !_projectConfigurationValid) {
+        // The editor validates the visible configuration, which may have changed during preparation.
+        if (intent.Source == RunSource.Manual && project.ActiveConfigurationId == intent.Input.ConfigurationId
+            && !_projectConfigurationValid) {
             throw new InvalidOperationException(
                 "当前 任务配置尚未通过正式 PI Resolver 校验。 ");
         }

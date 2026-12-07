@@ -279,6 +279,8 @@ internal static partial class SelfTestRunner
                     Task.Run(() => pipe.WriteAsync(StateEvent(fault), token)).GetAwaiter().GetResult();
                     PumpUntil(() => window.Header.ScheduleStatusText.Text == "桌面分身故障 · 周常",
                         "停止未确认时应继续显示周常。");
+                    Require(ConfigurationEditable(window) && !window.TaskPlanEditor.CanChangeConfiguration(weekly.Id),
+                        "周常停止未确认时应保持只读，正在查看的配置应可编辑。");
                 } finally {
                     logger.EntryWritten -= ObservePlan;
                     pipe.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -286,8 +288,14 @@ internal static partial class SelfTestRunner
                 AwaitWorker(coordinator, state => state.Observation == WorkerObservation.IpcDisconnected, "应观察到断连。");
                 PumpOnboarding();
                 Require(window.RunningConfiguration?.Id == weekly.Id && window.Header.ScheduleStatusText.Text.EndsWith(" · 周常")
-                    && !window.Sidebar.NewConfigurationItem.IsEnabled, "断连恢复期间应保留运行归属和全局锁。");
+                    && window.Sidebar.NewConfigurationItem.IsEnabled && ConfigurationEditable(window),
+                    "断连恢复期间应保留周常的运行归属，其他配置可编辑。");
                 RequireViewing(window, root, viewed);
+                ClickConfiguration(window, weekly.Id);
+                Require(ProjectOf(window).ActiveConfigurationId == weekly.Id && !ConfigurationEditable(window)
+                    && !window.TaskPlanEditor.RenameConfiguration(weekly.Id, "误改", unattended: true)
+                    && window.TaskPlanEditor.RenameConfiguration(viewed, "恢复中改名", unattended: true),
+                    "恢复期间应能切回查看周常，且只允许修改其他配置。");
             }, coordinator: coordinator, session: session,
                 prepareEnvironment: (_, _, _) => throw new InvalidOperationException("已就绪的 Worker 应直接开始。"));
         }, runtimeProfileDigest: project.RuntimeProfileDigest);

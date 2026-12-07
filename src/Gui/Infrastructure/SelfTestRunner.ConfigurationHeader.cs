@@ -95,18 +95,17 @@ internal static partial class SelfTestRunner
 
             window.SetPendingOperation(PendingOperation.PreparingEnvironment);
             window.UpdateLayout();
-            Require(list.IsVisible && scroll.ScrollableHeight > 0 && add.IsVisible && !add.IsEnabled
-                && badge.IsVisible && !menu.IsEnabled && !name.IsEnabled, "锁定时应保留列表和说明、禁用管理操作。");
+            Require(list.IsVisible && scroll.ScrollableHeight > 0 && add.IsVisible && add.IsEnabled
+                && !badge.IsVisible && menu.IsEnabled && name.IsEnabled, "单纯准备环境时应可管理配置。");
             var priorOffset = scroll.VerticalOffset;
             scroll.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, -120) {
                 RoutedEvent = UIElement.MouseWheelEvent
             });
-            PumpUntil(() => scroll.VerticalOffset > priorOffset, "锁定时列表应可用滚轮滚动。");
+            PumpUntil(() => scroll.VerticalOffset > priorOffset, "准备环境时列表应可用滚轮滚动。");
             ClickConfiguration(window, last);
-            Require(list.ActiveConfigurationId == first, "锁定时不能切换配置。");
+            Require(list.ActiveConfigurationId == last && ConfigurationEditable(window), "准备环境时应能切换并编辑末尾配置。");
 
             window.SetPendingOperation(PendingOperation.None);
-            ClickConfiguration(window, last);
             var lastRow = ConfigurationRows(window).Last();
             PumpUntil(() => {
                 var top = lastRow.TranslatePoint(new System.Windows.Point(), scroll).Y;

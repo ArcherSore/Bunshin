@@ -76,13 +76,17 @@ internal static class RuntimeControls
             : environmentReady ? new RuntimeAction.Start(startAllowed, startBlocker)
             : new RuntimeAction.Prepare(commandsAvailable && project.Loaded);
 
-        // With no Worker, or one proven gone, no Run can be using the configuration; a Worker that may still be
-        // alive keeps it locked until a fresh snapshot shows it idle.
-        var editable = project.Loaded && commandsAvailable
-            && (observed.NoLiveAdmission || observed.FreshIdle);
-        LockReason? configurationLock = !project.Loaded || editable ? null
-            : active is not null || pending == PendingOperation.StartingRun ? LockReason.RunActive
-            : LockReason.RuntimeBusy;
+        // Preparation and recovery use the Run's recorded configuration even before a Worker reports an active Run.
+        LockReason? configurationLock = action switch {
+            _ when !project.Loaded => null,
+            _ when !exiting && (ending || session.State == ChildSessionState.Disconnecting) => null,
+            RuntimeAction.Recover or RuntimeAction.InProgress { Kind: ProgressKind.PreparingEnvironment } when !exiting =>
+                running is null ? null : LockReason.RunActive,
+            _ when commandsAvailable && (observed.NoLiveAdmission || observed.FreshIdle) => null,
+            _ when active is not null || pending == PendingOperation.StartingRun => LockReason.RunActive,
+            _ => LockReason.RuntimeBusy
+        };
+        var editable = project.Loaded && configurationLock is null;
         var desktop = new DesktopToggle(
             session.PreviewVisible ? DesktopAction.Hide : DesktopAction.Show,
             sessionConnected && commandsAvailable,
@@ -210,10 +214,8 @@ internal sealed record RuntimeControlState(
     bool CommandsAvailable, RunningConfiguration? Running = null, RuntimeAction? PlanAction = null,
     bool Exiting = false, Guid? RunningGroupId = null)
 {
-    // While a Run starts, runs or stops, and its configuration is known. Preparation, ending, recovery and exiting
-    // still lock every configuration.
     internal bool RunLocksOnlyItsConfiguration => ConfigurationLock == LockReason.RunActive && Running is not null
-        && !Exiting && RuntimeControls.RunGoesOn(Action);
+        && !Exiting;
 
     internal bool CanEdit(Guid configurationId) => ConfigurationEditable
         || RunLocksOnlyItsConfiguration && Running!.Id != configurationId;

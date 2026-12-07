@@ -73,6 +73,9 @@ internal static partial class SelfTestRunner
             ExpectGroupBusy(f);
             FinishGroupMember(f, a, RunState.Succeeded);
             PumpUntil(() => cWaiting, "A 结束后应换场到 C。");
+            Require(f.Window.TaskPlanEditor.CanChangeConfiguration(f.A) && !f.Window.TaskPlanEditor.CanChangeConfiguration(f.C)
+                && !f.Window.TaskPlanEditor.CanChangeGroup(f.Group),
+                "换场准备丙时，甲应可编辑，丙和整组结构仍只读。");
             ExpectGroupBusy(f);
             releaseC.SetResult();
             var c = AcceptGroupMember(f, 1);

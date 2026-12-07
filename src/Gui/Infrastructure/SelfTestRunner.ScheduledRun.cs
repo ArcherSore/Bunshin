@@ -206,7 +206,10 @@ internal static partial class SelfTestRunner
                     PumpUntil(() => start.IsCompleted
                         && coordinator.Snapshot.Observation == WorkerObservation.IpcDisconnected,
                         "丢失回包后应保留现场等待 Worker 重连。");
-                    Require(window.RunningConfiguration?.Id == target, "断连且启动结果未确认时应保留所属配置。");
+                    PumpUntil(() => HeaderShows(window, "RecoverEnvironmentButton", enabled: true),
+                        "断连后应提供恢复操作。");
+                    Require(window.RunningConfiguration?.Id == target && !ConfigurationEditable(window)
+                        && window.Sidebar.NewConfigurationItem.IsEnabled, "断连且启动结果未确认时应只锁住所属配置。");
                     ExpectBusy();
                     connected = Task.Run(() => WorkerCoordinatorSelfTest.OpenConnectionAsync(
                         pipeName, record!, 0, token, activeRun: own, stateRevision: 3));

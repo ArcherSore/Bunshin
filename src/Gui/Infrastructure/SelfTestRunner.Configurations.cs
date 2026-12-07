@@ -118,24 +118,20 @@ internal static partial class SelfTestRunner
             }
             ClickConfiguration(window, project.Configurations[0].Id);
             VerifyInlineOptionEditing(window, project, items);
-            void SetBusy(bool busy)
-            {
-                window.SetPendingOperation(busy ? Views.PendingOperation.PreparingEnvironment : Views.PendingOperation.None);
-            }
             bool LockBadgeShown() =>
                 ((System.Windows.UIElement)window.TaskPlanEditor.FindName("ConfigurationLockBadge")).Visibility
                 == System.Windows.Visibility.Visible;
             var editors = ConfigurationDescendants(items).OfType<System.Windows.Controls.Control>()
                 .Where(editor => editor is System.Windows.Controls.TextBox or System.Windows.Controls.ComboBox
                     or Wpf.Ui.Controls.ToggleSwitch).ToArray();
-            SetBusy(true);
+            window.SetExitInProgress(true);
             add.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             ClickConfiguration(window, project.Configurations[1].Id);
             Require(list.IsEnabled && !add.IsEnabled && project.Configurations.Count == 2
                 && list.ActiveConfigurationId == project.Configurations[0].Id
                 && project.ActiveConfigurationId == project.Configurations[0].Id
                 && ConfigurationRows(window).All(row => !row.MenuButton.IsEnabled),
-                "准备环境时应锁住新建、切换和管理配置，并保留列表滚动。");
+                "退出时应锁住新建、切换和管理配置，并保留列表滚动。");
             var buttons = ConfigurationDescendants(items).OfType<System.Windows.Controls.Button>().ToArray();
             string NameOf(System.Windows.DependencyObject element) =>
                 System.Windows.Automation.AutomationProperties.GetName(element);
@@ -146,11 +142,11 @@ internal static partial class SelfTestRunner
                 || buttons.Single(button => NameOf(button).StartsWith("从执行计划移除", StringComparison.Ordinal))
                     .IsEnabled
                 || editors.Length < 3 || editors.Any(editor => editor.IsEnabled) || !LockBadgeShown()) {
-                throw new InvalidOperationException("运行锁只能禁用编辑，查看、展开与滚动必须保留，并显示锁定说明。");
+                throw new InvalidOperationException("退出时应禁用编辑并显示锁定说明，仍可查看、展开与滚动。");
             }
-            SetBusy(false);
+            window.SetExitInProgress(false);
             if (!editors.All(editor => editor.IsEnabled) || LockBadgeShown()) {
-                throw new InvalidOperationException("解除运行锁后必须恢复编辑并隐藏锁定说明。");
+                throw new InvalidOperationException("取消退出后必须恢复编辑并隐藏锁定说明。");
             }
             CheckSidebarGroupActions(window, project);
             CheckSidebarGroupRunControls(window, project);
