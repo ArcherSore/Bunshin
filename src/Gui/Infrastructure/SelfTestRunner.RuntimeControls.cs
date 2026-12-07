@@ -388,7 +388,7 @@ internal static partial class SelfTestRunner
             ("正在结束运行环境", start with { Ending = true },
                 new(ending, true, null, waiting, false)),
             ("运行中正在结束运行环境", viewingA with { Ending = true },
-                new(ending, true, null, waiting, false, Running: a)),
+                new(ending, false, runActive, waiting, false, Running: a)),
             ("退出中正在结束运行环境", start with { Ending = true, Exiting = true },
                 new(ending, false, runtimeBusy, waiting, false, Exiting: true)),
             ("项目未加载但仍在运行", start with {

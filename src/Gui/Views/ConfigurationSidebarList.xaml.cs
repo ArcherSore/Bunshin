@@ -34,9 +34,8 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     private SchedulePreview? _schedule;
     private bool _homeActive;
     private Guid? _runningConfigurationId;
-    private bool _editable;
-    private LockReason? _lockReason;
-    private Guid? _lockedConfigurationId;
+    private RuntimeControlState? _controls;
+    private bool CanChangeConfigurations => _controls?.CanChangeConfigurations == true;
     private FrameworkElement? _pressed;
     private FrameworkElement? _dragging;
     private WpfPoint _pressPoint;
@@ -176,14 +175,12 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         RefreshRows();
     }
 
-    internal void ApplyLock(bool editable, LockReason? reason, Guid? locked)
+    internal void ApplyLock(RuntimeControlState state)
     {
-        if (_editable == editable && _lockReason == reason && _lockedConfigurationId == locked) {
+        if (_controls == state) {
             return;
         }
-        _editable = editable;
-        _lockReason = reason;
-        _lockedConfigurationId = locked;
+        _controls = state;
         RefreshRows();
     }
 
@@ -251,7 +248,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     {
         foreach (var header in _headers.Values) {
             // A whole-group run keeps its group's members as they are, so nothing can be added to it.
-            header.SetEditable(_editable && header.Id != _groupRun?.GroupId);
+            header.SetEditable(CanChangeConfigurations && header.Id != _groupRun?.GroupId);
         }
         foreach (var group in _groups) {
             // A folded group still shows its active member, so only the others are summed up.
@@ -272,11 +269,11 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         var active = configuration.Id == ActiveConfigurationId;
         var scheduled = configuration.SchedulePolicies.Count != 0;
         var state = scheduled ? _schedule?.ListState(configuration.Id) : null;
-        // While only the running configuration is locked, only its row says so.
-        var reason = _lockReason is null || _editable && configuration.Id != _lockedConfigurationId
-            ? null : RuntimeControls.LockMessage(_lockReason);
+        var reason = _controls is { ConfigurationLock: { } locked } controls && !controls.CanEdit(configuration.Id)
+            ? RuntimeControls.LockMessage(locked) : null;
         row.Show(configuration.Name, _homeActive && active, IsRunning(configuration.Id), LastRunFailed(configuration.Id), scheduled,
-            state is { Outcome: not null } next ? $"下次定时 {next.Text}" : null, _editable, active || _editable, reason,
+            state is { Outcome: not null } next ? $"下次定时 {next.Text}" : null,
+            CanChangeConfigurations, active || CanChangeConfigurations, reason,
             skippedByGroup: _groupMembers.Contains(configuration.Id) && !configuration.ParticipatesInGroupRun);
     }
 
@@ -452,7 +449,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         }
     }
 
-    private bool IsDraggedHere(WpfDragEventArgs e) => _editable && _dragging is not null
+    private bool IsDraggedHere(WpfDragEventArgs e) => CanChangeConfigurations && _dragging is not null
         && Equals(e.Data.GetData(_dragging is ConfigurationGroupHeader ? GroupDragFormat : DragFormat, false), DraggedId);
 
     // A whole-group run keeps its group's members as they are: none leaves, joins or changes place.
@@ -523,7 +520,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
 
     private void ScrollWhileDragging()
     {
-        if (_dragPoint is not { } point || !_editable) {
+        if (_dragPoint is not { } point || !CanChangeConfigurations) {
             return;
         }
         var delta = point.Y < DragScrollEdge ? -8

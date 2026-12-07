@@ -325,7 +325,7 @@ public partial class MainWindow
         };
         var endingOldSession = false;
         ChangeOverResult Done(ScheduledRunResult result) => new(result, endingOldSession);
-        SetPendingOperation(PendingOperation.PreparingEnvironment, scheduled: true);
+        SetPendingOperation(PendingOperation.PreparingEnvironment, scheduled: true, changeOverTargetId: configurationId);
         try {
             AddScheduleActivity(startLine, label: label);
             endingOldSession = true;

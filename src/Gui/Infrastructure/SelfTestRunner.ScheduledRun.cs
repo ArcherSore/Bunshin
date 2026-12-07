@@ -40,8 +40,18 @@ internal static partial class SelfTestRunner
             window.NotificationRequested += (_, n) => failures.Add(n.Title + " / " + n.Message);
             window.Hide();
             var targetName = project.Configurations.Single(c => c.Id == target).Name;
+            var targetProtected = false;
+            wts.DuringLogoff = _ => window.Dispatcher.Invoke(() => {
+                var editor = window.TaskPlanEditor;
+                var renamed = editor.RenameConfiguration(target, "误改", unattended: true);
+                editor.DeleteConfiguration(target);
+                targetProtected = !renamed && project.Configurations.Any(c => c.Id == target && c.Name == targetName)
+                    && window.RunningConfiguration is null && editor.CanChangeConfiguration(original);
+            });
             var run = window.TryStartScheduledRunAsync(target);
             PumpUntil(() => run.IsCompleted, "旧分身清理未确认时应结束本轮。");
+            Require(targetProtected && window.TaskPlanEditor.CanChangeConfiguration(target),
+                "旧分身注销期间不得改名或删除定时目标，注销失败放弃换场后应恢复编辑。");
             Require(run.Result.Disposition == ScheduledRunDisposition.Admitted
                 && project.ActiveConfigurationId == original && !prepared
                 && wts.LogoffAttempts.SequenceEqual([7u])

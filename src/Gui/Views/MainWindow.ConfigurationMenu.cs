@@ -322,7 +322,7 @@ public partial class MainWindow
         if (!editable && _configurationMenu is { } menu) {
             menu.IsOpen = false;
         }
-        Sidebar.ApplyConfigurationLock(editable, state.ConfigurationLock, state.Running?.Id);
+        Sidebar.ApplyConfigurationLock(state);
         Header.AllowConfigurationMenu(editable,
             _projectPlan is { } project && state.CanEdit(project.ActiveConfigurationId));
     }

@@ -73,16 +73,17 @@ internal sealed class RunLifecycleHost : IDisposable
         return Orchestration;
     }
 
-    internal void SetOperation(PendingOperation operation, bool scheduled)
+    internal void SetOperation(PendingOperation operation, bool scheduled, Guid? changeOverTargetId)
     {
-        Orchestration = scheduled ? Orchestration with { ScheduledOperation = operation }
+        Orchestration = scheduled
+            ? Orchestration with { ScheduledOperation = operation, ChangeOverTargetId = changeOverTargetId }
             : Orchestration with { WindowOperation = operation };
         PostDeliveries();
     }
 
     internal void BeginPreparation(RunIntent intent)
     {
-        Orchestration = Orchestration with { Preparing = intent };
+        Orchestration = Orchestration with { Preparing = intent, ChangeOverTargetId = null };
         Changed?.Invoke();
     }
 
