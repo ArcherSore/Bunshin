@@ -173,6 +173,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         foreach (var group in _groups) {
             _headers[group.Id].ShowRun(group.RunMembers(_configurations).Any(), run?.GroupId == group.Id ? run : null);
         }
+        RefreshRows();
     }
 
     internal void ApplyLock(bool editable, LockReason? reason, Guid? locked)
@@ -249,7 +250,8 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     private void RefreshRows()
     {
         foreach (var header in _headers.Values) {
-            header.SetEditable(_editable);
+            // A whole-group run keeps its group's members as they are, so nothing can be added to it.
+            header.SetEditable(_editable && header.Id != _groupRun?.GroupId);
         }
         foreach (var group in _groups) {
             // A folded group still shows its active member, so only the others are summed up.
@@ -370,7 +372,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
             return;
         }
         _pressed = null;
-        if (!CanEdit()) {
+        if (!CanEdit() || element is ConfigurationSidebarRow row && InRunningGroup(row)) {
             return;
         }
         _dragging = element;
@@ -397,7 +399,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
 
     private void List_DragOver(object sender, WpfDragEventArgs e)
     {
-        if (!IsDraggedHere(e)) {
+        if (!IsDraggedHere(e) || !CanDropAt(e.GetPosition(DragFeedback).Y)) {
             ClearDragFeedback();
             e.Effects = WpfDragDropEffects.None;
         } else {
@@ -420,7 +422,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
 
     private void List_Drop(object sender, WpfDragEventArgs e)
     {
-        if (!IsDraggedHere(e) || !CanEdit()) {
+        if (!IsDraggedHere(e) || !CanEdit() || !CanDropAt(e.GetPosition(DragFeedback).Y)) {
             e.Effects = WpfDragDropEffects.None;
         } else {
             DropAt(DraggedId, _dragging is ConfigurationGroupHeader, e.GetPosition(DragFeedback).Y);
@@ -452,6 +454,12 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
 
     private bool IsDraggedHere(WpfDragEventArgs e) => _editable && _dragging is not null
         && Equals(e.Data.GetData(_dragging is ConfigurationGroupHeader ? GroupDragFormat : DragFormat, false), DraggedId);
+
+    // A whole-group run keeps its group's members as they are: none leaves, joins or changes place.
+    internal bool InRunningGroup(ConfigurationSidebarRow row) => _groupRun is { } run && _placement[row.Id].Group == run.GroupId;
+
+    internal bool CanDropAt(double y) => _dragging is ConfigurationGroupHeader || _groupRun is null
+        || ConfigurationDropPoint(y).Group != _groupRun.GroupId;
 
     private DropPoint ConfigurationDropPoint(double y)
     {

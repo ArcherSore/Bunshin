@@ -123,7 +123,7 @@ public partial class MainWindow
     // A group's + offers the same choices as the sidebar's New configuration and adds the result to the group's end.
     private void OpenNewConfigurationMenu(WpfButton anchor, Guid? group = null)
     {
-        if (!TaskPlanEditor.CanChangeConfiguration() || _projectPlan is not { } project) {
+        if (!TaskPlanEditor.CanChangeGroup(group) || _projectPlan is not { } project) {
             return;
         }
         var menu = group is null ? new ConfigurationMenu { MinWidth = 254, HorizontalOffset = -1 }
@@ -176,8 +176,11 @@ public partial class MainWindow
             || project.Configurations.FirstOrDefault(c => c.Id == id) is not { } configuration) {
             return;
         }
-        // The running configuration keeps its name and stays; everything else about it may change.
+        // The running configuration keeps its name and stays; everything else about it may change. A whole-group run
+        // also keeps its group's members, their order and their participation as they are.
         var ownEditable = CurrentControls.CanEdit(id);
+        var current = project.ConfigurationGroups.SingleOrDefault(g => g.MemberIds.Contains(id));
+        var membershipEditable = CurrentControls.CanChangeGroup(current?.Id);
         var menu = new ConfigurationMenu { HorizontalOffset = -9 };
         var rename = menu.Item("重命名", Symbol.Edit16, "F2", () => {
             if (!TaskPlanEditor.CanChangeConfiguration(id)) return;
@@ -196,18 +199,19 @@ public partial class MainWindow
         var duplicate = menu.Item("创建副本", Symbol.Copy16, action: () =>
             ShowNewConfiguration(TaskPlanEditor.DuplicateConfiguration(id)));
         duplicate.Name = "DuplicateConfigurationMenuItem";
+        duplicate.IsEnabled = membershipEditable;
         menu.Items.Add(duplicate);
         menu.Items.Add(ScheduleMenuItem(menu, project, id, "ScheduleConfigurationMenuItem"));
         menu.Items.Add(new Separator());
         var move = menu.Item("移到组", Symbol.Folder16);
         move.Name = "MoveToConfigurationGroupMenuItem";
-        var current = project.ConfigurationGroups.SingleOrDefault(g => g.MemberIds.Contains(id));
+        move.IsEnabled = membershipEditable;
         foreach (var group in project.ConfigurationGroups) {
             var selected = group.Id == current?.Id;
             var item = menu.Item(group.Name, selected ? Symbol.Checkmark16 : null,
                 action: () => MoveConfigurationToSidebarGroup(id, group.Id));
             item.IsChecked = selected;
-            item.IsEnabled = !selected;
+            item.IsEnabled = !selected && CurrentControls.CanChangeGroup(group.Id);
             move.Items.Add(item);
         }
         if (move.Items.Count > 0) move.Items.Add(new Separator());
@@ -218,19 +222,21 @@ public partial class MainWindow
         if (current is not null) {
             var remove = menu.Item("移出组", Symbol.FolderArrowUp16, action: () => MoveConfigurationToSidebarGroup(id, null));
             remove.Name = "RemoveFromConfigurationGroupMenuItem";
+            remove.IsEnabled = membershipEditable;
             menu.Items.Add(remove);
             var participates = configuration.ParticipatesInGroupRun;
             var participation = menu.Item("参与组运行", participates ? Symbol.Checkmark16 : null,
                 action: () => TaskPlanEditor.SetParticipatesInGroupRun(id, !participates));
             participation.Name = "ParticipateInGroupRunMenuItem";
             participation.IsChecked = participates;
+            participation.IsEnabled = membershipEditable;
             menu.Items.Add(participation);
         }
         menu.Items.Add(new Separator());
         var delete = menu.Item("删除", Symbol.Delete16, action: () => TaskPlanEditor.DeleteConfiguration(id),
             destructive: true);
         delete.Name = "DeleteConfigurationMenuItem";
-        delete.IsEnabled = ownEditable && project.Configurations.Count > 1;
+        delete.IsEnabled = ownEditable && membershipEditable && project.Configurations.Count > 1;
         menu.Items.Add(delete);
         ShowConfigurationMenu(menu, anchor);
     }
