@@ -6,18 +6,20 @@
 
 主控代理负责编排：拆票、写交给实现者和审查者的简报、跑完整套件、读日志、提交、开 PR、维护 Issue。合入 main 必须等用户确认。实际编码和审查交给下面的执行者。
 
-主控默认用 Claude Sonnet 5.5，拆难票和分析根因时换 Opus 5.5。默认把任务交给 Antigravity CLI（`agy`），Claude 订阅留给主控、并发和 UI，Codex 额度最紧（Plus 且多人共用），首选只用于并发和协议票。
+主控默认用 Claude Sonnet 5.5，拆难票和分析根因时换 Opus 5.5。三家额度都够用（Claude $100、Codex Pro、两个 Gemini Pro 账号），按擅长分工：讨论定稿的实现和修复优先交给 Codex，UI 交给 Claude，Antigravity CLI（`agy`）承担其余实现和大部分审查。
 
 | 工作 | 执行者 | 备用 |
 | --- | --- | --- |
-| 日常实现、窄修、按审查意见修复、只改测试、文档 | `agy` `gemini-4-hydrogen-high`；多文件改动用 `gemini-4-neon-high` | Claude 子代理（Sonnet） |
+| 定稿后的实现、窄修、按审查意见修复 | Codex `gpt-6.2-astra`，high | `agy` `gemini-4-hydrogen-high`；多文件改动用 `gemini-4-neon-high` |
+| 只改测试、文档 | `agy` `gemini-4-hydrogen-high` | Claude 子代理（Sonnet） |
 | 复杂实现：新模块、跨模块改动 | `agy` `gemini-4-neon-xhigh` | Claude 子代理（Opus） |
-| 复杂实现：并发、协议 | Claude 子代理（Opus） | `agy` `claude-opus-5-5-high` |
+| 复杂实现：并发、协议 | Codex `gpt-6.2-astra`，high | Claude 子代理（Opus） |
 | UI 与前端 | Claude 子代理（Opus 或 Sonnet） | `agy` `gemini-4-neon-high` |
 | 设计评审（开工前，只读）：跨模块票 | `agy` `claude-opus-5-5-high` | `agy` `gemini-4-neon-xhigh` |
 | 设计评审：并发、协议票 | Codex `gpt-6.2-astra`，high | `agy` `claude-opus-5-5-high` |
 | 审查（首次和后续轮次）：Gemini 写的代码 | `agy` `claude-sonnet-5-5-high`；首次审查跨模块票用 `claude-opus-5-5-high` | Claude 子代理（Sonnet） |
-| 审查（首次和后续轮次）：Claude 写的代码 | `agy` `gemini-4-neon-high` | Codex `gpt-6.2-sol`，medium |
+| 审查（首次和后续轮次）：Claude 写的代码 | `agy` `gemini-4-neon-high` 或 Codex `gpt-6.2-sol`，medium | `agy` `gemini-4-hydrogen-high` |
+| 审查（首次和后续轮次）：Codex 写的代码 | `agy` `claude-sonnet-5-5-high` 查问题；另由 Claude 子代理（Opus）只审过度防御 | Claude 子代理（Sonnet） |
 | 合入前 P1 复核（只用于并发、协议票） | Codex `gpt-6.2-astra`，high | `agy` `claude-opus-5-5-high` |
 
 - 审查者尽量用与实现者不同厂商的模型。
@@ -28,7 +30,7 @@
 - 执行者在 `.worktrees/<名称>` 工作树中运行。提交由主控完成。提交说明和 PR 正文都不写任何 AI 署名。
 - 简报只给当次任务需要的材料：问题清单、相关文件路径和 [CODING_STANDARDS.md](../../CODING_STANDARDS.md)。不要让执行者通读设计稿和历史审查记录。
 - 报告按固定的简短格式写，每个问题一行：级别、现象、位置。详细内容留在文件里。
-- Codex 只做评审和审查，用 `--sandbox read-only`。每次显式指定模型和推理档，不依赖本机默认值。xhigh 只用于跨模块的设计或并发问题；不用 max、ultra 和 fast 模式。
+- Codex 做评审和审查时用 `--sandbox read-only`；做实现时用 `--sandbox workspace-write`，只改自己的工作树。每次显式指定模型和推理档，不依赖本机默认值。xhigh 只用于跨模块的设计或并发问题；不用 max、ultra 和 fast 模式。
 
 ### agy
 

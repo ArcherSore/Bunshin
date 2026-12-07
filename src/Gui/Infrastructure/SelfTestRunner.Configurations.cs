@@ -154,18 +154,20 @@ internal static partial class SelfTestRunner
             }
             CheckSidebarGroupActions(window, project);
             CheckSidebarGroupRunControls(window, project);
-            ungrouped = [.. ConfigurationRows(window).Select(row => row.Id)];
+            ungrouped = [.. ConfigurationRows(window).Select(row => row.Id)
+                .Where(id => !project.ConfigurationGroups.Any(group => group.MemberIds.Contains(id)))];
         }, applicationDirectory: preferences);
         project = ProjectPlanModule.Open(projectDirectory, path);
         WithPlanWindow(logger, testDirectory, project, (window, _) => {
             InvokeEditor(window, "RenderTaskPlan");
             window.Sidebar.IsCollapsed = false;
             var header = window.Sidebar.ConfigurationList.Rows.Children.OfType<Views.ConfigurationGroupHeader>().Single();
-            Require(ungrouped.Length == 2 && ConfigurationRows(window).Select(row => row.Id).SequenceEqual(ungrouped)
+            Require(ungrouped.Length == 2 && ConfigurationRows(window).Select(row => row.Id)
+                    .SequenceEqual([project.ActiveConfigurationId, .. ungrouped])
                 && !File.Exists(Path.Combine(preferences, "config", "sidebar-configuration-order.json")),
-                "重开配置文件应保留未分组顺序，含激活配置的折叠组仍应隐藏成员。");
+                "重开配置文件应保留未分组顺序，折叠组仍应在组标题下显示激活配置。");
             Require(window.Sidebar.HomeNavigationItem.Visibility == System.Windows.Visibility.Collapsed,
-                "激活配置随折叠的组一起隐藏，不在配置列表上方另外显示。");
+                "激活配置留在折叠的组内，不在配置列表上方另外显示。");
             ClickConfigurationButton(header.ToggleButton);
             Require(ConfigurationRows(window).Any(row => row.Id == project.ActiveConfigurationId),
                 "展开后应重新显示激活配置。");
