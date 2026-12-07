@@ -102,7 +102,7 @@
                 </ui:SymbolIcon>
             </Grid>
         </Button>
-        <!-- While the group runs its progress shows here; hover or focus reveals the actions instead. -->
+        <!-- Hover or focus reveals the actions; otherwise the group's status dot and schedule clock show here. -->
         <Grid Grid.Column="1" VerticalAlignment="Center">
             <StackPanel x:Name="Trail" Orientation="Horizontal">
                 <Button x:Name="RunButton" Width="24" Height="24" ToolTipService.ShowOnDisabled="True"
@@ -130,22 +130,38 @@
                     <ui:SymbolIcon Symbol="Add16" FontSize="14" Foreground="{Binding Foreground, ElementName=AddButton}" />
                 </Button>
             </StackPanel>
-            <TextBlock x:Name="ProgressLabel" FontSize="12" Margin="0,0,10,0" VerticalAlignment="Center" IsHitTestVisible="False"
-                       HorizontalAlignment="Right" Foreground="{DynamicResource Brush.Text.Muted}">
-                <TextBlock.Style>
-                    <Style TargetType="TextBlock">
-                        <Setter Property="Visibility" Value="Collapsed" />
+            <!-- The status dot shares the cell of AddButton and the clock that of RunButton; both yield when the
+                 actions show. RunButton shows whenever AddButton does, and takes the dot's cell when AddButton is gone. -->
+            <Grid HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12.5,0">
+                <Grid.Style>
+                    <Style TargetType="Grid">
                         <Style.Triggers>
-                            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-                                <Setter Property="Visibility" Value="Visible" />
-                            </DataTrigger>
                             <DataTrigger Binding="{Binding Opacity, ElementName=RunButton}" Value="1">
                                 <Setter Property="Visibility" Value="Collapsed" />
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
-                </TextBlock.Style>
-            </TextBlock>
+                </Grid.Style>
+                <Ellipse x:Name="StatusDot" Style="{StaticResource SidebarStatusDotStyle}" />
+            </Grid>
+            <Grid Width="24" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,28,0" IsHitTestVisible="False">
+                <ui:SymbolIcon x:Name="ScheduleIndicator" Symbol="Clock16" FontSize="13"
+                               HorizontalAlignment="Center" Foreground="{DynamicResource Brush.Text.Muted}">
+                    <ui:SymbolIcon.Style>
+                        <Style TargetType="ui:SymbolIcon">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Opacity, ElementName=RunButton}" Value="1">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ui:SymbolIcon.Style>
+                </ui:SymbolIcon>
+            </Grid>
         </Grid>
         <TextBox x:Name="NameEditor" Style="{StaticResource ConfigurationNameEditorStyle}"
                  Visibility="Collapsed" AutomationProperties.Name="配置组名称" />

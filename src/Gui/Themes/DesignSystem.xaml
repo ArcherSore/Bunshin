@@ -1099,6 +1099,39 @@
         <Setter Property="IsHitTestVisible" Value="False" />
     </Style>
 
+    <!-- The sidebar status dot: Tag "Running" breathes green, Tag "Failed" is a steady red, anything else is hidden. -->
+    <Style x:Key="SidebarStatusDotStyle" TargetType="Ellipse">
+        <Setter Property="Width" Value="7" />
+        <Setter Property="Height" Value="7" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+        <Setter Property="Visibility" Value="Collapsed" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="Failed">
+                <Setter Property="Visibility" Value="Visible" />
+                <Setter Property="Fill" Value="{DynamicResource Brush.Error}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="Running">
+                <Setter Property="Visibility" Value="Visible" />
+                <Setter Property="Fill" Value="{DynamicResource Brush.Success}" />
+                <DataTrigger.EnterActions>
+                    <BeginStoryboard Name="Breathe">
+                        <Storyboard>
+                            <DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.3"
+                                             Duration="0:0:0.8" AutoReverse="True" RepeatBehavior="Forever">
+                                <DoubleAnimation.EasingFunction>
+                                    <SineEase EasingMode="EaseInOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                        </Storyboard>
+                    </BeginStoryboard>
+                </DataTrigger.EnterActions>
+                <DataTrigger.ExitActions>
+                    <StopStoryboard BeginStoryboardName="Breathe" />
+                </DataTrigger.ExitActions>
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
     <!-- Logs -->
     <Style x:Key="LogListBoxItemStyle" TargetType="{x:Type ListBoxItem}">
         <Setter Property="Background" Value="{DynamicResource Brush.Transparent}" />

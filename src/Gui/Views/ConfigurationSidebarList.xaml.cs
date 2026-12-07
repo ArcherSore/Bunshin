@@ -28,6 +28,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     private readonly Dictionary<Guid, (Guid? Group, int Index)> _placement = [];
     private IReadOnlyList<TaskConfiguration> _configurations = [];
     private IReadOnlyList<ConfigurationGroup> _groups = [];
+    private IReadOnlySet<Guid> _collapsed = new HashSet<Guid>();
     private HashSet<Guid> _groupMembers = [];
     private GroupRunState? _groupRun;
     private SchedulePreview? _schedule;
@@ -55,6 +56,8 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
     }
 
     internal Func<bool> CanEdit { get; set; } = () => false;
+    // Whether the configuration's latest Run failed; read on every refresh.
+    internal Func<Guid, bool> LastRunFailed { get; set; } = _ => false;
     internal ConfigurationNameEditing? NameEditing { get; set; }
     internal event EventHandler<Guid>? ConfigurationRequested;
     internal event EventHandler<(Guid Id, WpfButton Anchor)>? MenuRequested;
@@ -77,6 +80,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         var reveal = active != ActiveConfigurationId;
         _configurations = configurations;
         _groups = groups;
+        _collapsed = collapsed;
         _schedule = schedule;
         ActiveConfigurationId = active;
         foreach (var removed in _rows.Keys.Except(configurations.Select(c => c.Id)).ToArray()) {
@@ -242,10 +246,18 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         foreach (var header in _headers.Values) {
             header.SetEditable(_editable);
         }
+        foreach (var group in _groups) {
+            // A folded group still shows its active member, so only the others are summed up.
+            var hidden = _collapsed.Contains(group.Id)
+                ? group.MemberIds.Where(id => id != ActiveConfigurationId).ToArray() : [];
+            _headers[group.Id].ShowStatus(hidden.Any(LastRunFailed), group.SchedulePolicies.Count != 0);
+        }
         foreach (var configuration in _configurations) {
             RefreshRow(configuration, _rows[configuration.Id]);
         }
     }
+
+    private bool IsRunning(Guid id) => _running && id == ActiveConfigurationId;
 
     private void RefreshRow(TaskConfiguration configuration, ConfigurationSidebarRow row)
     {
@@ -253,7 +265,7 @@ public partial class ConfigurationSidebarList : System.Windows.Controls.UserCont
         var scheduled = configuration.SchedulePolicies.Count != 0;
         var state = scheduled ? _schedule?.ListState(configuration.Id) : null;
         var reason = _lockReason is null ? null : RuntimeControls.LockMessage(_lockReason);
-        row.Show(configuration.Name, _homeActive && active, _running && active, scheduled,
+        row.Show(configuration.Name, _homeActive && active, IsRunning(configuration.Id), LastRunFailed(configuration.Id), scheduled,
             state is { Outcome: not null } next ? $"下次定时 {next.Text}" : null, _editable, active || _editable, reason,
             skippedByGroup: _groupMembers.Contains(configuration.Id) && !configuration.ParticipatesInGroupRun);
     }

@@ -10,7 +10,7 @@ public partial class ConfigurationSidebarRow : System.Windows.Controls.UserContr
     internal Guid Id { get; init; }
     internal string ConfigurationName => NameLabel.Text;
 
-    internal void Show(string name, bool active, bool running, bool scheduled, string? schedule,
+    internal void Show(string name, bool active, bool running, bool lastRunFailed, bool scheduled, string? schedule,
         bool editable, bool selectable, string? lockReason, bool skippedByGroup = false)
     {
         NameLabel.Text = name;
@@ -21,8 +21,8 @@ public partial class ConfigurationSidebarRow : System.Windows.Controls.UserContr
         SelectButton.IsEnabled = selectable;
         MenuButton.IsEnabled = editable;
         ScheduleIndicator.Tag = scheduled;
-        RunningIndicator.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
-        var detail = running ? $"{name}，运行中" : name;
+        StatusDot.Tag = running ? "Running" : lastRunFailed ? "Failed" : null;
+        var detail = running ? $"{name}，运行中" : lastRunFailed ? $"{name}，上次运行失败" : name;
         if (skippedByGroup) {
             detail += "，不参与组运行";
         }
