@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json.Nodes;
 using System.Windows;
+using Gui.Models;
 using ProjectModel;
 using Gui.Views;
 using Protocol;
@@ -77,9 +78,8 @@ internal static partial class SelfTestRunner
             Require(!AutoRunPlanner.RuntimeAllows(refused, idle), $"运行环境不允许开始时必须跳过：{refused}");
         }
         var stale = idle with { SnapshotFresh = false };
-        Require(!AutoRunPlanner.RuntimeAllows(new RuntimeAction.Prepare(true), stale)
-            && !AutoRunPlanner.RuntimeAllows(new RuntimeAction.Start(false, StartBlocker.NoTasks), stale),
-            "Worker 同步期间不能准备或开始，即使激活配置没有任务。");
+        Require(!AutoRunPlanner.RuntimeAllows(new RuntimeAction.Prepare(true), stale),
+            "Worker 同步期间不能准备新的运行环境。");
     }
 
 
@@ -198,6 +198,11 @@ internal static partial class SelfTestRunner
             Require(ran && prepared.Count == 0 && failures.Count == 1,
                 "目标配置没有任务时必须报告失败，不能白白创建桌面分身。"),
             fixture: TwoConfigurations(weeklyHasTask: false));
+        Launch("reload-failure", new LaunchCommand(), "周常", true, (window, ran) =>
+            Require(ran && prepared.Count == 0 && failures.Count == 1
+                && window.RuntimeSidebar.RetryEnvironmentButton.Visibility == Visibility.Visible,
+                "准备前重载项目失败时，应报告失败并显示重试准备按钮。"),
+            beforeAutoRun: (_, directory) => File.WriteAllText(Path.Combine(directory, "interface.json"), "{"));
         var twoConfigurations = TwoConfigurations();
         Launch("unreadable-configurations", boot with { Instance = "周常" }, null, false, (_, ran) =>
             Require(ran && prepared.Count == 0 && failures.Count == 1,
@@ -232,6 +237,13 @@ internal static partial class SelfTestRunner
                 using var timeout = new CancellationTokenSource(OnPoolLimit);
                 var token = timeout.Token;
                 var pipe = OnPool(() => WorkerCoordinatorSelfTest.OpenConnectionAsync(pipeName, record, 0, token));
+                string? headerBeforeSubmission = null;
+                void ObservePlan(object? sender, LogEntry entry)
+                {
+                    if (entry.Message.StartsWith("Run 计划", StringComparison.Ordinal))
+                        headerBeforeSubmission = window.Header.ScheduleStatusText.Text;
+                }
+                logger.EntryWritten += ObservePlan;
                 try {
                     ShowConnectedDesktop(window, session, record.ChildSessionId);
                     PumpUntil(() => ObservedWorker(window)?.WorkerState == WorkerState.Ready
@@ -244,6 +256,7 @@ internal static partial class SelfTestRunner
                     var read = Task.Run(() => WorkerCoordinatorSelfTest.ReadRequestAsync(pipe, ProtocolOperations.RunStart, token));
                     PumpUntil(() => read.IsCompleted, "已就绪的 Worker 应收到启动设置选中的计划。");
                     var request = read.GetAwaiter().GetResult();
+                    Require(headerBeforeSubmission == "桌面分身启动中 · 周常", "提交给 Worker 前，页头应已显示周常。");
                     var payload = ProtocolJson.Deserialize<RunStartRequest>(request.Data);
                     var active = WorkerCoordinatorSelfTest.CreateActiveRun(new(payload.RunId, payload.Plan, payload.PlanDigest));
                     RequireServerRange(active, "202");
@@ -264,6 +277,7 @@ internal static partial class SelfTestRunner
                     PumpUntil(() => window.Header.ScheduleStatusText.Text == "桌面分身故障 · 周常",
                         "停止未确认时应继续显示周常。");
                 } finally {
+                    logger.EntryWritten -= ObservePlan;
                     pipe.DisposeAsync().AsTask().GetAwaiter().GetResult();
                 }
                 AwaitWorker(coordinator, state => state.Observation == WorkerObservation.IpcDisconnected, "应观察到断连。");

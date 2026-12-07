@@ -177,7 +177,7 @@ internal sealed partial class RunLifecycleReducer
         if (r.AwaitingReconnectQuery && r.ReconnectEvidence?.LastRun is { } terminal
             && terminal.RunId == key.RunId && terminal.PlanDigest == r.Digest) return;
         if (CurrentShowsActive(r)) {
-            if (r.Owner == null && r.TakeoverConfiguration == null && configuration != null && !string.IsNullOrWhiteSpace(configuration.Name))
+            if (r.Owner == null && r.TakeoverConfiguration == null && configuration != null)
                 r = r with { TakeoverConfiguration = configuration };
             var faulted = state.Current.WorkerSnapshot!.WorkerState == WorkerState.Faulted;
             if (r.SeenActive && faulted && !r.SeenFaulted && r.Notification == NotificationSlot.Open)

@@ -340,23 +340,27 @@ public partial class MainWindow
             if (hadSession) {
                 AddScheduleActivity("已关闭旧的桌面分身", label: label);
             }
-            if (!ScheduledStartClosing(exitGeneration)) {
-                _lifecycle.BeginPreparation(intent);
+            if (ScheduledStartClosing(exitGeneration)) return Done(new(ScheduledRunDisposition.Admitted));
+            Task submission;
+            _lifecycle.BeginPreparation(intent);
+            try {
                 await PrepareProjectEnvironmentAsync(project, showDesktop: false);
-                if (!ScheduledStartClosing(exitGeneration) && await WaitForRunStartAsync(scheduled: true)
-                    && !ScheduledStartClosing(exitGeneration)) {
-                    if (ScheduledPriorityBlocker(_lifecycle.ReadOrchestration()) is { } beforeSend)
-                        return Done(new(ScheduledRunDisposition.Busy, Reason: beforeSend));
-                    if (stopRequested?.Invoke() == true)
-                        return Done(new(ScheduledRunDisposition.Busy, Reason: GroupStoppedReason));
-                    var worker = _workerCoordinator.Snapshot.WorkerSnapshot
-                        ?? throw new InvalidOperationException("Worker 快照已失效。");
-                    var key = new RunKey(worker.WorkerInstanceId, attempt.RunId);
-                    submitted = attempt.RunId;
-                    submitting?.Invoke(key);
-                    await SubmitRunAsync(intent, key, attempt);
-                }
+                if (ScheduledStartClosing(exitGeneration) || !await WaitForRunStartAsync(scheduled: true)
+                    || ScheduledStartClosing(exitGeneration)) return Done(new(ScheduledRunDisposition.Admitted));
+                if (ScheduledPriorityBlocker(_lifecycle.ReadOrchestration()) is { } beforeSend)
+                    return Done(new(ScheduledRunDisposition.Busy, Reason: beforeSend));
+                if (stopRequested?.Invoke() == true)
+                    return Done(new(ScheduledRunDisposition.Busy, Reason: GroupStoppedReason));
+                var worker = _workerCoordinator.Snapshot.WorkerSnapshot
+                    ?? throw new InvalidOperationException("Worker 快照已失效。");
+                var key = new RunKey(worker.WorkerInstanceId, attempt.RunId);
+                submitted = attempt.RunId;
+                submitting?.Invoke(key);
+                submission = SubmitRunAsync(intent, key, attempt);
+            } finally {
+                _lifecycle.EndPreparation();
             }
+            await submission;
             return Done(new(ScheduledRunDisposition.Admitted, submitted));
         } catch (OperationCanceledException) when (ScheduledStartClosing(exitGeneration) && !submitted.HasValue) {
             return Done(new(ScheduledRunDisposition.Admitted, Reason: "应用正在退出"));
@@ -372,7 +376,6 @@ public partial class MainWindow
             ReportScheduledStartFailure(name, reason, exception, label);
             return Done(new(ScheduledRunDisposition.Admitted, submitted, exception.Message));
         } finally {
-            _lifecycle.EndPreparation(intent.Id);
             SetPendingOperation(PendingOperation.None, scheduled: true);
         }
     }

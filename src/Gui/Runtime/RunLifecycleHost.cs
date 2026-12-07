@@ -86,9 +86,8 @@ internal sealed class RunLifecycleHost : IDisposable
         Changed?.Invoke();
     }
 
-    internal void EndPreparation(Guid intentId)
+    internal void EndPreparation()
     {
-        if (Orchestration.Preparing?.Id != intentId) return;
         Orchestration = Orchestration with { Preparing = null };
         Changed?.Invoke();
     }
@@ -175,19 +174,14 @@ internal sealed class RunLifecycleHost : IDisposable
         var transition = RunLifecycleReducer.Reduce(State, input with { At = _clock.GetElapsedTime(_origin) },
             dispatchDelivery: input is LifecycleEvent.DispatchPending, holdManualErrors: HoldManualErrors);
         var state = transition.State;
-        var key = Orchestration.RunningKey;
-        var preparing = Orchestration.Preparing;
-        if (input is LifecycleEvent.SubmissionStarted started) {
-            key = started.Key;
-            if (preparing?.Id == started.Intent.Id) preparing = null;
-        }
+        var key = input is LifecycleEvent.SubmissionStarted started ? started.Key : Orchestration.RunningKey;
         if (key is { } previous && state.Runs.GetValueOrDefault(previous) is not { Settled: false })
             key = null;
         if (key == null && state.Current is { Fresh: true, WorkerSnapshot: { ActiveRun: { } takeover } worker }) {
             var observedKey = new RunKey(worker.WorkerInstanceId, takeover.RunId);
             if (state.Runs.GetValueOrDefault(observedKey) is { Settled: false }) key = observedKey;
         }
-        Orchestration = Orchestration with { Lifecycle = state, RunningKey = key, Preparing = preparing };
+        Orchestration = Orchestration with { Lifecycle = state, RunningKey = key };
         if (input is LifecycleEvent.SubmissionStarted { Intent.Source: RunSource.Scheduled } submission)
             Orchestration = Orchestration with { Scheduled = new(submission.Key, submission.Intent.ConfigurationName) };
         foreach (var completion in transition.Effects.OfType<CompleteScheduled>()) {

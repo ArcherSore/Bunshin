@@ -86,8 +86,7 @@ public partial class MainWindow
             return true;
         }
         var worker = _workerCoordinator.ReadPublishedSnapshot();
-        var action = ControlsFor(worker).Action;
-        var canStart = AutoRunPlanner.RuntimeAllows(action, worker);
+        var canStart = AutoRunPlanner.RuntimeAllows(ControlsFor(worker).Action, worker);
         var decision = AutoRunPlanner.Decide(
             _launchCommand, _settings.AutoRunConfigurationId, _settings.AutoRunOnManualLaunch.Value,
             AutoRunTarget.Of(project), canStart, _environment.EndUnconfirmed);
@@ -101,7 +100,7 @@ public partial class MainWindow
             return false;
         }
         var entered = !StartsYield
-            && await _environment.TryRunExclusiveAsync(() => StartLaunchConfigurationAsync(project, id, action is RuntimeAction.Prepare));
+            && await _environment.TryRunExclusiveAsync(() => StartLaunchConfigurationAsync(project, id));
         if (!entered) {
             _logger.Info($"自动执行“{ConfigurationName(id)}”已跳过：运行环境已被其他操作占用。");
         }
@@ -115,9 +114,10 @@ public partial class MainWindow
         return true;
     }
 
-    private async Task StartLaunchConfigurationAsync(ProjectPlanModule project, Guid id, bool prepare)
+    private async Task StartLaunchConfigurationAsync(ProjectPlanModule project, Guid id)
     {
         if (SkipLaunchForPendingQuit()) return;
+        var prepare = CurrentControls.Action is RuntimeAction.Prepare;
         var operation = prepare ? PendingOperation.PreparingEnvironment : PendingOperation.StartingRun;
         RunStartAttempt attempt;
         RunIntent intent;
@@ -131,9 +131,8 @@ public partial class MainWindow
             return;
         }
         _logger.Info($"自动执行：开始任务{AppLogger.Field("configuration", intent.ConfigurationName)}");
-        await RunWindowOperationAsync(operation, () => prepare
-            ? PrepareAndStartAsync(project, intent, attempt)
-            : StartPlanAsync(intent, attempt), unattended: true);
+        await RunWindowOperationAsync(operation,
+            () => StartPlanAsync(intent, attempt, prepareProject: prepare ? project : null), unattended: true);
     }
 
     // Loaded starts everything and needs a shown window, so the window is shown and hidden before it is ever drawn,

@@ -484,7 +484,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         if (startRun) {
             var intent = CreateRunIntent(RunSource.Manual, project.ActiveConfigurationId, ActiveConfigurationName,
                 PendingOperation.PreparingEnvironment);
-            await PrepareAndStartAsync(project, intent, tail: tail);
+            await StartPlanAsync(intent, tail: tail, prepareProject: project);
         } else {
             await PrepareProjectEnvironmentAsync(project, showDesktop);
         }
@@ -497,20 +497,8 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             return RequireProject();
         } catch {
             _environmentPreparationFailed = true;
+            RefreshRuntimeControls();
             throw;
-        }
-    }
-
-    private async Task PrepareAndStartAsync(ProjectPlanModule project, RunIntent intent, RunStartAttempt? attempt = null,
-        IReadOnlyList<(PlanItemKind Kind, string Name)>? tail = null)
-    {
-        _lifecycle.BeginPreparation(intent);
-        try {
-            await PrepareProjectEnvironmentAsync(project, showDesktop: false);
-            if (!_exitInProgress && !_environment.Closing && await WaitForRunStartAsync())
-                await StartPlanAsync(intent, attempt, tail);
-        } finally {
-            _lifecycle.EndPreparation(intent.Id);
         }
     }
 
@@ -578,10 +566,26 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             tail: tail), startsRun: true);
     }
 
-    // Called only while the application operation gate is held, after preparation or a direct Start. A tail is
-    // the end of the plan 继续运行 covers.
+    // The gate owns preparation until SubmitPlan registers the Run. Its Worker reply can arrive later.
     private async Task StartPlanAsync(RunIntent intent, RunStartAttempt? attempt = null,
-        IReadOnlyList<(PlanItemKind Kind, string Name)>? tail = null)
+        IReadOnlyList<(PlanItemKind Kind, string Name)>? tail = null, ProjectPlanModule? prepareProject = null)
+    {
+        Task submission;
+        _lifecycle.BeginPreparation(intent);
+        try {
+            if (prepareProject != null) {
+                await PrepareProjectEnvironmentAsync(prepareProject, showDesktop: false);
+                if (_exitInProgress || _environment.Closing || !await WaitForRunStartAsync()) return;
+            }
+            submission = SubmitPlan(intent, attempt, tail);
+        } finally {
+            _lifecycle.EndPreparation();
+        }
+        await submission;
+    }
+
+    private Task SubmitPlan(RunIntent intent, RunStartAttempt? attempt,
+        IReadOnlyList<(PlanItemKind Kind, string Name)>? tail)
     {
         // The operation may wait behind another one, so the session is checked again when it runs.
         if (_sessionManager.Snapshot.State != ChildSessionState.Connected) {
@@ -594,12 +598,12 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         }
         var view = _workerCoordinator.ReadPublishedSnapshot();
         var orchestration = _lifecycle.ReadOrchestration();
-        if (orchestration.PendingQuitReason != null || orchestration.ManualErrorPending) return;
+        if (orchestration.PendingQuitReason != null || orchestration.ManualErrorPending) return Task.CompletedTask;
         var worker = view.WorkerSnapshot ?? throw new InvalidOperationException("Worker 快照已失效。");
-        if (orchestration.PendingStart(view) != null || _exitInProgress || _environment.Closing) return;
+        if (orchestration.PendingStart(view) != null || _exitInProgress || _environment.Closing) return Task.CompletedTask;
         if (_environment.ManualEndPending) {
             if (intent.Source == RunSource.Manual) ReportSkippedOperation(PendingOperation.StartingRun, ManualEndReason);
-            return;
+            return Task.CompletedTask;
         }
 
         // A plan that did not start is reused only by the next 运行 of the same input; 继续运行 covers a different part
@@ -612,7 +616,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         }
         var key = new RunKey(worker.WorkerInstanceId, attempt.RunId);
         _lastStartKey = tail is null ? key : null;
-        await SubmitRunAsync(intent, key, attempt);
+        return SubmitRunAsync(intent, key, attempt);
     }
 
     private RunIntent CreateRunIntent(RunSource source, Guid configurationId, string name,
