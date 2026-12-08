@@ -25,7 +25,7 @@ internal sealed partial class RunLifecycleReducer
         CancelConfirmation(r);
         if (conclusion == StartConclusion.NotStarted) ReleaseRunningRun(r.Key);
         r = Conclude(r, conclusion);
-        if (conclusion == StartConclusion.EndUnconfirmed) effects.Add(new RunEnded(r.Key, null));
+        if (conclusion == StartConclusion.EndUnconfirmed) effects.Add(new RunEndUnconfirmed(r.Key));
         // A new retry can still receive a foreground error after the Run's proactive slot was used.
         if (r.Notification == NotificationSlot.Open
             || r.Owner is { Source: RunSource.Manual } retry && retry.RetryOf == r.Key && r.NotificationIntent != retry.Id) {
@@ -48,7 +48,6 @@ internal sealed partial class RunLifecycleReducer
     {
         CancelConfirmation(r);
         r = r with { Terminal = terminal, TerminalState = terminal.State, Confirmation = new(), NeedQuery = false };
-        effects.Add(new RunEnded(r.Key, r.TerminalState));
         if (r.Notification == NotificationSlot.Open) {
             if (terminal.State == RunState.Cancelled) {
                 r = r with { Notification = NotificationSlot.Silent };

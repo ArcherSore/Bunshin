@@ -56,7 +56,7 @@ internal sealed class RunRecords
     internal RunRecord? For(Guid configurationId) => _records.GetValueOrDefault(configurationId);
 
     // A retry with the same Run ID claims it again, so it counts from its latest submission.
-    internal void Claim(Guid runId, Guid configurationId, RunTrigger? trigger = null, DateTimeOffset? startedAt = null)
+    internal void Claim(Guid runId, Guid configurationId, RunTrigger trigger, DateTimeOffset startedAt)
     {
         _claims.RemoveAll(claim => claim.RunId == runId);
         _claims.Add(new(runId, configurationId, trigger, startedAt));

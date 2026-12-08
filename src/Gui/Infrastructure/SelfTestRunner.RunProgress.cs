@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using Point = System.Windows.Point;
 using Gui.ChildSession;
+using Gui.Models;
 using Gui.Themes;
 using ProjectModel;
 using Protocol;
@@ -187,7 +188,8 @@ internal static partial class SelfTestRunner
     // What submitting a start for the active configuration records before the request leaves.
     private static void ClaimRun(MainWindow window, Guid runId) =>
         ((RunRecords)typeof(MainWindow).GetField("_runRecords", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(window)!).Claim(runId, ProjectOf(window).ActiveConfigurationId);
+            .GetValue(window)!).Claim(runId, ProjectOf(window).ActiveConfigurationId,
+                new(RunTriggerKind.Manual), DateTimeOffset.Now);
 
     // The result section says how far the Run got, with one segment per item, one line per outcome and every item
     // on demand. It gives way when there is no Run to describe or the environment needs recovery.

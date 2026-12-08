@@ -210,28 +210,20 @@ internal static partial class SelfTestRunner
 
     private static void VerifyLegacyRunRecordClaim(AppLogger logger, string directory)
     {
-        var active = ResultRun(RunState.Running, ("RealTask", PlanItemState.Running, 5));
+        var claimed = Guid.NewGuid();
         var prior = Guid.NewGuid();
-        Guid owner = default, other = default;
-        WithRuntimeControlWindow(logger, directory, window => {
-            var project = ProjectOf(window);
-            owner = project.ActiveConfigurationId;
-            other = project.DuplicateConfiguration(owner);
-        });
-        var config = Path.Combine(directory, "project", "config");
+        var owner = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var config = Path.Combine(directory, "config");
+        Directory.CreateDirectory(config);
         File.WriteAllText(Path.Combine(config, "run-records.json"), $$$"""
             {"Version":1,"Records":{"{{{other}}}":{"RunId":"{{{prior}}}","State":"Succeeded","StartedAtUtc":null,
-             "EndedAtUtc":null,"Items":[]}},"Claims":[{"RunId":"{{{active.RunId}}}","ConfigurationId":"{{{owner}}}"}]}
+             "EndedAtUtc":null,"Items":[]}},"Claims":[{"RunId":"{{{claimed}}}","ConfigurationId":"{{{owner}}}"}]}
             """);
-        WithRuntimeControlWindow(logger, directory, window => {
-            ObserveRuns(window, active, claim: false);
-            Require(window.ActivityFor(owner) is [{ Heading: { Trigger: null } heading, Entries.Count: 0 }]
-                && heading.RunId == active.RunId && heading.StartedAt.UtcDateTime == active.StartedAtUtc,
-                "旧 v1 claim 应按原配置接管，以 Worker 开始时间显示无触发标签的标题。");
-            ClaimRun(window, Guid.NewGuid());
-        });
+        var records = new RunRecords(config, logger);
+        records.Claim(Guid.NewGuid(), owner, new(RunTriggerKind.Manual), DateTimeOffset.Now);
         var reopened = new RunRecords(config, logger);
-        Require(reopened.ConfigurationForRun(active.RunId) == owner && reopened.For(other)?.RunId == prior,
+        Require(reopened.ConfigurationForRun(claimed) == owner && reopened.For(other)?.RunId == prior,
             "读取旧 v1 并再次保存后应保留未结束的 claim 和其他配置的记录。");
     }
 

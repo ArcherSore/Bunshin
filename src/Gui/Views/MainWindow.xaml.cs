@@ -156,8 +156,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
                     ? RunLogStatus.Failed : RunLogStatus.StartUnknown);
             }
         };
-        _lifecycle.RunEnded += (key, state) => SetActivityResult(key.RunId,
-            state is { } terminal ? RunActivity.StatusOf(terminal) : RunLogStatus.Unconfirmed);
+        _lifecycle.RunEndUnconfirmed += key => SetActivityResult(key.RunId, RunLogStatus.Unconfirmed);
         _lifecycle.CleanupPending += EndScheduledRunAsync;
         _lifecycle.Changed += () => Sidebar.ConfigurationList.ShowGroupRun(_lifecycle.Orchestration.Group);
         _environment.ManualEndAccepted += AbortGroupRunForManualEnd;
@@ -988,10 +987,6 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             return;
         }
 
-        if (workerEntry.RunId is { } runId && !_activity.Knows(runId)) {
-            _lifecycle.ReadOrchestration();
-            RestoreActiveActivity(_workerCoordinator.ReadPublishedSnapshot());
-        }
         var entry = CreateUserFacingRunLogEntry(workerEntry, _workerSnapshot.WorkerSnapshot);
         if (entry is null) {
             return;
@@ -1054,10 +1049,8 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
     private void RestoreActiveActivity(WorkerCoordinatorSnapshot view)
     {
         if (view is not { Fresh: true, WorkerSnapshot.ActiveRun: { } run } || _activity.Knows(run.RunId)
-            || _runRecords.ClaimForRun(run.RunId) is not { } claim) return;
-        var startedAt = claim.StartedAt
-            ?? new DateTimeOffset(DateTime.SpecifyKind(run.StartedAtUtc ?? run.CreatedAtUtc, DateTimeKind.Utc));
-        _activity.Open(claim.ConfigurationId, new(run.RunId, claim.Trigger, startedAt));
+            || _runRecords.ClaimForRun(run.RunId) is not { StartedAt: { } startedAt, Trigger: { } trigger } claim) return;
+        _activity.Open(claim.ConfigurationId, new(run.RunId, trigger, startedAt));
     }
 
     private void SetActivityResult(Guid runId, RunLogStatus status)

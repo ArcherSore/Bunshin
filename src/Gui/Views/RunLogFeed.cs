@@ -264,7 +264,7 @@ internal sealed class RunActivity(int capacity, TimeProvider? clock = null)
         }
     }
 
-    internal static RunLogStatus StatusOf(RunState state) => state switch {
+    private static RunLogStatus StatusOf(RunState state) => state switch {
         RunState.Succeeded => RunLogStatus.Succeeded,
         RunState.Failed => RunLogStatus.Failed,
         RunState.Cancelled => RunLogStatus.Stopped,

@@ -57,6 +57,7 @@ internal static partial class SelfTestRunner
                     project.RenameConfiguration(displaced, "原任务");
                     project.ActivateConfiguration(displaced);
                     ClaimRun(window, oldRunId);
+                    InvokeOnboarding(window, "RefreshRuntimeControls");
                     claimed.SetResult();
                     PumpUntil(() => window.ActivityFor(displaced) is [{ Heading.RunId: var id,
                         Entries: [{ Message: "原任务正在运行" }] }] && id == oldRunId,

@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Windows;
 using System.Windows.Input;
+using Gui.Models;
 using Gui.Views;
 using Protocol;
 using ContextMenu = System.Windows.Controls.ContextMenu;
@@ -63,7 +64,7 @@ internal static partial class SelfTestRunner
             var records = (RunRecords)typeof(MainWindow)
                 .GetField("_runRecords", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
             var earlier = ResultRun(RunState.Failed, ("RealTask", PlanItemState.Failed, 5));
-            records.Claim(earlier.RunId, f.B);
+            records.Claim(earlier.RunId, f.B, new(RunTriggerKind.Manual), DateTimeOffset.Now);
             records.Observe(earlier.RunId, earlier);
             View(f.B);
             var bRecord = ShownRunRecord(window);

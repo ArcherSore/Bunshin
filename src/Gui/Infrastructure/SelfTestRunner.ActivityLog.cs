@@ -81,7 +81,6 @@ internal static partial class SelfTestRunner
         var owner = project.ActiveConfigurationId;
         var ended = ResultRun(RunState.Cancelled, ("RealTask", PlanItemState.Cancelled, 5));
         var active = WorkerCoordinatorSelfTest.CreateActiveRun(new(ended.RunId, ended.Plan, ended.PlanDigest));
-        var successor = ResultRun(RunState.Succeeded, ("Later", PlanItemState.Succeeded, 5));
         var trigger = new RunTrigger(RunTriggerKind.Manual, new("日常组", 1, 2));
         var startedAt = DateTimeOffset.Now.AddHours(-1);
         new RunRecords(config, logger).Claim(ended.RunId, owner, trigger, startedAt);
@@ -89,21 +88,18 @@ internal static partial class SelfTestRunner
             WithRuntimeControlWindow(logger, directory, window => {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 var token = timeout.Token;
-                // Keep the dispatcher busy until both the cancelled Run and its successor have reached the coordinator.
+                // Keep the dispatcher busy until both ActiveRun and LastRun have reached the coordinator.
                 var pipe = Task.Run(() => WorkerCoordinatorSelfTest.OpenConnectionAsync(pipeName, record, 0, token,
                     activeRun: active)).GetAwaiter().GetResult();
                 try {
                     var idle = WorkerCoordinatorSelfTest.CreateSnapshot(record, 0);
-                    Task.Run(async () => {
-                        await pipe.WriteAsync(StateEvent(idle with { StateRevision = 2, LastRun = ended }), token);
-                        await pipe.WriteAsync(StateEvent(idle with { StateRevision = 3, LastRun = successor }), token);
-                    }).GetAwaiter().GetResult();
+                    Task.Run(() => pipe.WriteAsync(StateEvent(idle with { StateRevision = 2, LastRun = ended }), token))
+                        .GetAwaiter().GetResult();
                     Require(SpinWait.SpinUntil(() => coordinator.ReadPublishedSnapshot().WorkerSnapshot?.LastRun?.RunId
-                        == successor.RunId, WaitLimitMilliseconds),
-                        "窗口刷新前后继 Run 应已顶替 LastRun。");
+                        == ended.RunId, WaitLimitMilliseconds), "窗口刷新前 Worker 应已发布取消后的 LastRun。");
                     PumpUntil(() => window.ActivityFor(owner) is [{ Heading: { Status: RunLogStatus.Stopped } heading,
                         Entries.Count: 0 }] && heading.RunId == ended.RunId && heading.Trigger == trigger
-                        && heading.StartedAt == startedAt, "先后排队的接管和取消应保留完整标题，即使 LastRun 已被顶替。");
+                        && heading.StartedAt == startedAt, "先后排队的接管和取消应保留完整标题并显示已停止。");
                     var reopened = new RunRecords(config, logger);
                     Require(reopened.ConfigurationForRun(ended.RunId) == null && reopened.For(owner)?.RunId == ended.RunId,
                         "收取同批证据后应正常保存接管 Run 的记录并删除 claim。");
@@ -126,8 +122,8 @@ internal static partial class SelfTestRunner
         var stale = Guid.NewGuid();
         var clock = new ScheduleTestClock();
         var records = new RunRecords(config, logger);
-        records.Claim(last.RunId, other);
-        records.Claim(stale, other);
+        records.Claim(last.RunId, other, new(RunTriggerKind.Manual), clock.GetLocalNow());
+        records.Claim(stale, other, new(RunTriggerKind.Manual), clock.GetLocalNow());
         records.Claim(active.RunId, owner, new(RunTriggerKind.Scheduled, new("原组名", 2, 3)), clock.GetLocalNow());
         clock.Advance(TimeSpan.FromDays(1));
         WorkerLogEntry Entry(long sequence, Guid runId, string message) =>
