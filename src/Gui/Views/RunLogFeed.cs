@@ -23,16 +23,19 @@ internal sealed class RunLogFeed(int capacity)
 
     // In the same order as Items.
     private readonly List<Section> _sections = [];
+    // Runs the capacity took out; their late entries are not shown again.
+    private readonly HashSet<Guid> _evicted = [];
 
     internal ObservableCollection<object> Items { get; } = [];
 
     internal int EntryCount { get; private set; }
 
-    internal bool Contains(Guid runId) => _sections.Exists(section => section.RunId == runId);
+    internal bool Evicted(Guid runId) => _evicted.Contains(runId);
 
     // A Run submitted again under the same Run ID keeps its place and takes the new heading.
     internal void Open(RunLogHeader header)
     {
+        _evicted.Remove(header.RunId);
         var index = _sections.FindIndex(section => section.RunId == header.RunId);
         if (index >= 0 && _sections[index].Headed) {
             Items[StartOf(index)] = header;
@@ -98,6 +101,7 @@ internal sealed class RunLogFeed(int capacity)
                 Items.RemoveAt(Items.Count - 1);
             }
             EntryCount -= last.Entries;
+            if (last.RunId is { } evicted) _evicted.Add(evicted);
             _sections.RemoveAt(_sections.Count - 1);
         }
         while (EntryCount > capacity) {
@@ -166,9 +170,6 @@ internal sealed class RunActivity(int capacity)
     {
         internal Guid ConfigurationId { get; } = configurationId;
         internal RunLogHeader Heading { get; set; } = heading;
-        // Cleared while it had not ended, so its next entry opens its section again.
-        internal bool Reopens { get; set; }
-        internal bool Ended => Heading.Status is RunLogStatus.Succeeded or RunLogStatus.Failed or RunLogStatus.Stopped;
     }
 
     private readonly Dictionary<Guid, RunLogFeed> _feeds = [];
@@ -194,18 +195,15 @@ internal sealed class RunActivity(int capacity)
         FeedFor(configurationId).Open(heading);
     }
 
-    // An entry of a Run goes to the Run's configuration and is dropped when no configuration owns the Run, or when the
-    // Run's section is gone: taken out by the capacity, or cleared after the Run ended. Any other entry goes to the
-    // configuration given. Returns where it went and the rows it inserted.
+    // An entry of a Run goes to the Run's configuration, reopening its section after a clear; it is dropped when no
+    // configuration owns the Run or the capacity took the Run out. Any other entry goes to the configuration given.
+    // Returns where it went and the rows it inserted.
     internal (Guid ConfigurationId, int Index, int Count)? Add(LogEntry entry, Guid? configurationId = null)
     {
         if (entry.RunId is { } runId) {
             if (_runs.GetValueOrDefault(runId) is not { } binding) return null;
             var feed = FeedFor(binding.ConfigurationId);
-            if (!feed.Contains(runId)) {
-                if (!binding.Reopens || binding.Ended) return null;
-                binding.Reopens = false;
-            }
+            if (feed.Evicted(runId)) return null;
             var (index, count) = feed.Add(entry, binding.Heading);
             return (binding.ConfigurationId, index, count);
         }
@@ -214,14 +212,8 @@ internal sealed class RunActivity(int capacity)
         return (id, at, rows);
     }
 
-    // Clearing keeps the bindings, so a Run still going reopens its section with its next entry.
-    internal void Clear(Guid configurationId)
-    {
-        _feeds.GetValueOrDefault(configurationId)?.Clear();
-        foreach (var binding in _runs.Values.Where(binding => binding.ConfigurationId == configurationId && !binding.Ended)) {
-            binding.Reopens = true;
-        }
-    }
+    // Clearing keeps the bindings, so a Run's next entry reopens its section.
+    internal void Clear(Guid configurationId) => _feeds.GetValueOrDefault(configurationId)?.Clear();
 
     internal void Forget(Guid configurationId)
     {
@@ -232,16 +224,19 @@ internal sealed class RunActivity(int capacity)
         }
     }
 
-    // runOf finds a Run's latest snapshot; concluded is the result the lifecycle settled a Run with when no ended
-    // snapshot says otherwise (None while it has not).
-    internal void Observe(Func<Guid, RunSnapshot?> runOf, Func<Guid, RunLogStatus> concluded)
+    // The result the lifecycle settled a Run's start with: not started, start unknown or end unconfirmed. It stays
+    // until an ended snapshot of the Run says otherwise, even after the lifecycle stops tracking the Run.
+    internal void Conclude(Guid runId, RunLogStatus status)
+    {
+        if (_runs.GetValueOrDefault(runId) is { } binding) binding.Heading = binding.Heading with { Status = status };
+    }
+
+    // runOf finds a Run's latest snapshot; only an ended one changes the heading.
+    internal void Observe(Func<Guid, RunSnapshot?> runOf)
     {
         foreach (var binding in _runs.Values) {
-            var runId = binding.Heading.RunId;
-            var run = runOf(runId);
-            var status = run is { State: RunState.Succeeded or RunState.Failed or RunState.Cancelled } ? StatusOf(run.State)
-                : concluded(runId) is var settled and not RunLogStatus.None ? settled
-                : run is not null ? RunLogStatus.Running : RunLogStatus.None;
+            var status = runOf(binding.Heading.RunId) is { State: RunState.Succeeded or RunState.Failed or RunState.Cancelled } run
+                ? StatusOf(run.State) : RunLogStatus.None;
             if (status != RunLogStatus.None && status != binding.Heading.Status) {
                 binding.Heading = binding.Heading with { Status = status };
             }

@@ -148,6 +148,16 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         };
         _lifecycle.ScheduledCompleted += terminal => ScheduledRunCompleted?.Invoke(this, terminal);
         _lifecycle.ScheduledCleanupCompleted += key => AddRunActivity(key.RunId, "全部完成，已关闭桌面分身");
+        // The same results the start and result notices report; Changed follows and shows them.
+        _lifecycle.Concluded += (runId, conclusion) => {
+            if (conclusion == StartConclusion.Accepted) return;
+            _activity.Conclude(runId, conclusion switch {
+                StartConclusion.NotStarted => RunLogStatus.Failed,
+                StartConclusion.StartUnknown => RunLogStatus.StartUnknown,
+                _ => RunLogStatus.Unconfirmed
+            });
+            _observedActivity = null;
+        };
         _lifecycle.CleanupPending += EndScheduledRunAsync;
         _lifecycle.Changed += () => Sidebar.ConfigurationList.ShowGroupRun(_lifecycle.Orchestration.Group);
         _environment.ManualEndAccepted += AbortGroupRunForManualEnd;
@@ -1049,18 +1059,9 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             return;
         }
         _observedActivity = (worker, lifecycle);
-        _activity.Observe(
-            runId => worker?.ActiveRun?.RunId == runId ? worker.ActiveRun
-                : worker?.LastRun?.RunId == runId ? worker.LastRun
-                : lifecycle.Runs.Values.FirstOrDefault(run => run.Key.RunId == runId && run.Terminal != null)?.Terminal,
-            // The same results the start and result notices report.
-            runId => lifecycle.Runs.Values.FirstOrDefault(run => run.Key.RunId == runId && run.TerminalState == null)
-                ?.Conclusion switch {
-                    StartConclusion.NotStarted => RunLogStatus.Failed,
-                    StartConclusion.StartUnknown => RunLogStatus.StartUnknown,
-                    StartConclusion.EndUnconfirmed => RunLogStatus.Unconfirmed,
-                    _ => RunLogStatus.None
-                });
+        _activity.Observe(runId => worker?.ActiveRun?.RunId == runId ? worker.ActiveRun
+            : worker?.LastRun?.RunId == runId ? worker.LastRun
+            : lifecycle.Runs.Values.FirstOrDefault(run => run.Key.RunId == runId && run.Terminal != null)?.Terminal);
     }
 
     private void OnWorkerStateChanged(object? sender, WorkerCoordinatorSnapshot snapshot)

@@ -32,6 +32,8 @@ internal sealed class RunLifecycleHost : IDisposable
     private RunLifecycleState State => Orchestration.Lifecycle;
     internal event Action<RunSnapshot>? ScheduledCompleted;
     internal event Action<RunKey>? ScheduledCleanupCompleted;
+    // Raised as the reducer settles a submitted Run's start, which it may stop tracking in the same step.
+    internal event Action<Guid, StartConclusion>? Concluded;
     internal event Func<ScheduledSettlement, Task>? CleanupPending;
     internal event Action? Changed;
 
@@ -210,6 +212,7 @@ internal sealed class RunLifecycleHost : IDisposable
                 case CancelRetry cancel: CancelTimer(cancel.Token); break;
                 case SubmissionConclusion result:
                     _logger.Info($"启动确认 {result.Conclusion}：runId={result.Submission.Run.RunId:D}。");
+                    Concluded?.Invoke(result.Submission.Run.RunId, result.Conclusion);
                     break;
                 case Deliver delivery:
                     _ = DeliverAsync(delivery);

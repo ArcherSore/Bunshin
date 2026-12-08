@@ -1080,19 +1080,21 @@ internal static partial class SelfTestRunner
         Require(activity.Read(owner).Count == 0 && activity.Add(runLevel)?.ConfigurationId == owner
             && activity.Read(owner) is [{ Heading.RunId: var reopened, Entries.Count: 1 }] && reopened == runId,
             "清空后仍在运行的 Run 的新日志应接着出现在原配置。");
-        // Once the Run has ended, clearing takes it out for good.
-        activity.Observe(id => id == runId ? snapshot.LastRun : null, _ => RunLogStatus.None);
+        // A Run that has ended reopens too, under its heading with its result.
+        activity.Observe(id => id == runId ? snapshot.LastRun : null);
         activity.Clear(owner);
-        Require(activity.Add(runLevel) is null && activity.Read(owner).Count == 0,
-            "清空已结束的 Run 后，迟到日志不应把它带回。");
+        Require(activity.Add(runLevel)?.ConfigurationId == owner
+            && activity.Read(owner) is [{ Heading: { Status: RunLogStatus.Succeeded } ended, Entries.Count: 1 }] && ended.RunId == runId,
+            "清空后到达的条目应在它所属 Run 的标题下重新出现，标题保留结果。");
         var full = new RunActivity(capacity: 2);
         var newest = new RunLogHeader(Guid.NewGuid(), "定时", DateTimeOffset.Now);
         full.Open(owner, heading);
         full.Add(runLevel);
         full.Open(owner, newest);
         full.Add(runLevel with { RunId = newest.RunId });
-        Require(full.Add(runLevel with { Message = "迟到" }) is null
-            && full.Read(owner) is [{ Heading: var survivor, Entries.Count: 1 }] && Equals(survivor, newest),
+        full.Add(runLevel with { RunId = newest.RunId, Message = "next" });
+        Require(full.Read(owner) is [{ Heading: var survivor, Entries.Count: 2 }] && Equals(survivor, newest)
+            && full.Add(runLevel with { Message = "迟到" }) is null && full.Read(owner) is [{ Entries.Count: 2 }],
             "被容量淘汰的 Run 的迟到日志不应重新插到最上面、挤掉更新的 Run。");
         // A Run the lifecycle stopped tracking without a result shows what the notices say, not 进行中.
         var unsettled = new RunActivity(capacity: 10);
@@ -1100,9 +1102,11 @@ internal static partial class SelfTestRunner
         var unconfirmed = new RunLogHeader(Guid.NewGuid(), "定时", DateTimeOffset.Now);
         unsettled.Open(owner, unknown);
         unsettled.Open(owner, unconfirmed);
+        unsettled.Conclude(unknown.RunId, RunLogStatus.StartUnknown);
+        unsettled.Conclude(unconfirmed.RunId, RunLogStatus.Unconfirmed);
+        // The lifecycle no longer reports either Run; a snapshot still showing one running does not undo its result.
         var stillReported = snapshot.LastRun! with { RunId = unconfirmed.RunId, State = RunState.Running };
-        unsettled.Observe(id => id == unconfirmed.RunId ? stillReported : null, id => id == unknown.RunId
-            ? RunLogStatus.StartUnknown : id == unconfirmed.RunId ? RunLogStatus.Unconfirmed : RunLogStatus.None);
+        unsettled.Observe(id => id == unconfirmed.RunId ? stillReported : null);
         Require(unsettled.Read(owner) is [{ Heading.StatusText: "运行结果未确认" }, { Heading.StatusText: "启动结果未知" }],
             "生命周期以启动结果未知或运行结果未确认结束跟踪时，Run 标题应随之显示，不停在进行中。");
         activity.Forget(owner);
