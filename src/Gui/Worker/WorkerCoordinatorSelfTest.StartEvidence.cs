@@ -19,7 +19,7 @@ internal static partial class WorkerCoordinatorSelfTest
         internal readonly ConcurrentQueue<WorkerObservationBatch> History = new();
         internal readonly SelfTestRunner.ScheduleTestClock Clock = new();
         // A watchdog bounds a broken test. Only Advance drives the request deadlines.
-        private readonly CancellationTokenSource _watchdog = new(SelfTestRunner.ScenarioLimitMilliseconds);
+        private readonly CancellationTokenSource _watchdog = new(WaitLimit);
         internal CancellationToken Token => _watchdog.Token;
         internal readonly WorkerAdmissionRecord Admission;
         internal readonly WorkerCoordinator Coordinator;

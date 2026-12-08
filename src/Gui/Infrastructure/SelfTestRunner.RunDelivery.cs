@@ -90,7 +90,7 @@ internal static partial class SelfTestRunner
             var check = Dispatcher.CurrentDispatcher.InvokeAsync(() => ExerciseRunDeliveryAsync(logger, root,
                 project.ActiveConfigurationId, worker, record, name, clock, scenario,
                 () => Volatile.Write(ref listed, false), nextWorker.Task)).Task.Unwrap();
-            PumpUntil(() => check.IsCompleted, $"接线场景 {scenario} 未完成。", waitLimitMilliseconds: ScenarioLimitMilliseconds);
+            PumpUntil(() => check.IsCompleted, $"接线场景 {scenario} 未完成。");
             check.GetAwaiter().GetResult();
         }, () => Volatile.Read(ref listed), project.RuntimeProfileDigest, clock, launchPeer: (next, _) => {
             Volatile.Write(ref listed, true);
@@ -117,12 +117,12 @@ internal static partial class SelfTestRunner
         var finishScheduled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releasePeer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task? peer = null;
-        using var deadline = new CancellationTokenSource(ScenarioLimitMilliseconds);
+        using var deadline = new CancellationTokenSource(WaitLimitMilliseconds);
         var token = deadline.Token;
         WithFakeWorker(logger, Path.Combine(directory, "worker"), (worker, record, pipeName) => {
             WithRuntimeControlWindow(logger, directory, window => {
                 var check = window.Dispatcher.InvokeAsync(Exercise).Task.Unwrap();
-                PumpUntil(() => check.IsCompleted, "手动 Run 的结算应完成。", waitLimitMilliseconds: ScenarioLimitMilliseconds);
+                PumpUntil(() => check.IsCompleted, "手动 Run 的结算应完成。");
                 check.GetAwaiter().GetResult();
 
                 async Task Exercise()
@@ -269,7 +269,7 @@ internal static partial class SelfTestRunner
         WorkerCoordinator worker, WorkerAdmissionRecord record, string name, ScheduleTestClock clock, string scenario,
         Action workerExited, Task<WorkerAdmissionRecord> nextWorker)
     {
-        using var timeout = new CancellationTokenSource(ScenarioLimitMilliseconds);
+        using var timeout = new CancellationTokenSource(WaitLimitMilliseconds);
         var token = timeout.Token;
         await using var pipe = await WorkerCoordinatorSelfTest.OpenConnectionAsync(name, record, 0, token);
         AwaitWorker(worker, view => view.Fresh, "模拟 Worker 应就绪。");

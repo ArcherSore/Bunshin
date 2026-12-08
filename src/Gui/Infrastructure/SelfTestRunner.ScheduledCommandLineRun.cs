@@ -56,7 +56,7 @@ internal static partial class SelfTestRunner
             bootLoggedOff.TrySetResult();
         } };
         using var session = wts.CreateManager(logger);
-        using var timeout = new CancellationTokenSource(ScenarioLimitMilliseconds);
+        using var timeout = new CancellationTokenSource(WaitLimitMilliseconds);
         var token = timeout.Token;
         var pipeName = $"Bunshin.Schedule.Boot.{Guid.NewGuid():N}";
         var workers = new List<Task>();

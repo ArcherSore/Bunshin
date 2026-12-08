@@ -103,19 +103,19 @@ internal static partial class SelfTestRunner
             Group.Project, $"VerifyWorkerExit{frame}", c => {
                 var check = System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeAsync(() =>
                     WorkerCoordinatorSelfTest.VerifyWorkerExitDrain(c.Logger, c.Directory, c.Project, frame)).Task.Unwrap();
-                PumpUntil(() => check.IsCompleted, "Worker 退出后应完成末帧交付。", waitLimitMilliseconds: ScenarioLimitMilliseconds);
+                PumpUntil(() => check.IsCompleted, "Worker 退出后应完成末帧交付。");
                 check.GetAwaiter().GetResult();
             })),
         new(Group.Project, nameof(WorkerCoordinatorSelfTest.VerifyTerminalDuringQueryWrite), c => {
             var check = System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeAsync(() =>
                 WorkerCoordinatorSelfTest.VerifyTerminalDuringQueryWrite(c.Logger, c.Directory, c.Project)).Task.Unwrap();
-            PumpUntil(() => check.IsCompleted, "终态取消确认查询后应能继续启动。", waitLimitMilliseconds: ScenarioLimitMilliseconds);
+            PumpUntil(() => check.IsCompleted, "终态取消确认查询后应能继续启动。");
             check.GetAwaiter().GetResult();
         }),
         new(Group.Project, nameof(WorkerCoordinatorSelfTest.VerifySettledRunSnapshotRetry), c => {
             var check = System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeAsync(() =>
                 WorkerCoordinatorSelfTest.VerifySettledRunSnapshotRetry(c.Logger, c.Directory, c.Project)).Task.Unwrap();
-            PumpUntil(() => check.IsCompleted, "跨号终态结算后，空闲连接应能自行恢复。", waitLimitMilliseconds: ScenarioLimitMilliseconds);
+            PumpUntil(() => check.IsCompleted, "跨号终态结算后，空闲连接应能自行恢复。");
             check.GetAwaiter().GetResult();
         }),
         new(Group.Project, "VerifyRunDeliveryForegroundFault", c =>

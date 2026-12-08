@@ -13,7 +13,7 @@ internal static partial class SelfTestRunner
 {
     private static void VerifyScheduledIdleNotReady(AppLogger logger, string directory, string root)
     {
-        using var timeout = new CancellationTokenSource(ScenarioLimitMilliseconds);
+        using var timeout = new CancellationTokenSource(WaitLimitMilliseconds);
         var token = timeout.Token;
         using var process = Process.GetCurrentProcess();
         var sessionId = (uint)process.SessionId;
@@ -37,8 +37,7 @@ internal static partial class SelfTestRunner
         try {
             WithRuntimeControlWindow(logger, directory, window => {
                 var check = window.Dispatcher.InvokeAsync(() => ExerciseAsync(window)).Task.Unwrap();
-                PumpUntil(() => check.IsCompleted, "空闲 NotReady 分身应允许定时换场和成功收尾。",
-                    waitLimitMilliseconds: ScenarioLimitMilliseconds);
+                PumpUntil(() => check.IsCompleted, "空闲 NotReady 分身应允许定时换场和成功收尾。");
                 check.GetAwaiter().GetResult();
             }, session: session, coordinator: coordinator, environment: CreateEnvironment(logger, session, coordinator),
                 prepareEnvironment: (plan, options, _) => Prepare(plan, options()));

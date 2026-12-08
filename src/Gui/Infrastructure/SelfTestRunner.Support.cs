@@ -313,7 +313,7 @@ internal static partial class SelfTestRunner
         var sample = CreateNotificationSnapshot(RunState.Running);
         var active = sample.WorkerSnapshot!.ActiveRun!;
         var success = FinishNotificationRun(sample, RunState.Succeeded).WorkerSnapshot!.LastRun!;
-        using var timeout = new CancellationTokenSource(ScenarioLimitMilliseconds);
+        using var timeout = new CancellationTokenSource(WaitLimitMilliseconds);
         var token = timeout.Token;
         WithFakeWorker(logger, Path.Combine(directory, "worker"), (worker, record, name) => {
             WithRuntimeControlWindow(logger, directory, window => {

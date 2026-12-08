@@ -15,16 +15,27 @@ internal static partial class WorkerCoordinatorSelfTest
     private static async Task VerifyAdmissionRecoveryAsync(
         AppLogger logger, string testDirectory, string workerPath, uint session, ProjectPlanModule project)
     {
-        var absentSession = FindAbsentSession();
-        Func<AdmissionContext, Task>[] cases = [VerifyDeadPidRecoveryAsync, VerifyWorkerExitAfterStartupAsync,
-            VerifyReusedPidRecoveryAsync, VerifyLiveWorkerPreservedAsync, VerifyInspectionFailuresAsync,
-            VerifyPendingAdmissionsAsync, VerifyLaunchFailureAfterAdmissionAsync, VerifyPreLaunchChecksAsync,
-            VerifyUnreadableAdmissionAsync];
-        foreach (var verify in cases) {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-            await verify(new AdmissionContext(logger, Path.Combine(testDirectory, "admission"), workerPath,
-                session, project, absentSession, timeout.Token));
-        }
+        var limit = TimeSpan.FromSeconds(90);
+        using var timeout = new CancellationTokenSource(limit);
+        var context = new AdmissionContext(logger, Path.Combine(testDirectory, "admission"), workerPath, session,
+            project, FindAbsentSession(), timeout.Token);
+        await VerifyDeadPidRecoveryAsync(context);
+        timeout.CancelAfter(limit);
+        await VerifyWorkerExitAfterStartupAsync(context);
+        timeout.CancelAfter(limit);
+        await VerifyReusedPidRecoveryAsync(context);
+        timeout.CancelAfter(limit);
+        await VerifyLiveWorkerPreservedAsync(context);
+        timeout.CancelAfter(limit);
+        await VerifyInspectionFailuresAsync(context);
+        timeout.CancelAfter(limit);
+        await VerifyPendingAdmissionsAsync(context);
+        timeout.CancelAfter(limit);
+        await VerifyLaunchFailureAfterAdmissionAsync(context);
+        timeout.CancelAfter(limit);
+        await VerifyPreLaunchChecksAsync(context);
+        timeout.CancelAfter(limit);
+        await VerifyUnreadableAdmissionAsync(context);
     }
 
     // Cases 1 and 3: an exited PID is proven stale at startup, and its old token cannot revive the record.

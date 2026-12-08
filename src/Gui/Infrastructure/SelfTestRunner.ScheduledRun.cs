@@ -106,7 +106,7 @@ internal static partial class SelfTestRunner
         var sessionId = (uint)process.SessionId;
         var wts = new SimulatedWts();
         using var session = wts.CreateManager(logger);
-        using var timeout = new CancellationTokenSource(ScenarioLimitMilliseconds);
+        using var timeout = new CancellationTokenSource(WaitLimitMilliseconds);
         using var reconnectDeadline = new CancellationTokenSource();
         var token = timeout.Token;
         var pipeName = $"Bunshin.Schedule.SelfTest.{Guid.NewGuid():N}";

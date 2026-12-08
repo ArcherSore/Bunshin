@@ -48,7 +48,7 @@ internal static partial class SelfTestRunner
         WithFakeWorker(logger, Path.Combine(root, "worker"), (coordinator, record, name) => {
             var check = Dispatcher.CurrentDispatcher.InvokeAsync(() => ExerciseAutoRunAsync(logger, projectRoot,
                 project.ActiveConfigurationId, coordinator, record, name, scenario, terminal)).Task.Unwrap();
-            PumpUntil(() => check.IsCompleted, $"自动执行未完成 {scenario}。", waitLimitMilliseconds: ScenarioLimitMilliseconds);
+            PumpUntil(() => check.IsCompleted, $"自动执行未完成 {scenario}。");
             check.GetAwaiter().GetResult();
         }, workerListed: () => true, runtimeProfileDigest: project.RuntimeProfileDigest, requestClock: new ScheduleTestClock());
     }
@@ -60,7 +60,7 @@ internal static partial class SelfTestRunner
     private static async Task ExerciseAutoRunAsync(AppLogger logger, string projectRoot, Guid configurationId,
         WorkerCoordinator coordinator, WorkerAdmissionRecord record, string pipeName, string scenario, RunState? terminalState)
     {
-        using var timeout = new CancellationTokenSource(ScenarioLimitMilliseconds);
+        using var timeout = new CancellationTokenSource(WaitLimitMilliseconds);
         var token = timeout.Token;
         Stream? transport = null;
         await using var initialPipe = await WorkerCoordinatorSelfTest.OpenConnectionAsync(
@@ -274,9 +274,9 @@ internal static partial class SelfTestRunner
                     try {
                         var ended = WorkerCoordinatorSelfTest.CreateSnapshot(record, 0) with { LastRun = last, StateRevision = 3 };
                         await restored.WriteAsync(StateEvent(ended), token);
+                        PumpUntil(() => exitRequests == 1, "定向查询答复前就应按新鲜 LastRun 触发退出。");
                         await restored.WriteAsync(WireEnvelope.Response(query.Operation, query.RequestId!.Value,
                             new GetSnapshotResponse(ended, true)), token);
-                        PumpUntil(() => exitRequests > 0, "匹配目标 Run 的终态应触发退出。");
                         await PublishTerminal(last, 4);
                         Require(clickedBeforeQuit && starts == 0 && window.CurrentOperation == PendingOperation.None,
                             "退出前应先提醒，提醒期间手动开始不能发出第二次提交。");

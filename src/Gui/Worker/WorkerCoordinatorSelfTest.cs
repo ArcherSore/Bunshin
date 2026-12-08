@@ -82,8 +82,9 @@ internal static partial class WorkerCoordinatorSelfTest
         await VerifyDisconnectDuringRecoveryAsync(pipeName, record, received, timeout.Token);
         timeout.CancelAfter(WaitLimit);
         await VerifySameInstanceReconnectAndTeardownAsync(coordinator, pipeName, record, received, timeout.Token);
+        timeout.CancelAfter(WaitLimit);
         await VerifyWorkerInstanceReplacementAsync(
-            logger, stateDirectory, executablePath, childSessionId, received);
+            logger, stateDirectory, executablePath, childSessionId, received, timeout.Token);
     }
 
     private static async Task VerifyRecoveryAndRetryAsync(
@@ -181,7 +182,7 @@ internal static partial class WorkerCoordinatorSelfTest
 
     private static async Task VerifyWorkerInstanceReplacementAsync(
         AppLogger logger, string stateDirectory, string executablePath, uint childSessionId,
-        ConcurrentQueue<WorkerLogEntry> received)
+        ConcurrentQueue<WorkerLogEntry> received, CancellationToken cancellationToken)
     {
         var workerBId = Guid.NewGuid();
         var launchTokenB = Convert.ToHexString(Guid.NewGuid().ToByteArray()).ToLowerInvariant();
@@ -196,13 +197,12 @@ internal static partial class WorkerCoordinatorSelfTest
         await using var coordinatorB = new WorkerCoordinator(
             logger, stateDirectory, executablePath, pipeNameB, usePipeAcl: false);
         coordinatorB.LogReceived += (_, entry) => received.Enqueue(entry);
-        using var timeoutB = new CancellationTokenSource(WaitLimit);
-        await coordinatorB.WaitForServerReadyAsync(timeoutB.Token);
+        await coordinatorB.WaitForServerReadyAsync(cancellationToken);
 
-        await using var pipeB = await OpenConnectionAsync(pipeNameB, recordB, 0, timeoutB.Token);
+        await using var pipeB = await OpenConnectionAsync(pipeNameB, recordB, 0, cancellationToken);
         var entry = CreateEntry(1, ProtocolConstants.RunLogSource, "worker-b-first", DateTime.UtcNow);
-        await pipeB.WriteAsync(CreateLogEvent(recordB.WorkerInstanceId, entry), timeoutB.Token);
-        await WaitForCountAsync(received, expectedCount: 8, timeoutB.Token);
+        await pipeB.WriteAsync(CreateLogEvent(recordB.WorkerInstanceId, entry), cancellationToken);
+        await WaitForCountAsync(received, expectedCount: 8, cancellationToken);
 
         var last = received.Last();
         if (last.Sequence != 1 || last.Message != "worker-b-first") {

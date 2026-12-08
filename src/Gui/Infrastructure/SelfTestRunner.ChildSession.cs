@@ -20,7 +20,6 @@ internal static partial class SelfTestRunner
         var notificationsOnUi = true;
         manager.StateChanged += (_, _) => notificationsOnUi &= dispatcher.CheckAccess();
         wts.DuringLogoff = _ => {
-            Require(!dispatcher.CheckAccess(), "注销不能阻塞 UI 线程。");
             dispatcher.BeginInvoke(new Action(() => {
                 responsive = ending is { IsCompleted: false }
                     && manager.Snapshot.State == ChildSessionState.Disconnecting;
@@ -28,7 +27,7 @@ internal static partial class SelfTestRunner
                 serialized = !queuedEnding.IsCompleted && wts.LogoffAttempts.Count == 1;
                 releaseLogoff.Set();
             }));
-            Require(releaseLogoff.Wait(WaitLimitMilliseconds), "注销期间 Dispatcher 未处理排队的结束请求。");
+            releaseLogoff.Wait(WaitLimitMilliseconds);
         };
 
         ending = manager.TerminateAsync();

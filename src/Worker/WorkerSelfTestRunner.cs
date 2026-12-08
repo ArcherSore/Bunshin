@@ -394,7 +394,7 @@ internal static class WorkerSelfTestRunner
         {
             stopper = new Thread(execution.RequestStop) { IsBackground = true };
             stopper.Start();
-            if (!SpinWait.SpinUntil(() => stopper.ThreadState.HasFlag(ThreadState.WaitSleepJoin) || !stopper.IsAlive,
+            if (!SpinWait.SpinUntil(() => stopper.ThreadState.HasFlag(ThreadState.WaitSleepJoin),
                 RunHarness.WaitLimit)) {
                 throw new TimeoutException("停止线程未进入提交竞争。");
             }

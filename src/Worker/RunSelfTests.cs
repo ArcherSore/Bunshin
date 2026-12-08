@@ -7,6 +7,7 @@ namespace Worker;
 internal static partial class RunSelfTests
 {
     private const int RaceIterations = 16;
+    private static readonly TimeSpan StoppingWriteHold = TimeSpan.FromMilliseconds(300);
 
     internal static (string Name, Action Body)[] Checks => [
         Scenario("A1/C2/W3", VerifyAcceptedRunAsync),
@@ -347,6 +348,7 @@ internal static partial class RunSelfTests
         try {
             Expect(await harness.StopAsync(request.RunId) == "stop_requested", "Running 中停止应为 stop_requested。");
             await writing.Task.WaitAsync(RunHarness.WaitLimit);
+            await Task.WhenAny(first.StopCalled, Task.Delay(StoppingWriteHold));
             Expect(first.Stops == 0, "Stopping 事件仍在写入时不得开始 StopAsync。");
         } finally {
             release.TrySetResult();
@@ -620,20 +622,17 @@ internal static partial class RunSelfTests
                     Thread.Sleep(1);
                 }
             });
-            try {
-                var (request, execution) = await StartRunningAsync(harness, 5);
-                foreach (var item in request.Plan.Items.Skip(1)) {
-                    execution.Complete(RuntimeExecutionOutcome.Succeeded);
-                    execution = await harness.Executions.ExecutingAsync(item.PlanItemId);
-                    execution.ReportRunning();
-                    await sawProgress.Task.WaitAsync(RunHarness.WaitLimit);
-                }
+            var (request, execution) = await StartRunningAsync(harness, 5);
+            foreach (var item in request.Plan.Items.Skip(1)) {
                 execution.Complete(RuntimeExecutionOutcome.Succeeded);
-                await TerminalAsync(harness, request.RunId);
-            } finally {
-                done.Cancel();
-                await reader;
+                execution = await harness.Executions.ExecutingAsync(item.PlanItemId);
+                execution.ReportRunning();
+                await sawProgress.Task.WaitAsync(RunHarness.WaitLimit);
             }
+            execution.Complete(RuntimeExecutionOutcome.Succeeded);
+            await TerminalAsync(harness, request.RunId);
+            done.Cancel();
+            await reader;
             VerifyConsistentSnapshots(observed);
         }
     }

@@ -417,6 +417,8 @@ internal sealed class ScriptedExecution : IPlanItemExecution
             : Task.CompletedTask;
     }
 
+    internal Task StopCalled => _stopCalled.Task;
+
     internal async Task StopCalledAsync()
     {
         try {
