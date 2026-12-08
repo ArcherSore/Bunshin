@@ -486,10 +486,13 @@ internal static class RunTelemetrySelfTests
                     File.WriteAllBytes(Path.Combine(debug, "on_error", "next.png"), [4, 5, 6]);
                     nextExecution.Complete(RuntimeExecutionOutcome.Succeeded);
                     await harness.WaitForStateAsync(s => s.LastRun?.RunId == next.RunId, "下一个 Run 应终结。");
-                    // Logs leave in batches; give the batch time before the SDK closes.
-                    var deadline = DateTime.UtcNow.AddSeconds(30);
-                    while (!transport.Text.Contains("agent custom action") && DateTime.UtcNow < deadline) {
-                        await Task.Delay(100);
+                    // The SDK can split these three lines across log batches.
+                    using var timeout = new CancellationTokenSource(RunHarness.WaitLimit);
+                    while (true) {
+                        var bodies = LogBodies(transport);
+                        if (bodies.Contains("agent custom action") && bodies.Contains("worker input_text [Filtered]")
+                            && bodies.Contains("details {\"name\":\"Node\",\"x\":{}}")) break;
+                        await Task.Delay(100, timeout.Token);
                     }
                 }
 

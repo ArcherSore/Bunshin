@@ -166,7 +166,7 @@ internal static partial class SelfTestRunner
             var listed = !fromLaunch;
             var admitted = new TaskCompletionSource<WorkerAdmissionRecord>(TaskCreationOptions.RunContinuationsAsynchronously);
             WithFakeWorker(logger, Path.Combine(windowDirectory, "worker"), (coordinator, record, pipeName) => {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                using var timeout = new CancellationTokenSource(WaitLimitMilliseconds);
                 var begin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var prepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -569,7 +569,7 @@ internal static partial class SelfTestRunner
             planProject.CreateRunStartAttempt(planProject.ActiveConfigurationId));
         WithFakeWorker(logger, Path.Combine(directory, "worker"), (coordinator, record, pipeName) => {
             var close = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var timeout = new CancellationTokenSource(WaitLimitMilliseconds);
             var worker = Task.Run(async () => {
                 await using var pipe = await WorkerCoordinatorSelfTest.OpenConnectionAsync(
                     pipeName, record, 0, timeout.Token, activeRun);

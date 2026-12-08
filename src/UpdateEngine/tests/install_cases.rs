@@ -236,7 +236,9 @@ fn post_ready_failures_show_native_message_with_log_path()
         let clock = Instant::now();
         let text = loop {
             let windows = windows::windows(&copy);
-            if let Some((hwnd, text)) = windows.iter().find(|(_, text)| text.starts_with("更新失败")) {
+            // The MessageBox can be listed before its body text is set; wait for the log path that ends the body.
+            if let Some((hwnd, text)) = windows.iter()
+                .find(|(_, text)| text.starts_with("更新失败") && text.contains("updater.log")) {
                 windows::dismiss(*hwnd);
                 break text.clone();
             }

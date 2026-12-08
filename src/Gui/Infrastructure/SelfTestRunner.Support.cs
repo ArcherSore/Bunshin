@@ -313,7 +313,7 @@ internal static partial class SelfTestRunner
         var sample = CreateNotificationSnapshot(RunState.Running);
         var active = sample.WorkerSnapshot!.ActiveRun!;
         var success = FinishNotificationRun(sample, RunState.Succeeded).WorkerSnapshot!.LastRun!;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(WaitLimitMilliseconds);
         var token = timeout.Token;
         WithFakeWorker(logger, Path.Combine(directory, "worker"), (worker, record, name) => {
             WithRuntimeControlWindow(logger, directory, window => {
@@ -327,8 +327,8 @@ internal static partial class SelfTestRunner
                         StateRevision = ++revision, WorkerState = state, LastRun = last
                     };
                     Task.Run(() => pipe.WriteAsync(StateEvent(frame), token)).GetAwaiter().GetResult();
-                    AwaitWorker(worker, v => v.WorkerSnapshot?.StateRevision == revision, "窗口应收到新的快照。");
-                    PumpOnboarding(20);
+                    PumpUntil(() => ObservedWorker(window)?.StateRevision == revision, "窗口应收到新的快照。");
+                    DrainDispatcher();
                 }
                 try {
                     AwaitWorker(worker, v => v.Fresh, "应完成首次同步。");
@@ -354,7 +354,7 @@ internal static partial class SelfTestRunner
                             terminal = terminal with { Items = [] };
                             pipe.DisposeAsync().AsTask().GetAwaiter().GetResult();
                             AwaitWorker(worker, v => !v.Fresh, "断线应使快照失效。");
-                            PumpOnboarding(20);
+                            DrainDispatcher();
                             Require(probe.Balloons.Count == 1, "停止和断线均不得多发提醒。");
                             pipe = OnPool(() => WorkerCoordinatorSelfTest.OpenConnectionAsync(name, record, 0, token,
                                 lastRun: terminal, stateRevision: ++revision));

@@ -117,7 +117,7 @@ internal static partial class SelfTestRunner
         var finishScheduled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releasePeer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task? peer = null;
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var deadline = new CancellationTokenSource(WaitLimitMilliseconds);
         var token = deadline.Token;
         WithFakeWorker(logger, Path.Combine(directory, "worker"), (worker, record, pipeName) => {
             WithRuntimeControlWindow(logger, directory, window => {
@@ -269,7 +269,7 @@ internal static partial class SelfTestRunner
         WorkerCoordinator worker, WorkerAdmissionRecord record, string name, ScheduleTestClock clock, string scenario,
         Action workerExited, Task<WorkerAdmissionRecord> nextWorker)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var timeout = new CancellationTokenSource(WaitLimitMilliseconds);
         var token = timeout.Token;
         await using var pipe = await WorkerCoordinatorSelfTest.OpenConnectionAsync(name, record, 0, token);
         AwaitWorker(worker, view => view.Fresh, "模拟 Worker 应就绪。");

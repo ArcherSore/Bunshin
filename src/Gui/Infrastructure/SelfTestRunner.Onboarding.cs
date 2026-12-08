@@ -318,8 +318,10 @@ internal static partial class SelfTestRunner
             window.AllowClose();
             window.Close();
             recovery.TrySetResult();
-            PumpOnboarding();
-            startup?.GetAwaiter().GetResult();
+            if (startup is not null) {
+                PumpUntil(() => startup.IsCompleted, "关闭窗口后，启动恢复应完成。");
+                startup.GetAwaiter().GetResult();
+            }
             application.ShutdownMode = shutdown;
             Task.Run(async () => await coordinator.DisposeAsync()).GetAwaiter().GetResult();
         }

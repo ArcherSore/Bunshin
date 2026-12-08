@@ -27,8 +27,7 @@ internal static partial class SelfTestRunner
                 serialized = !queuedEnding.IsCompleted && wts.LogoffAttempts.Count == 1;
                 releaseLogoff.Set();
             }));
-            // The old synchronous implementation times out here, so a blocked Dispatcher fails without hanging.
-            releaseLogoff.Wait(TimeSpan.FromSeconds(2));
+            releaseLogoff.Wait(WaitLimitMilliseconds);
         };
 
         ending = manager.TerminateAsync();

@@ -338,11 +338,21 @@ internal static partial class RunSelfTests
     {
         var (request, first) = await StartRunningAsync(harness, 3);
         var revision = (await harness.SnapshotAsync()).StateRevision;
-        // W1 holds the Stopping event write for a while, so MaaFramework Stop started early from another thread is
-        // caught too. Correct code waits out the hold, because Stop cannot start until that write completes.
-        harness.Wire.HoldWrite = bytes => IsRunStateEvent(bytes, RunState.Stopping)
-            ? Task.WhenAny(first.StopCalled, Task.Delay(StoppingWriteHold)) : null;
-        Expect(await harness.StopAsync(request.RunId) == "stop_requested", "Running 中停止应为 stop_requested。");
+        var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Wire.HoldWrite = bytes => {
+            if (!IsRunStateEvent(bytes, RunState.Stopping)) return null;
+            writing.TrySetResult();
+            return release.Task;
+        };
+        try {
+            Expect(await harness.StopAsync(request.RunId) == "stop_requested", "Running 中停止应为 stop_requested。");
+            await writing.Task.WaitAsync(RunHarness.WaitLimit);
+            await Task.WhenAny(first.StopCalled, Task.Delay(StoppingWriteHold));
+            Expect(first.Stops == 0, "Stopping 事件仍在写入时不得开始 StopAsync。");
+        } finally {
+            release.TrySetResult();
+        }
         var stopping = await harness.SnapshotAsync();
         var run = stopping.ActiveRun!;
         Expect(stopping.StateRevision == revision + 1 && stopping.RunState == RunState.Stopping
@@ -599,7 +609,7 @@ internal static partial class RunSelfTests
     {
         for (var iteration = 0; iteration < 3; iteration++) {
             var observed = new List<WorkerSnapshot>();
-            var sawProgress = 0;
+            var sawProgress = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var done = new CancellationTokenSource();
             var reader = Task.Run(() =>
             {
@@ -607,7 +617,7 @@ internal static partial class RunSelfTests
                     var snapshot = harness.Host.GetSnapshot();
                     observed.Add(snapshot);
                     if (snapshot.ActiveRun?.CurrentPlanItemIndex > 0) {
-                        Volatile.Write(ref sawProgress, 1);
+                        sawProgress.TrySetResult();
                     }
                     Thread.Sleep(1);
                 }
@@ -617,7 +627,7 @@ internal static partial class RunSelfTests
                 execution.Complete(RuntimeExecutionOutcome.Succeeded);
                 execution = await harness.Executions.ExecutingAsync(item.PlanItemId);
                 execution.ReportRunning();
-                SpinWait.SpinUntil(() => Volatile.Read(ref sawProgress) == 1, 5000);
+                await sawProgress.Task.WaitAsync(RunHarness.WaitLimit);
             }
             execution.Complete(RuntimeExecutionOutcome.Succeeded);
             await TerminalAsync(harness, request.RunId);

@@ -56,7 +56,7 @@ internal static partial class SelfTestRunner
             bootLoggedOff.TrySetResult();
         } };
         using var session = wts.CreateManager(logger);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(WaitLimitMilliseconds);
         var token = timeout.Token;
         var pipeName = $"Bunshin.Schedule.Boot.{Guid.NewGuid():N}";
         var workers = new List<Task>();
@@ -89,7 +89,8 @@ internal static partial class SelfTestRunner
             WithRuntimeControlWindow(logger, directory, window => {
                 window.Show();
                 if (scenario == ScheduleScenario.BoundInGate) {
-                    AwaitRunningWorker(coordinator);
+                    PumpUntil(() => coordinator.Snapshot is { Fresh: true, WorkerSnapshot.ActiveRun: not null },
+                        "命令行准备期间应观察到已有的 Run。");
                 } else {
                     PumpUntil(() => bootAccepted.Task.IsCompleted, "Worker 应已接纳命令行任务。");
                     if (scenario == ScheduleScenario.PendingStart) {

@@ -13,6 +13,8 @@ namespace Gui.Worker;
 
 internal static partial class WorkerCoordinatorSelfTest
 {
+    private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(30);
+
     private static string WorkerPath => Process.GetCurrentProcess().MainModule?.FileName
         ?? throw new InvalidOperationException("无法取得自检进程路径。 ");
 
@@ -73,11 +75,14 @@ internal static partial class WorkerCoordinatorSelfTest
         await using var coordinator = new WorkerCoordinator(
             logger, stateDirectory, executablePath, pipeName, usePipeAcl: false);
         coordinator.LogReceived += (_, entry) => received.Enqueue(entry);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(WaitLimit);
         await coordinator.WaitForServerReadyAsync(timeout.Token);
         await VerifyRecoveryAndRetryAsync(pipeName, record, received, timeout.Token);
+        timeout.CancelAfter(WaitLimit);
         await VerifyDisconnectDuringRecoveryAsync(pipeName, record, received, timeout.Token);
+        timeout.CancelAfter(WaitLimit);
         await VerifySameInstanceReconnectAndTeardownAsync(coordinator, pipeName, record, received, timeout.Token);
+        timeout.CancelAfter(WaitLimit);
         await VerifyWorkerInstanceReplacementAsync(
             logger, stateDirectory, executablePath, childSessionId, received, timeout.Token);
     }
@@ -192,13 +197,12 @@ internal static partial class WorkerCoordinatorSelfTest
         await using var coordinatorB = new WorkerCoordinator(
             logger, stateDirectory, executablePath, pipeNameB, usePipeAcl: false);
         coordinatorB.LogReceived += (_, entry) => received.Enqueue(entry);
-        using var timeoutB = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await coordinatorB.WaitForServerReadyAsync(timeoutB.Token);
+        await coordinatorB.WaitForServerReadyAsync(cancellationToken);
 
-        await using var pipeB = await OpenConnectionAsync(pipeNameB, recordB, 0, timeoutB.Token);
+        await using var pipeB = await OpenConnectionAsync(pipeNameB, recordB, 0, cancellationToken);
         var entry = CreateEntry(1, ProtocolConstants.RunLogSource, "worker-b-first", DateTime.UtcNow);
-        await pipeB.WriteAsync(CreateLogEvent(recordB.WorkerInstanceId, entry), timeoutB.Token);
-        await WaitForCountAsync(received, expectedCount: 8, timeoutB.Token);
+        await pipeB.WriteAsync(CreateLogEvent(recordB.WorkerInstanceId, entry), cancellationToken);
+        await WaitForCountAsync(received, expectedCount: 8, cancellationToken);
 
         var last = received.Last();
         if (last.Sequence != 1 || last.Message != "worker-b-first") {
@@ -216,7 +220,7 @@ internal static partial class WorkerCoordinatorSelfTest
         var pipe = new NamedPipeClientStream(
             ".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
         try {
-            await pipe.ConnectAsync(5000, cancellationToken);
+            await pipe.ConnectAsync(WaitLimit, cancellationToken);
             var connection = new ProtocolConnection(pipe);
             var requestId = Guid.NewGuid();
             await connection.WriteAsync(

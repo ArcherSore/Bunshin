@@ -13,7 +13,7 @@ internal static partial class SelfTestRunner
 {
     private static void VerifyScheduledIdleNotReady(AppLogger logger, string directory, string root)
     {
-        using var timeout = new CancellationTokenSource(OnPoolLimit);
+        using var timeout = new CancellationTokenSource(WaitLimitMilliseconds);
         var token = timeout.Token;
         using var process = Process.GetCurrentProcess();
         var sessionId = (uint)process.SessionId;

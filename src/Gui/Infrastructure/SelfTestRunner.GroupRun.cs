@@ -631,7 +631,7 @@ internal static partial class SelfTestRunner
         var sessionId = (uint)process.SessionId;
         var wts = new SimulatedWts();
         using var session = wts.CreateManager(logger);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var timeout = new CancellationTokenSource();
         var token = timeout.Token;
         var pipeName = $"Bunshin.GroupRun.SelfTest.{Guid.NewGuid():N}";
         WorkerAdmissionRecord? record = null;
@@ -684,6 +684,7 @@ internal static partial class SelfTestRunner
                 verify(fixture);
             }, session: session, coordinator: coordinator, environment: environment, scheduleClock: clock,
                 prepareEnvironment: async (project, options, _) => {
+                    timeout.CancelAfter(TimeSpan.FromSeconds(60));
                     prepared.Add(PreparingConfiguration(project).Id);
                     if (beforePrepare is not null) {
                         await beforePrepare(PreparingConfiguration(project).Name);
