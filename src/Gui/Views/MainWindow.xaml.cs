@@ -508,7 +508,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             return;
         }
         await RunOperationAsync(PendingOperation.PreparingEnvironment,
-            () => PrepareCurrentEnvironmentAsync(startRun, showDesktop, tail: tail), unattended, startsRun: startRun);
+            () => PrepareCurrentEnvironmentAsync(startRun, showDesktop, tail: tail), unattended, startTrigger: startRun ? (tail is null ? RunTriggerKind.Manual : RunTriggerKind.Continue) : null);
     }
 
     private async Task PrepareCurrentEnvironmentAsync(bool startRun, bool showDesktop = false,
@@ -596,9 +596,10 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             LogIgnoredAction();
             return;
         }
+        var trigger = continueRun ? RunTriggerKind.Continue : RunTriggerKind.Manual;
         await RunOperationAsync(PendingOperation.StartingRun, () => StartPlanAsync(
             CreateRunIntent(RunSource.Manual, RequireProject().ActiveConfigurationId, ActiveConfigurationName),
-            continueRun ? RunTriggerKind.Continue : RunTriggerKind.Manual, tail: tail), startsRun: true);
+            trigger, tail: tail), startTrigger: trigger);
     }
 
     // The gate owns preparation until SubmitPlan registers the Run. Its Worker reply can arrive later.
@@ -639,8 +640,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         var worker = view.WorkerSnapshot ?? throw new InvalidOperationException("Worker 快照已失效。");
         if (orchestration.PendingStart(view) != null || _exitInProgress || _environment.Closing) return Task.CompletedTask;
         if (_environment.ManualEndPending) {
-            if (intent.Source == RunSource.Manual)
-                ReportSkippedOperation(PendingOperation.StartingRun, ManualEndReason, intent.Input.ConfigurationId);
+            ReportSkippedOperation(PendingOperation.StartingRun, ManualEndReason, intent.Input.ConfigurationId, trigger);
             return Task.CompletedTask;
         }
 
@@ -663,7 +663,8 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             new(configurationId, _projectVersion, _editVersion), name,
             QuitAfterRun: source == RunSource.Launch && _launchCommand.QuitAfterRun);
 
-    private Task SubmitRunAsync(RunIntent intent, RunKey key, RunStartAttempt attempt, RunTrigger trigger)
+    private Task SubmitRunAsync(RunIntent intent, RunKey key, RunStartAttempt attempt, RunTrigger trigger,
+        string? firstEntry = null)
     {
         RunResultLog.WritePlan(_logger, attempt, intent.ConfigurationName);
         _telemetry.Register(attempt.RedactionValues);
@@ -671,6 +672,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         var startedAt = _scheduleClock.GetLocalNow();
         _runRecords.Claim(key.RunId, intent.Input.ConfigurationId, trigger, startedAt);
         _activity.Open(intent.Input.ConfigurationId, new RunLogHeader(key.RunId, trigger, startedAt));
+        if (firstEntry != null) AddRunActivity(key.RunId, firstEntry);
         return _lifecycle.SubmitAsync(intent, key, attempt);
     }
 
@@ -791,13 +793,16 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
 
     private const string ManualEndReason = "用户正在结束桌面分身";
 
-    // Written into the configuration the operation would have run, the active one unless named.
-    private void ReportSkippedOperation(PendingOperation operation, string reason, Guid? configurationId = null) =>
-        AddConfigurationActivity(configurationId ?? _projectPlan?.ActiveConfigurationId,
-            $"跳过{OperationLabel(operation)}：{reason}");
+    private void ReportSkippedOperation(PendingOperation operation, string reason, Guid? configurationId,
+        RunTriggerKind? trigger)
+    {
+        _logger.Info($"跳过{OperationLabel(operation)}：{reason}");
+        if (configurationId is { } id && trigger is { } kind) RecordSkippedRun(id, new(kind), reason);
+    }
 
     // An unattended operation (started by the launch itself) reports its failure without a dialog nobody can answer.
-    private async Task RunOperationAsync(PendingOperation pending, Func<Task> operation, bool unattended = false, bool startsRun = false,
+    private async Task RunOperationAsync(PendingOperation pending, Func<Task> operation, bool unattended = false,
+        RunTriggerKind? startTrigger = null,
         [CallerMemberName] string caller = "")
     {
         if (OperationOrExitInProgress) {
@@ -805,23 +810,24 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             return;
         }
 
+        var target = startTrigger.HasValue ? _projectPlan?.ActiveConfigurationId : null;
         async Task RunInGateAsync()
         {
-            if (startsRun || pending == PendingOperation.PreparingEnvironment) {
+            if (startTrigger.HasValue || pending == PendingOperation.PreparingEnvironment) {
                 var view = _lifecycle.ReadOrchestration();
                 if (view.PendingQuitReason != null || view.ManualErrorPending) return;
                 if (_environment.EndUnconfirmed) {
-                    ReportSkippedOperation(pending, "运行环境状态未知");
+                    ReportSkippedOperation(pending, "运行环境状态未知", target, startTrigger);
                     return;
                 }
             }
             await operation();
         }
         await RunWindowOperationAsync(pending, async () => {
-            if (!startsRun) await _environment.RunExclusiveAsync(RunInGateAsync);
+            if (!startTrigger.HasValue) await _environment.RunExclusiveAsync(RunInGateAsync);
             else if (StartsYield || !await _environment.TryRunExclusiveAsync(RunInGateAsync)) {
-                if (_environment.ManualEndPending) ReportSkippedOperation(pending, ManualEndReason);
-                else if (StartsYield) ReportSkippedOperation(pending, "正在运行其他任务");
+                if (_environment.ManualEndPending) ReportSkippedOperation(pending, ManualEndReason, target, startTrigger);
+                else if (StartsYield) ReportSkippedOperation(pending, "正在运行其他任务", target, startTrigger);
                 else LogIgnoredAction(caller);
             }
         }, unattended);
@@ -993,28 +999,22 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         AddActivity(entry);
     }
 
-    // An entry the program writes about a configuration, outside any Run.
-    private void AddConfigurationActivity(Guid? configurationId, string message, LogLevel level = LogLevel.Info) =>
-        AddActivity(new(_scheduleClock.GetLocalNow(), level, message), configurationId);
-
-    private void AddConfigurationActivity(IEnumerable<Guid> configurationIds, string message,
-        LogLevel level = LogLevel.Info)
-    {
-        foreach (var id in configurationIds) {
-            AddConfigurationActivity(id, message, level);
-        }
-    }
+    // A skipped opportunity has no Worker Run to bind and no entries below its heading.
+    private void RecordSkippedRun(Guid configurationId, RunTrigger trigger, string reason) =>
+        _activity.FeedFor(configurationId).Open(new(Guid.NewGuid(), trigger, _scheduleClock.GetLocalNow()) {
+            Status = RunLogStatus.Skipped, SkipReason = reason
+        });
 
     // An entry the program writes into a Run's section, in the configuration the Run belongs to.
     private void AddRunActivity(Guid runId, string message, LogLevel level = LogLevel.Info) =>
         AddActivity(new(_scheduleClock.GetLocalNow(), level, message, runId));
 
-    private void AddActivity(LogEntry entry, Guid? configurationId = null)
+    private void AddActivity(LogEntry entry)
     {
         var shown = _shownActivityId;
         var shouldFollow = _followLogs && IsLogNearTop();
         var previousOffset = _homeLogScrollViewer?.VerticalOffset ?? 0;
-        if (_activity.Add(entry, configurationId) is not { } added || added.ConfigurationId != shown) {
+        if (_activity.Add(entry) is not { } added || added.ConfigurationId != shown) {
             return;
         }
         if (!shouldFollow && _activity.FeedFor(added.ConfigurationId).EntryCount > 1 && added.Index <= previousOffset) {

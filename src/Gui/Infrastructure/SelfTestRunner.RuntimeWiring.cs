@@ -46,6 +46,18 @@ internal static partial class SelfTestRunner
                 && !Named<UIElement>(window, "DesktopViewButton").IsEnabled, "恢复分身期间应显示准备进度并允许编辑配置。");
             var project = ProjectOf(window);
             var first = project.ActiveConfigurationId;
+            // A second restore arriving while the first owns the environment has no Run.
+            var ignored = false;
+            void Record(object? _, LogEntry entry) =>
+                ignored |= entry.Message.Contains("[action=RestoreExistingSessionAsync]");
+            logger.EntryWritten += Record;
+            try {
+                InvokeOnboarding(window, "RestoreExistingSessionAsync");
+                Require(ignored && project.Configurations.All(c => window.ActivityFor(c.Id).Count == 0),
+                    "启动时跳过恢复已有桌面分身只写文件日志，所有配置的运行动态保持为空。");
+            } finally {
+                logger.EntryWritten -= Record;
+            }
             CreateEmptyConfigurationFromSidebar(window);
             Require(project.ActiveConfigurationId != first, "恢复分身期间应能新建并激活配置。");
             operations.Release();
@@ -315,11 +327,9 @@ internal static partial class SelfTestRunner
                                 Require(ending.GetAwaiter().GetResult() == EnvironmentEndResult.Ended
                                     && AdmissionDiscarded(coordinator) && wts.LogoffAttempts.SequenceEqual([record.ChildSessionId])
                                     && requests == 0, "等待就绪期间确认结束后，应只注销一次，且不得发送 run.start。");
-                                if (scenario == "manual-end-waiting") {
-                                    Require(ActivityOf(window, ProjectOf(window).ActiveConfigurationId).Count(message =>
-                                        message.Contains("用户正在结束桌面分身")) == 1,
-                                        "手动开始让位时，运行动态应说明一次用户正在结束分身。");
-                                }
+                                Require(window.ActivityFor(ProjectOf(window).ActiveConfigurationId) is [var skippedRun]
+                                    && IsSkipped(skippedRun, "用户正在结束桌面分身", fromLaunch ? RunTriggerKind.Autostart : RunTriggerKind.Manual),
+                                    "开始任务让位时，该配置应有一个标题，说明触发方式和用户正在结束分身。");
                             } else {
                                 ready.TrySetResult();
                             }

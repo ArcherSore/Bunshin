@@ -20,7 +20,7 @@ public sealed record LogEntry(DateTimeOffset Timestamp, LogLevel Level, string M
 }
 
 // StartUnknown and Unconfirmed are a Run heading's result when the lifecycle could not settle it.
-public enum RunLogStatus { None, Running, Succeeded, Failed, Stopped, StartUnknown, Unconfirmed }
+public enum RunLogStatus { None, Running, Succeeded, Failed, Stopped, StartUnknown, Unconfirmed, Skipped }
 
 internal static class RunLogStatusText
 {
@@ -79,6 +79,8 @@ public sealed record RunLogHeader(Guid RunId, RunTrigger? Trigger, DateTimeOffse
 {
     public RunLogStatus Status { get; init; } = RunLogStatus.Running;
 
+    public string? SkipReason { get; init; }
+
     public string TimeText { get; private init; } = RunDate.Format(StartedAt, TimeProvider.System);
 
     internal RunLogHeader ForClock(TimeProvider clock)
@@ -87,9 +89,10 @@ public sealed record RunLogHeader(Guid RunId, RunTrigger? Trigger, DateTimeOffse
         return time == TimeText ? this : this with { TimeText = time };
     }
 
-    public string Title => Trigger is null ? TimeText : $"{Trigger} · {TimeText}";
+    public string Title => Status == RunLogStatus.Skipped ? $"{Trigger} · {TimeText} · {StatusText}"
+        : Trigger is null ? TimeText : $"{Trigger} · {TimeText}";
 
-    public string StatusText => RunLogStatusText.Of(Status);
+    public string StatusText => Status == RunLogStatus.Skipped ? $"已跳过：{SkipReason}" : RunLogStatusText.Of(Status);
 
     public override string ToString() => Title;
 }

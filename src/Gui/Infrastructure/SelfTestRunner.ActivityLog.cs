@@ -14,6 +14,10 @@ internal static partial class SelfTestRunner
     private static string[] ActivityOf(MainWindow window, Guid configurationId) =>
         [.. window.ActivityFor(configurationId).SelectMany(run => run.Entries).Select(entry => entry.Message)];
 
+    private static bool IsSkipped(RunActivityView run, string reason, RunTriggerKind kind = RunTriggerKind.Scheduled) =>
+        run.Heading is { Status: RunLogStatus.Skipped, Trigger: { } trigger } header && trigger.Kind == kind
+        && header.StatusText == $"已跳过：{reason}" && run.Entries.Count == 0;
+
     private static void VerifyRunActivityTriggers(AppLogger logger, string directory)
     {
         void Check(string scenario, string expected, Action<GroupRunFixture> start, LaunchCommand? command = null)
@@ -218,15 +222,14 @@ internal static partial class SelfTestRunner
             PumpUntil(() => RunOf(f.A, a)?.Heading?.Status == RunLogStatus.Succeeded, "A 的 Run 标题应显示已完成。");
             var aRun = RunOf(f.A, a)!;
             Require(aRun.Heading is { Title: "配置组「日常组」第 1/2 项 · 手动 · 08:00", StatusText: "已完成" }
-                && aRun.Entries.Select(entry => entry.Message).SequenceEqual(["甲的迟到日志", "甲的日志"])
-                && RunOf(f.C, a) is null && RunOf(f.A, c) is null && !ActivityOf(f.Window, f.B).Any(),
+                && aRun.Entries.Select(entry => entry.Message).SequenceEqual(["甲的迟到日志", "已关闭旧的桌面分身", "甲的日志"])
+                && RunOf(f.C, a) is null && RunOf(f.A, c) is null && f.Window.ActivityFor(f.B).Count == 0,
                 "运行 C 后 A 仍保留自己的 Run，标题写明触发方式、开始时间和结果，两份配置互不混入。");
 
             // The panel follows the active configuration.
             Require(Shows(a) && !Shows(c), "看 A 时只显示 A 的运行动态。");
             ShowConfiguration(f.Window, f.C);
-            Require(Shows(c) && !Shows(a) && f.Window.LogLines.OfType<LogEntry>().All(entry => entry.RunId == c.Run.RunId
-                || entry.RunId is null), "切换激活配置后运行动态应随之切换。");
+            Require(Shows(c) && !Shows(a) && f.Window.LogLines.OfType<LogEntry>().All(entry => entry.RunId == c.Run.RunId), "切换激活配置后运行动态应随之切换。");
 
             // Clearing empties only the shown configuration; the Run still going reopens its section.
             Click(f.Window, "ClearActivityButton");

@@ -1039,46 +1039,43 @@ internal static partial class SelfTestRunner
         var items = feed.Items;
         var heading = new RunLogHeader(runId, new(RunTriggerKind.Manual), DateTimeOffset.Now);
         object[] Headings() => items.OfType<RunLogGroup>().ToArray();
-        Require(feed.Add(firstLog, heading) == (0, 3) && feed.Add(firstLog with { Message = "later" }) == (2, 1)
+        Require(feed.Add(firstLog, heading) == (0, 3) && feed.Add(firstLog with { Message = "later" }, heading) == (2, 1)
             && Equals(items[0], heading) && items[1] is RunLogGroup { PlanItemId: var top } && top == first
             && Headings().Length == 1 && items[2] is LogEntry { Message: "later" },
             "Run 标题在最上；同一 Plan Item 的新日志必须加入当前分组顶部，分组标题不重复。");
-        Require(feed.Add(secondLog) == (1, 2) && Headings().Length == 2 && Equals(items[0], heading),
+        Require(feed.Add(secondLog, heading) == (1, 2) && Headings().Length == 2 && Equals(items[0], heading),
             "同一 TaskName、不同 PlanItemId 必须在同一 Run 标题下产生不同分组。");
         var runLevel = firstLog with { PlanItemId = null, TaskLabel = null, Message = "环境" };
-        feed.Add(runLevel);
+        feed.Add(runLevel, heading);
         Require(feed.EntryCount == 3 && Equals(items[0], heading) && items[1] is LogEntry { Message: "环境" }
             && items[^1] is LogEntry { Message: "later" } && Headings().Length == 2,
             "单次 Run 超过上限时只移除该 Run 最旧的日志，保留标题；没有 PlanItemId 的日志直接挂在 Run 标题下。");
         var next = new RunLogHeader(Guid.NewGuid(), new(RunTriggerKind.Scheduled), DateTimeOffset.Now);
         feed.Open(next);
-        feed.Add(runLevel with { RunId = next.RunId, Message = "next" });
+        feed.Add(runLevel with { RunId = next.RunId, Message = "next" }, next);
         Require(feed.EntryCount == 1 && !items.Contains(heading) && feed.Read() is [{ Heading: var kept, Entries: [{ Message: "next" }] }]
             && kept == next, "超过上限时必须整段淘汰最旧的 Run。");
         feed.Clear();
         Require(items.Count == 0 && feed.EntryCount == 0 && feed.Read().Count == 0, "清空后所有 Run 都必须消失。");
         feed.Add(firstLog with { TaskLabel = "Daily" }, heading);
-        feed.Add(firstLog);
+        feed.Add(firstLog, heading);
         Require(Headings().Length == 1 && items[1] is RunLogGroup { Label: "日常任务" },
             "分组标题在 Run Plan 标签可用后必须更新为该标签。");
 
-        // A late entry goes back under its own Run; entries outside any Run form a section of their own.
+        // A late entry goes back under its own Run.
         var wide = new RunLogFeed(capacity: 10);
-        var later = new RunLogHeader(Guid.NewGuid(), new(RunTriggerKind.Manual), DateTimeOffset.Now);
+        var later = new RunLogHeader(Guid.NewGuid(), new(RunTriggerKind.Manual), heading.StartedAt.AddSeconds(1));
         wide.Add(runLevel with { Message = "a1" }, heading);
         wide.Add(runLevel with { RunId = later.RunId, Message = "b1" }, later);
-        Require(wide.Add(runLevel with { Message = "a2" }) == (3, 1)
+        Require(wide.Add(runLevel with { Message = "a2" }, heading) == (3, 1)
             && wide.Read() is [{ Heading: var newer }, { Heading: var older, Entries: [{ Message: "a2" }, { Message: "a1" }] }]
             && newer == later && older == heading, "迟到的日志必须回到它所属 Run 的段落。");
-        wide.Add(new LogEntry(DateTimeOffset.Now, LogLevel.Info, "loose"));
-        Require(wide.Read() is [{ Heading: null, Entries: [{ Message: "loose" }] }, _, _],
-            "不属于任何 Run 的条目不应挂在别的 Run 标题下。");
 
         // The store files a Run's entries by its binding, which clearing keeps and deleting the configuration drops.
         var activity = new RunActivity(capacity: 10);
         var (owner, other) = (Guid.NewGuid(), Guid.NewGuid());
         activity.Open(owner, heading);
-        Require(activity.Add(runLevel with { RunId = Guid.NewGuid() }) is null
+        Require(activity.Add(environment) is null && activity.Add(runLevel with { RunId = Guid.NewGuid() }) is null
             && activity.Add(runLevel)?.ConfigurationId == owner && activity.Read(other).Count == 0,
             "Run 的日志只进入它所属的配置，无归属的 Run 不进任何运行动态。");
         activity.Clear(owner);
@@ -1101,6 +1098,10 @@ internal static partial class SelfTestRunner
         Require(full.Read(owner) is [{ Heading: var survivor, Entries.Count: 2 }] && Equals(survivor, newest)
             && full.Add(runLevel with { Message = "迟到" }) is null && full.Read(owner) is [{ Entries.Count: 2 }],
             "被容量淘汰的 Run 的迟到日志不应重新插到最上面、挤掉更新的 Run。");
+        var skipped = newest with { RunId = Guid.NewGuid(), Status = RunLogStatus.Skipped, SkipReason = "正在运行其他任务" };
+        full.FeedFor(owner).Open(skipped);
+        Require(full.Read(owner) is [{ Heading: var remainingSkip, Entries.Count: 0 }] && remainingSkip == skipped,
+            "没有条目的已跳过标题占一个名额，容量不足时整段淘汰旧 Run。");
         // A Run reopened after a clear goes back below the newer Run, so the capacity takes it first.
         var ordered = new RunActivity(capacity: 3);
         var earlier = new RunLogHeader(Guid.NewGuid(), new(RunTriggerKind.Manual), DateTimeOffset.Now.AddMinutes(-5));

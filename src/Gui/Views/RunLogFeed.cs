@@ -4,23 +4,19 @@ using Protocol;
 
 namespace Gui.Views;
 
-// One Run of a configuration's 运行动态 as the test entry reads it: its heading (null for entries outside any Run)
-// and its entries, newest first.
-internal sealed record RunActivityView(RunLogHeader? Heading, IReadOnlyList<LogEntry> Entries);
+// Both the panel and the test view show the newest Run and its newest entries first.
+internal sealed record RunActivityView(RunLogHeader Heading, IReadOnlyList<LogEntry> Entries);
 
-// One configuration's 运行动态, newest first. Each Run is a section under its RunLogHeader; within it, consecutive
-// entries from one Plan Item share a RunLogGroup heading at their newest end. Entries that name no Run form a section
-// without a heading. A late entry goes back into its own Run's section.
+// Consecutive entries from one Plan Item share a heading. Late entries go back under their own Run.
 internal sealed class RunLogFeed(int capacity, TimeProvider? clock = null)
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
-    private sealed class Section(Guid? runId, bool headed)
+    private sealed class Section(RunLogHeader heading)
     {
-        internal Guid? RunId { get; } = runId;
-        internal bool Headed { get; } = headed;
-        internal DateTimeOffset? StartedAt { get; init; }
-        internal int Rows { get; set; }
+        internal Guid RunId { get; } = heading.RunId;
+        internal DateTimeOffset StartedAt { get; } = heading.StartedAt;
+        internal int Rows { get; set; } = 1;
         internal int Entries { get; set; }
     }
 
@@ -41,35 +37,31 @@ internal sealed class RunLogFeed(int capacity, TimeProvider? clock = null)
         header = header.ForClock(_clock);
         _evicted.Remove(header.RunId);
         var index = _sections.FindIndex(section => section.RunId == header.RunId);
-        if (index >= 0 && _sections[index].Headed) {
+        if (index >= 0) {
             Items[StartOf(index)] = header;
             return;
         }
-        _sections.Insert(0, new(header.RunId, headed: true) { Rows = 1, StartedAt = header.StartedAt });
+        _sections.Insert(0, new(header));
         Items.Insert(0, header);
         Trim();
     }
 
     // The heading is used only when the entry's Run has no section here yet. Returns the rows inserted, so a reader
     // scrolled away can keep their place.
-    internal (int Index, int Count) Add(LogEntry entry, RunLogHeader? heading = null)
+    internal (int Index, int Count) Add(LogEntry entry, RunLogHeader heading)
     {
-        var index = entry.RunId is { } runId ? _sections.FindIndex(section => section.RunId == runId)
-            : _sections.Count != 0 && _sections[0].RunId is null ? 0 : -1;
+        var index = _sections.FindIndex(section => section.RunId == heading.RunId);
         var opened = index < 0;
         if (opened) {
-            // A Run coming back after a clear takes its place by start time, so the capacity still takes the oldest.
-            index = heading is null ? 0 : _sections.FindIndex(section => section.StartedAt < heading.StartedAt) is var older
-                and >= 0 ? older : _sections.Count;
-            _sections.Insert(index, new(entry.RunId, heading is not null) { StartedAt = heading?.StartedAt });
-            if (heading is not null) {
-                Items.Insert(StartOf(index), heading.ForClock(_clock));
-                _sections[index].Rows = 1;
-            }
+            // After a clear, a late entry still takes its Run's place by start time.
+            index = _sections.FindIndex(section => section.StartedAt < heading.StartedAt);
+            if (index < 0) index = _sections.Count;
+            _sections.Insert(index, new(heading));
+            Items.Insert(StartOf(index), heading.ForClock(_clock));
         }
         var section = _sections[index];
         var start = StartOf(index);
-        var first = start + (section.Headed ? 1 : 0);
+        var first = start + 1;
         var at = first;
         int rows;
         if (entry.PlanItemId is { } itemId && first < start + section.Rows
@@ -107,7 +99,7 @@ internal sealed class RunLogFeed(int capacity, TimeProvider? clock = null)
                 Items.RemoveAt(Items.Count - 1);
             }
             EntryCount -= last.Entries;
-            if (last.RunId is { } evicted) _evicted.Add(evicted);
+            _evicted.Add(last.RunId);
             _sections.RemoveAt(_sections.Count - 1);
         }
         while (EntryCount > capacity) {
@@ -163,7 +155,7 @@ internal sealed class RunLogFeed(int capacity, TimeProvider? clock = null)
         var row = 0;
         foreach (var section in _sections) {
             var rows = Items.Skip(row).Take(section.Rows).ToArray();
-            views.Add(new(rows.OfType<RunLogHeader>().SingleOrDefault(), rows.OfType<LogEntry>().ToArray()));
+            views.Add(new((RunLogHeader)rows[0], rows.OfType<LogEntry>().ToArray()));
             row += section.Rows;
         }
         return views;
@@ -209,6 +201,9 @@ internal sealed class RunActivity(int capacity, TimeProvider? clock = null)
         foreach (var feed in _feeds.Values) feed.RefreshDates();
     }
 
+    internal RunLogStatus StatusFor(Guid runId) =>
+        _runs.GetValueOrDefault(runId)?.Heading.Status ?? RunLogStatus.None;
+
     internal Guid? ConfigurationOf(Guid runId) => _runs.GetValueOrDefault(runId)?.ConfigurationId;
 
     // A Run starts its section with a heading before any of its logs arrive.
@@ -218,21 +213,14 @@ internal sealed class RunActivity(int capacity, TimeProvider? clock = null)
         FeedFor(configurationId).Open(heading);
     }
 
-    // An entry of a Run goes to the Run's configuration, reopening its section after a clear; it is dropped when no
-    // configuration owns the Run or the capacity took the Run out. Any other entry goes to the configuration given.
-    // Returns where it went and the rows it inserted.
-    internal (Guid ConfigurationId, int Index, int Count)? Add(LogEntry entry, Guid? configurationId = null)
+    // A clear keeps the binding; a deleted configuration or an evicted Run no longer receives entries.
+    internal (Guid ConfigurationId, int Index, int Count)? Add(LogEntry entry)
     {
-        if (entry.RunId is { } runId) {
-            if (_runs.GetValueOrDefault(runId) is not { } binding) return null;
-            var feed = FeedFor(binding.ConfigurationId);
-            if (feed.Evicted(runId)) return null;
-            var (index, count) = feed.Add(entry, binding.Heading);
-            return (binding.ConfigurationId, index, count);
-        }
-        if (configurationId is not { } id) return null;
-        var (at, rows) = FeedFor(id).Add(entry);
-        return (id, at, rows);
+        if (entry.RunId is not { } runId || !_runs.TryGetValue(runId, out var binding)) return null;
+        var feed = FeedFor(binding.ConfigurationId);
+        if (feed.Evicted(runId)) return null;
+        var (index, count) = feed.Add(entry, binding.Heading);
+        return (binding.ConfigurationId, index, count);
     }
 
     // Clearing keeps the bindings, so a Run's next entry reopens its section.
@@ -264,7 +252,7 @@ internal sealed class RunActivity(int capacity, TimeProvider? clock = null)
             }
         }
         foreach (var feed in _feeds.Values) {
-            feed.Observe(runId => _runs.GetValueOrDefault(runId)?.Heading.Status ?? RunLogStatus.None,
+            feed.Observe(StatusFor,
                 (runId, itemId) => runOf(runId)?.Items.FirstOrDefault(item => item.PlanItemId == itemId) is { } item
                     ? RunProgress.Map(item) switch {
                         PlanItemProgress.Running => RunLogStatus.Running,

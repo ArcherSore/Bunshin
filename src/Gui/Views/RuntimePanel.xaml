@@ -482,10 +482,14 @@
                                     <DockPanel Margin="0,14,0,0">
                                         <TextBlock x:Name="RunStatus" DockPanel.Dock="Right" Text="{Binding StatusText}" Margin="8,0,0,0"
                                                    FontSize="13" Foreground="{DynamicResource Brush.Text.Muted}" />
-                                        <TextBlock Text="{Binding Title}" FontSize="13" TextTrimming="CharacterEllipsis"
+                                        <TextBlock x:Name="RunTitle" Text="{Binding Title}" FontSize="13" TextTrimming="CharacterEllipsis"
                                                    Foreground="{DynamicResource Brush.Text.Muted}" />
                                     </DockPanel>
                                     <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding Status}" Value="{x:Static models:RunLogStatus.Skipped}">
+                                            <Setter TargetName="RunStatus" Property="Visibility" Value="Collapsed" />
+                                            <Setter TargetName="RunTitle" Property="ToolTip" Value="{Binding Title}" />
+                                        </DataTrigger>
                                         <DataTrigger Binding="{Binding Status}" Value="{x:Static models:RunLogStatus.Failed}">
                                             <Setter TargetName="RunStatus" Property="Foreground"
                                                     Value="{DynamicResource Brush.Error.Foreground}" />
