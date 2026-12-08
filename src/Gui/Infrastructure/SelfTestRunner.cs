@@ -1080,6 +1080,31 @@ internal static partial class SelfTestRunner
         Require(activity.Read(owner).Count == 0 && activity.Add(runLevel)?.ConfigurationId == owner
             && activity.Read(owner) is [{ Heading.RunId: var reopened, Entries.Count: 1 }] && reopened == runId,
             "清空后仍在运行的 Run 的新日志应接着出现在原配置。");
+        // Once the Run has ended, clearing takes it out for good.
+        activity.Observe(id => id == runId ? snapshot.LastRun : null, _ => RunLogStatus.None);
+        activity.Clear(owner);
+        Require(activity.Add(runLevel) is null && activity.Read(owner).Count == 0,
+            "清空已结束的 Run 后，迟到日志不应把它带回。");
+        var full = new RunActivity(capacity: 2);
+        var newest = new RunLogHeader(Guid.NewGuid(), "定时", DateTimeOffset.Now);
+        full.Open(owner, heading);
+        full.Add(runLevel);
+        full.Open(owner, newest);
+        full.Add(runLevel with { RunId = newest.RunId });
+        Require(full.Add(runLevel with { Message = "迟到" }) is null
+            && full.Read(owner) is [{ Heading: var survivor, Entries.Count: 1 }] && Equals(survivor, newest),
+            "被容量淘汰的 Run 的迟到日志不应重新插到最上面、挤掉更新的 Run。");
+        // A Run the lifecycle stopped tracking without a result shows what the notices say, not 进行中.
+        var unsettled = new RunActivity(capacity: 10);
+        var unknown = new RunLogHeader(Guid.NewGuid(), "手动", DateTimeOffset.Now);
+        var unconfirmed = new RunLogHeader(Guid.NewGuid(), "定时", DateTimeOffset.Now);
+        unsettled.Open(owner, unknown);
+        unsettled.Open(owner, unconfirmed);
+        var stillReported = snapshot.LastRun! with { RunId = unconfirmed.RunId, State = RunState.Running };
+        unsettled.Observe(id => id == unconfirmed.RunId ? stillReported : null, id => id == unknown.RunId
+            ? RunLogStatus.StartUnknown : id == unconfirmed.RunId ? RunLogStatus.Unconfirmed : RunLogStatus.None);
+        Require(unsettled.Read(owner) is [{ Heading.StatusText: "运行结果未确认" }, { Heading.StatusText: "启动结果未知" }],
+            "生命周期以启动结果未知或运行结果未确认结束跟踪时，Run 标题应随之显示，不停在进行中。");
         activity.Forget(owner);
         Require(activity.Read(owner).Count == 0 && activity.Add(runLevel) is null,
             "删除配置后它的运行动态和 Run 归属都应丢弃。");

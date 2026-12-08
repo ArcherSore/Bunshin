@@ -19,7 +19,8 @@ public sealed record LogEntry(DateTimeOffset Timestamp, LogLevel Level, string M
         $"[{Timestamp:HH:mm:ss.fff}] [{DisplayLevel}] {Message}";
 }
 
-public enum RunLogStatus { None, Running, Succeeded, Failed, Stopped }
+// StartUnknown and Unconfirmed are a Run heading's result when the lifecycle could not settle it.
+public enum RunLogStatus { None, Running, Succeeded, Failed, Stopped, StartUnknown, Unconfirmed }
 
 internal static class RunLogStatusText
 {
@@ -28,6 +29,8 @@ internal static class RunLogStatusText
         RunLogStatus.Succeeded => "已完成",
         RunLogStatus.Failed => "失败",
         RunLogStatus.Stopped => "已停止",
+        RunLogStatus.StartUnknown => "启动结果未知",
+        RunLogStatus.Unconfirmed => "运行结果未确认",
         _ => string.Empty
     };
 }

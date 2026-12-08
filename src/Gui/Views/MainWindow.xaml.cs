@@ -1053,8 +1053,14 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             runId => worker?.ActiveRun?.RunId == runId ? worker.ActiveRun
                 : worker?.LastRun?.RunId == runId ? worker.LastRun
                 : lifecycle.Runs.Values.FirstOrDefault(run => run.Key.RunId == runId && run.Terminal != null)?.Terminal,
-            runId => lifecycle.Runs.Values.Any(run => run.Key.RunId == runId && run.TerminalState == null
-                && run.Conclusion == StartConclusion.NotStarted));
+            // The same results the start and result notices report.
+            runId => lifecycle.Runs.Values.FirstOrDefault(run => run.Key.RunId == runId && run.TerminalState == null)
+                ?.Conclusion switch {
+                    StartConclusion.NotStarted => RunLogStatus.Failed,
+                    StartConclusion.StartUnknown => RunLogStatus.StartUnknown,
+                    StartConclusion.EndUnconfirmed => RunLogStatus.Unconfirmed,
+                    _ => RunLogStatus.None
+                });
     }
 
     private void OnWorkerStateChanged(object? sender, WorkerCoordinatorSnapshot snapshot)

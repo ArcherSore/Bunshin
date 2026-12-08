@@ -28,6 +28,8 @@ internal sealed class RunLogFeed(int capacity)
 
     internal int EntryCount { get; private set; }
 
+    internal bool Contains(Guid runId) => _sections.Exists(section => section.RunId == runId);
+
     // A Run submitted again under the same Run ID keeps its place and takes the new heading.
     internal void Open(RunLogHeader header)
     {
@@ -164,6 +166,9 @@ internal sealed class RunActivity(int capacity)
     {
         internal Guid ConfigurationId { get; } = configurationId;
         internal RunLogHeader Heading { get; set; } = heading;
+        // Cleared while it had not ended, so its next entry opens its section again.
+        internal bool Reopens { get; set; }
+        internal bool Ended => Heading.Status is RunLogStatus.Succeeded or RunLogStatus.Failed or RunLogStatus.Stopped;
     }
 
     private readonly Dictionary<Guid, RunLogFeed> _feeds = [];
@@ -189,13 +194,19 @@ internal sealed class RunActivity(int capacity)
         FeedFor(configurationId).Open(heading);
     }
 
-    // An entry of a Run goes to the Run's configuration and is dropped when no configuration owns the Run; any other
-    // entry goes to the configuration given. Returns where it went and the rows it inserted.
+    // An entry of a Run goes to the Run's configuration and is dropped when no configuration owns the Run, or when the
+    // Run's section is gone: taken out by the capacity, or cleared after the Run ended. Any other entry goes to the
+    // configuration given. Returns where it went and the rows it inserted.
     internal (Guid ConfigurationId, int Index, int Count)? Add(LogEntry entry, Guid? configurationId = null)
     {
         if (entry.RunId is { } runId) {
             if (_runs.GetValueOrDefault(runId) is not { } binding) return null;
-            var (index, count) = FeedFor(binding.ConfigurationId).Add(entry, binding.Heading);
+            var feed = FeedFor(binding.ConfigurationId);
+            if (!feed.Contains(runId)) {
+                if (!binding.Reopens || binding.Ended) return null;
+                binding.Reopens = false;
+            }
+            var (index, count) = feed.Add(entry, binding.Heading);
             return (binding.ConfigurationId, index, count);
         }
         if (configurationId is not { } id) return null;
@@ -204,7 +215,13 @@ internal sealed class RunActivity(int capacity)
     }
 
     // Clearing keeps the bindings, so a Run still going reopens its section with its next entry.
-    internal void Clear(Guid configurationId) => _feeds.GetValueOrDefault(configurationId)?.Clear();
+    internal void Clear(Guid configurationId)
+    {
+        _feeds.GetValueOrDefault(configurationId)?.Clear();
+        foreach (var binding in _runs.Values.Where(binding => binding.ConfigurationId == configurationId && !binding.Ended)) {
+            binding.Reopens = true;
+        }
+    }
 
     internal void Forget(Guid configurationId)
     {
@@ -215,13 +232,16 @@ internal sealed class RunActivity(int capacity)
         }
     }
 
-    // runOf finds a Run's latest snapshot; notStarted tells a Run the Worker refused from one not reported yet.
-    internal void Observe(Func<Guid, RunSnapshot?> runOf, Func<Guid, bool> notStarted)
+    // runOf finds a Run's latest snapshot; concluded is the result the lifecycle settled a Run with when no ended
+    // snapshot says otherwise (None while it has not).
+    internal void Observe(Func<Guid, RunSnapshot?> runOf, Func<Guid, RunLogStatus> concluded)
     {
         foreach (var binding in _runs.Values) {
             var runId = binding.Heading.RunId;
-            var status = runOf(runId) is { } run ? StatusOf(run.State)
-                : notStarted(runId) ? RunLogStatus.Failed : RunLogStatus.None;
+            var run = runOf(runId);
+            var status = run is { State: RunState.Succeeded or RunState.Failed or RunState.Cancelled } ? StatusOf(run.State)
+                : concluded(runId) is var settled and not RunLogStatus.None ? settled
+                : run is not null ? RunLogStatus.Running : RunLogStatus.None;
             if (status != RunLogStatus.None && status != binding.Heading.Status) {
                 binding.Heading = binding.Heading with { Status = status };
             }

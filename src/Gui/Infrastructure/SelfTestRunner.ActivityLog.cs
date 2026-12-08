@@ -84,6 +84,15 @@ internal static partial class SelfTestRunner
             Require(f.Window.ActivityFor(f.A).Count == 0 && ProjectOf(f.Window).Configurations.All(configuration =>
                     !ActivityOf(f.Window, configuration.Id).Contains("删除后的迟到日志")),
                 "已删除配置的 Run 的日志不应进入任何运行动态。");
+
+            // Clearing a Run that has ended takes it out for good: a late log does not bring it back.
+            PumpUntil(() => RunOf(f.C, c)?.Heading?.Status == RunLogStatus.Succeeded, "C 的 Run 标题应显示已完成。");
+            ShowConfiguration(f.Window, f.C);
+            Click(f.Window, "ClearActivityButton");
+            Log(c, 5, c, "清空后的迟到日志");
+            PumpOnboarding(200);
+            Require(f.Window.ActivityFor(f.C).Count == 0 && f.Window.LogLines.Count == 0,
+                "清空已结束的 Run 后，它的迟到日志不应重新出现。");
         });
     }
 }
