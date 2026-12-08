@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Gui.Infrastructure;
+using Gui.Models;
 using Protocol;
 
 namespace Gui.Views;
@@ -31,7 +32,8 @@ internal sealed class RunRecords
         RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true
     };
 
-    private sealed record Claimed(Guid RunId, Guid ConfigurationId);
+    internal sealed record Claimed(Guid RunId, Guid ConfigurationId, RunTrigger? Trigger = null,
+        DateTimeOffset? StartedAt = null);
     private sealed record Stored(int Version, Dictionary<Guid, RunRecord> Records, List<Claimed> Claims);
 
     private readonly string _path;
@@ -47,15 +49,17 @@ internal sealed class RunRecords
         Load();
     }
 
-    internal Guid? ConfigurationForRun(Guid runId) => _claims.Find(claim => claim.RunId == runId)?.ConfigurationId;
+    internal Claimed? ClaimForRun(Guid runId) => _claims.Find(claim => claim.RunId == runId);
+
+    internal Guid? ConfigurationForRun(Guid runId) => ClaimForRun(runId)?.ConfigurationId;
 
     internal RunRecord? For(Guid configurationId) => _records.GetValueOrDefault(configurationId);
 
     // A retry with the same Run ID claims it again, so it counts from its latest submission.
-    internal void Claim(Guid runId, Guid configurationId)
+    internal void Claim(Guid runId, Guid configurationId, RunTrigger? trigger = null, DateTimeOffset? startedAt = null)
     {
         _claims.RemoveAll(claim => claim.RunId == runId);
-        _claims.Add(new(runId, configurationId));
+        _claims.Add(new(runId, configurationId, trigger, startedAt));
         Save();
     }
 

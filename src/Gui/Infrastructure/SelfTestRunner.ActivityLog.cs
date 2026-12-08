@@ -2,6 +2,7 @@ using Gui.Models;
 using Gui.Runtime;
 using Gui.Views;
 using Gui.Worker;
+using ProjectModel;
 using Protocol;
 
 namespace Gui.Infrastructure;
@@ -66,6 +67,121 @@ internal static partial class SelfTestRunner
         Check("settings", "启动时自动执行", Launch);
         Check("autostart", "开机自启", Launch, LaunchCommand.Parse(["--autostart"]));
         Check("quit", "开机自启", Launch, LaunchCommand.Parse(["-q"]));
+    }
+
+    private static void VerifyRunActivityQueuedTakeover(AppLogger logger, string directory)
+    {
+        var fixture = CreateProjectFixture(directory);
+        var config = Path.Combine(fixture, "config");
+        var project = ProjectPlanModule.Open(fixture, Path.Combine(config, "configurations.json"));
+        var owner = project.ActiveConfigurationId;
+        var ended = ResultRun(RunState.Cancelled, ("RealTask", PlanItemState.Cancelled, 5));
+        var active = WorkerCoordinatorSelfTest.CreateActiveRun(new(ended.RunId, ended.Plan, ended.PlanDigest));
+        var successor = ResultRun(RunState.Succeeded, ("Later", PlanItemState.Succeeded, 5));
+        var trigger = new RunTrigger(RunTriggerKind.Manual, new("日常组", 1, 2));
+        var startedAt = DateTimeOffset.Now.AddHours(-1);
+        new RunRecords(config, logger).Claim(ended.RunId, owner, trigger, startedAt);
+        WithFakeWorker(logger, Path.Combine(directory, "worker"), (coordinator, record, pipeName) => {
+            WithRuntimeControlWindow(logger, directory, window => {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var token = timeout.Token;
+                // Keep the dispatcher busy until both the cancelled Run and its successor have reached the coordinator.
+                var pipe = Task.Run(() => WorkerCoordinatorSelfTest.OpenConnectionAsync(pipeName, record, 0, token,
+                    activeRun: active)).GetAwaiter().GetResult();
+                try {
+                    var idle = WorkerCoordinatorSelfTest.CreateSnapshot(record, 0);
+                    Task.Run(async () => {
+                        await pipe.WriteAsync(StateEvent(idle with { StateRevision = 2, LastRun = ended }), token);
+                        await pipe.WriteAsync(StateEvent(idle with { StateRevision = 3, LastRun = successor }), token);
+                    }).GetAwaiter().GetResult();
+                    Require(SpinWait.SpinUntil(() => coordinator.ReadPublishedSnapshot().WorkerSnapshot?.LastRun?.RunId
+                        == successor.RunId, WaitLimitMilliseconds),
+                        "窗口刷新前后继 Run 应已顶替 LastRun。");
+                    PumpUntil(() => window.ActivityFor(owner) is [{ Heading: { Status: RunLogStatus.Stopped } heading,
+                        Entries.Count: 0 }] && heading.RunId == ended.RunId && heading.Trigger == trigger
+                        && heading.StartedAt == startedAt, "先后排队的接管和取消应保留完整标题，即使 LastRun 已被顶替。");
+                    var reopened = new RunRecords(config, logger);
+                    Require(reopened.ConfigurationForRun(ended.RunId) == null && reopened.For(owner)?.RunId == ended.RunId,
+                        "收取同批证据后应正常保存接管 Run 的记录并删除 claim。");
+                } finally {
+                    Task.Run(async () => await pipe.DisposeAsync()).GetAwaiter().GetResult();
+                }
+            }, coordinator: coordinator);
+        }, runtimeProfileDigest: project.RuntimeProfileDigest);
+    }
+
+    private static void VerifyRunActivityRecoveredLogs(AppLogger logger, string directory)
+    {
+        var fixture = CreateProjectFixture(directory);
+        var config = Path.Combine(fixture, "config");
+        var project = ProjectPlanModule.Open(fixture, Path.Combine(config, "configurations.json"));
+        var owner = project.ActiveConfigurationId;
+        var other = project.DuplicateConfiguration(owner);
+        var active = WorkerCoordinatorSelfTest.CreateActiveRun(project.CreateRunStartAttempt(owner));
+        var last = ResultRun(RunState.Succeeded, ("Earlier", PlanItemState.Succeeded, 5));
+        var stale = Guid.NewGuid();
+        var clock = new ScheduleTestClock();
+        var records = new RunRecords(config, logger);
+        records.Claim(last.RunId, other);
+        records.Claim(stale, other);
+        records.Claim(active.RunId, owner, new(RunTriggerKind.Scheduled, new("原组名", 2, 3)), clock.GetLocalNow());
+        clock.Advance(TimeSpan.FromDays(1));
+        WorkerLogEntry Entry(long sequence, Guid runId, string message) =>
+            new(sequence, DateTime.UtcNow, "INFO", ProtocolConstants.RunLogSource, message, false, null, runId, null, null);
+        WorkerLogEntry[] page = [Entry(1, last.RunId, "已结束的补回日志"), Entry(2, stale, "残留归属的补回日志"),
+            Entry(3, active.RunId, "正在运行的补回日志")];
+        var listed = true;
+        var probe = new PresentationProbe();
+        WithFakeWorker(logger, Path.Combine(directory, "worker"), (coordinator, record, pipeName) => {
+            WithRuntimeControlWindow(logger, directory, window => {
+                ShowConfiguration(window, other);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var token = timeout.Token;
+                var pipe = Task.Run(() => WorkerCoordinatorSelfTest.OpenConnectionAsync(pipeName, record,
+                    page.Length, token, activeRun: active, lastRun: last)).GetAwaiter().GetResult();
+                try {
+                    var request = Task.Run(() => WorkerCoordinatorSelfTest.ReadRequestAsync(pipe,
+                        ProtocolOperations.LogGetSince, token)).GetAwaiter().GetResult();
+                    PumpUntil(() => window.ActivityFor(owner) is [{ Heading.Title: "配置组「原组名」第 2/3 项 · 定时 · 昨天 07:59",
+                        Entries.Count: 0 }], "没有日志时，应在原配置恢复组名、序号、触发方式和原开始时间。");
+                    ShowConfiguration(window, owner);
+                    Click(window, "ClearActivityButton");
+                    InvokeOnboarding(window, "RefreshRuntimeControls");
+                    Require(window.ActivityFor(owner).Count == 0, "清空后刷新不得凭 ActiveRun 重开空标题。");
+                    Task.Run(() => pipe.WriteAsync(WireEnvelope.Response(request.Operation, request.RequestId!.Value,
+                        new LogGetSinceResponse(page, 500, 1, page.Length, false, false, null, null)), token))
+                        .GetAwaiter().GetResult();
+                    PumpUntil(() => window.ActivityFor(owner) is [{ Heading.RunId: var id,
+                        Entries: [{ Message: "正在运行的补回日志" }] }] && id == active.RunId, "接管段应只收到一次本 Run 的补回日志。");
+                    Require(window.ActivityFor(other).Count == 0, "首次只见 LastRun 或残留 claim 的 Run 都不应开段。");
+                    window.Hide();
+                    var fault = WorkerCoordinatorSelfTest.CreateSnapshot(record, page.Length, active) with {
+                        StateRevision = 2, WorkerState = WorkerState.Faulted
+                    };
+                    Task.Run(() => pipe.WriteAsync(StateEvent(fault), token)).GetAwaiter().GetResult();
+                    PumpUntil(() => probe.Balloons.Count > 0, "接管期间的故障提醒应已交付。");
+                } finally {
+                    Task.Run(async () => await pipe.DisposeAsync()).GetAwaiter().GetResult();
+                }
+                PumpUntil(() => coordinator.Snapshot.Observation == WorkerObservation.IpcDisconnected,
+                    "应先观察到 IPC 断开。");
+                PumpOnboarding();
+                Require(window.ActivityFor(owner) is [{ Heading.Status: RunLogStatus.Running }],
+                    "仅断开 IPC 时标题应等待重连。");
+                listed = false;
+                PumpUntil(() => window.ActivityFor(owner) is [{ Heading.StatusText: "运行结果未确认" }],
+                    "故障提醒交付后，接管的 Worker 退出仍应结算标题。");
+                Require(ActivityOf(window, owner).SequenceEqual(["正在运行的补回日志"]) && window.ActivityFor(other).Count == 0,
+                    "结算后只有接管 Run 的一条补回日志。");
+            }, coordinator: coordinator, scheduleClock: clock, presentation: probe.Presentation);
+        }, workerListed: () => listed, runtimeProfileDigest: project.RuntimeProfileDigest);
+        var log = string.Join("\n", Directory.GetFiles(logger.LogDirectory, "*.log").Select(path => {
+            using var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete));
+            return reader.ReadToEnd();
+        }));
+        Require(page.All(entry => log.Contains($"[Worker] #{entry.Sequence} [{entry.Source}] {entry.Message}")),
+            "同一补回页的所有日志都应写入文件。");
     }
 
     private static void VerifyRunActivity(AppLogger logger, string directory)

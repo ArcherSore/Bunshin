@@ -179,14 +179,14 @@ public partial class MainWindow
 
     // Admission and results reach the records from the Worker's snapshot and from the lifecycle, which also keeps an
     // ended result a later Run has pushed out of the snapshot.
-    private void ObserveRunRecords()
+    private void ObserveRunRecords(WorkerSnapshot? worker)
     {
         foreach (var run in _lifecycle.Orchestration.Lifecycle.Runs.Values) {
             if (run.Admitted) {
                 _runRecords.Observe(run.Key.RunId, run.Terminal);
             }
         }
-        if (_workerSnapshot.WorkerSnapshot is { } worker) {
+        if (worker is not null) {
             if (worker.ActiveRun is { } active) {
                 _runRecords.Observe(active.RunId);
             }

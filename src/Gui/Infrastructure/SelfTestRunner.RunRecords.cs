@@ -208,6 +208,33 @@ internal static partial class SelfTestRunner
         });
     }
 
+    private static void VerifyLegacyRunRecordClaim(AppLogger logger, string directory)
+    {
+        var active = ResultRun(RunState.Running, ("RealTask", PlanItemState.Running, 5));
+        var prior = Guid.NewGuid();
+        Guid owner = default, other = default;
+        WithRuntimeControlWindow(logger, directory, window => {
+            var project = ProjectOf(window);
+            owner = project.ActiveConfigurationId;
+            other = project.DuplicateConfiguration(owner);
+        });
+        var config = Path.Combine(directory, "project", "config");
+        File.WriteAllText(Path.Combine(config, "run-records.json"), $$$"""
+            {"Version":1,"Records":{"{{{other}}}":{"RunId":"{{{prior}}}","State":"Succeeded","StartedAtUtc":null,
+             "EndedAtUtc":null,"Items":[]}},"Claims":[{"RunId":"{{{active.RunId}}}","ConfigurationId":"{{{owner}}}"}]}
+            """);
+        WithRuntimeControlWindow(logger, directory, window => {
+            ObserveRuns(window, active, claim: false);
+            Require(window.ActivityFor(owner) is [{ Heading: { Trigger: null } heading, Entries.Count: 0 }]
+                && heading.RunId == active.RunId && heading.StartedAt.UtcDateTime == active.StartedAtUtc,
+                "旧 v1 claim 应按原配置接管，以 Worker 开始时间显示无触发标签的标题。");
+            ClaimRun(window, Guid.NewGuid());
+        });
+        var reopened = new RunRecords(config, logger);
+        Require(reopened.ConfigurationForRun(active.RunId) == owner && reopened.For(other)?.RunId == prior,
+            "读取旧 v1 并再次保存后应保留未结束的 claim 和其他配置的记录。");
+    }
+
     // The claim is on disk before the start request arrives, so a window reopened while the Run is still going
     // records its result under the configuration that started it; a Run nobody claimed is not recorded.
     private static void VerifyRunRecordReconnect(AppLogger logger, string directory)
@@ -218,6 +245,7 @@ internal static partial class SelfTestRunner
         var records = Path.Combine(fixture, "config", "run-records.json");
         Guid daily = default, other = default;
         RunSnapshot? ended = null;
+        RunLogHeader? originalHeading = null;
         var storedOnArrival = "";
         WithFakeWorker(logger, Path.Combine(directory, "worker"), (coordinator, record, pipeName) => {
             using var timeout = new CancellationTokenSource(WaitLimitMilliseconds);
@@ -250,6 +278,7 @@ internal static partial class SelfTestRunner
                     Click(window, "StartPlanButton");
                     PumpUntil(() => ShownRunRecord(window).StartsWith("本次运行", StringComparison.Ordinal),
                         "接纳后应显示本次运行。");
+                    originalHeading = window.ActivityFor(daily).Single(section => section.Heading != null).Heading;
                 }, session: session, coordinator: coordinator);
             } finally {
                 closed.TrySetResult();
@@ -286,6 +315,11 @@ internal static partial class SelfTestRunner
                     PumpUntil(() => window.RunningConfiguration?.Id == daily
                         && window.Header.ScheduleStatusText.Text.EndsWith(" · " + dailyName),
                         "接管已有 Run 时应按持久化归属显示运行配置。");
+                    Require(window.ActivityFor(daily) is [{ Heading: { } recovered, Entries.Count: 0 }]
+                        && recovered.Trigger is { Kind: RunTriggerKind.Manual }
+                        && recovered.StartedAt == originalHeading!.StartedAt && recovered.RunId == ended.RunId
+                        && recovered.Status == RunLogStatus.Running && window.ActivityFor(other).Count == 0,
+                        "无日志且查看其他配置时，仍应在原配置恢复提交时的标题。");
                     // The panel follows the configuration on screen; only daily's own panel shows the running Run.
                     Require(ShownRunRecord(window).Length == 0
                         && Named<FrameworkElement>(window, "StartPlanButton").ToolTip as string == $"正在运行「{dailyName}」",
@@ -298,6 +332,8 @@ internal static partial class SelfTestRunner
                     PumpUntil(() => window.RunningConfiguration is null && ObservedWorker(window)?.ActiveRun is null,
                         "daily 的 Run 应结束。");
                     Require(ShownRunRecord(window).Length == 0, "结果不应记到当前查看的其他配置。");
+                    Require(window.ActivityFor(daily) is [{ Heading.Status: RunLogStatus.Succeeded }],
+                        "接管后正常结束应更新原配置的 Run 标题。");
                     ShowConfiguration(window, daily);
                     var shown = ShownRunRecord(window);
                     Require(shown.StartsWith("上次运行", StringComparison.Ordinal) && shown.Contains("1 / 1 项成功"),

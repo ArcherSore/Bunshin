@@ -247,8 +247,7 @@ internal sealed class RunActivity(int capacity, TimeProvider? clock = null)
         }
     }
 
-    // The result the lifecycle settled a Run's start with: not started, start unknown or end unconfirmed. It stays
-    // until an ended snapshot of the Run says otherwise, even after the lifecycle stops tracking the Run.
+    // A settled result stays with the binding even after the lifecycle stops tracking the Run.
     internal void Conclude(Guid runId, RunLogStatus status)
     {
         if (_runs.GetValueOrDefault(runId) is { } binding) binding.Heading = binding.Heading with { Status = status };
@@ -277,7 +276,7 @@ internal sealed class RunActivity(int capacity, TimeProvider? clock = null)
         }
     }
 
-    private static RunLogStatus StatusOf(RunState state) => state switch {
+    internal static RunLogStatus StatusOf(RunState state) => state switch {
         RunState.Succeeded => RunLogStatus.Succeeded,
         RunState.Failed => RunLogStatus.Failed,
         RunState.Cancelled => RunLogStatus.Stopped,

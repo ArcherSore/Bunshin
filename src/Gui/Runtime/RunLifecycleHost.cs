@@ -34,6 +34,7 @@ internal sealed class RunLifecycleHost : IDisposable
     internal event Action<RunKey>? ScheduledCleanupCompleted;
     // Raised as the reducer settles a submitted Run's start, which it may stop tracking in the same step.
     internal event Action<Guid, StartConclusion>? Concluded;
+    internal event Action<RunKey, RunState?>? RunEnded;
     internal event Func<ScheduledSettlement, Task>? CleanupPending;
     internal event Action? Changed;
 
@@ -51,6 +52,10 @@ internal sealed class RunLifecycleHost : IDisposable
     }
 
     internal void StartObserving() => _worker.SubscribeStartEvidence(Observe);
+
+    // A newer published snapshot can already show LastRun while its preceding ActiveRun is still queued.
+    internal WorkerCoordinatorSnapshot OrderedSnapshot(WorkerCoordinatorSnapshot published) =>
+        _events.IsEmpty ? published : State.Current;
 
     private void Observe(object? sender, WorkerObservationBatch batch) => Enqueue(new LifecycleEvent.Observed(batch));
 
@@ -213,6 +218,9 @@ internal sealed class RunLifecycleHost : IDisposable
                 case SubmissionConclusion result:
                     _logger.Info($"启动确认 {result.Conclusion}：runId={result.Submission.Run.RunId:D}。");
                     Concluded?.Invoke(result.Submission.Run.RunId, result.Conclusion);
+                    break;
+                case LifecycleEffect.RunEnded ended:
+                    RunEnded?.Invoke(ended.Key, ended.TerminalState);
                     break;
                 case Deliver delivery:
                     _ = DeliverAsync(delivery);

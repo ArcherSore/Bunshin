@@ -151,14 +151,13 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         _lifecycle.ScheduledCleanupCompleted += key => AddRunActivity(key.RunId, "全部完成，已关闭桌面分身");
         // The same results the start and result notices report; Changed follows and shows them.
         _lifecycle.Concluded += (runId, conclusion) => {
-            if (conclusion == StartConclusion.Accepted) return;
-            _activity.Conclude(runId, conclusion switch {
-                StartConclusion.NotStarted => RunLogStatus.Failed,
-                StartConclusion.StartUnknown => RunLogStatus.StartUnknown,
-                _ => RunLogStatus.Unconfirmed
-            });
-            _observedActivity = null;
+            if (conclusion is StartConclusion.NotStarted or StartConclusion.StartUnknown) {
+                SetActivityResult(runId, conclusion == StartConclusion.NotStarted
+                    ? RunLogStatus.Failed : RunLogStatus.StartUnknown);
+            }
         };
+        _lifecycle.RunEnded += (key, state) => SetActivityResult(key.RunId,
+            state is { } terminal ? RunActivity.StatusOf(terminal) : RunLogStatus.Unconfirmed);
         _lifecycle.CleanupPending += EndScheduledRunAsync;
         _lifecycle.Changed += () => Sidebar.ConfigurationList.ShowGroupRun(_lifecycle.Orchestration.Group);
         _environment.ManualEndAccepted += AbortGroupRunForManualEnd;
@@ -669,9 +668,9 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         RunResultLog.WritePlan(_logger, attempt, intent.ConfigurationName);
         _telemetry.Register(attempt.RedactionValues);
         // Claimed before the request leaves, so any evidence of this Run already knows its configuration.
-        _runRecords.Claim(key.RunId, intent.Input.ConfigurationId);
-        _activity.Open(intent.Input.ConfigurationId,
-            new RunLogHeader(key.RunId, trigger, _scheduleClock.GetLocalNow()));
+        var startedAt = _scheduleClock.GetLocalNow();
+        _runRecords.Claim(key.RunId, intent.Input.ConfigurationId, trigger, startedAt);
+        _activity.Open(intent.Input.ConfigurationId, new RunLogHeader(key.RunId, trigger, startedAt));
         return _lifecycle.SubmitAsync(intent, key, attempt);
     }
 
@@ -975,9 +974,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             ParseWorkerLogLevel(entry.Level), $"#{entry.Sequence} [{entry.Source}] {entry.Message}",
             new DateTimeOffset(DateTime.SpecifyKind(entry.TimestampUtc, DateTimeKind.Utc)));
 
-    // A Worker log goes to the configuration its Run belongs to, or nowhere when none owns it; the log file has it
-    // either way. A Run this window did not start, such as one still running when the GUI restarted, is bound here
-    // from its persisted claim.
+    // The log file already has this entry. Only a submitted or observed active Run has a panel binding.
     private void AddRunLogEntry(WorkerLogEntry workerEntry)
     {
         if (!Dispatcher.CheckAccess()) {
@@ -985,15 +982,13 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             return;
         }
 
+        if (workerEntry.RunId is { } runId && !_activity.Knows(runId)) {
+            _lifecycle.ReadOrchestration();
+            RestoreActiveActivity(_workerCoordinator.ReadPublishedSnapshot());
+        }
         var entry = CreateUserFacingRunLogEntry(workerEntry, _workerSnapshot.WorkerSnapshot);
         if (entry is null) {
             return;
-        }
-        if (entry.RunId is { } runId && !_activity.Knows(runId) && _runRecords.ConfigurationForRun(runId) is { } owner) {
-            var started = new[] { _workerSnapshot.WorkerSnapshot?.ActiveRun, _workerSnapshot.WorkerSnapshot?.LastRun }
-                .FirstOrDefault(run => run?.RunId == runId)?.StartedAtUtc;
-            _activity.Open(owner, new RunLogHeader(runId, null, started is { } utc
-                ? new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToLocalTime() : entry.Timestamp));
         }
         AddActivity(entry);
     }
@@ -1043,6 +1038,21 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         LogLines = id is { } shown ? _activity.FeedFor(shown).Items : [];
         _followLogs = true;
         _homeLogScrollViewer?.ScrollToTop();
+    }
+
+    private void RestoreActiveActivity(WorkerCoordinatorSnapshot view)
+    {
+        if (view is not { Fresh: true, WorkerSnapshot.ActiveRun: { } run } || _activity.Knows(run.RunId)
+            || _runRecords.ClaimForRun(run.RunId) is not { } claim) return;
+        var startedAt = claim.StartedAt
+            ?? new DateTimeOffset(DateTime.SpecifyKind(run.StartedAtUtc ?? run.CreatedAtUtc, DateTimeKind.Utc));
+        _activity.Open(claim.ConfigurationId, new(run.RunId, claim.Trigger, startedAt));
+    }
+
+    private void SetActivityResult(Guid runId, RunLogStatus status)
+    {
+        _activity.Conclude(runId, status);
+        _observedActivity = null;
     }
 
     private void ObserveActivity()
@@ -1232,7 +1242,9 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
     private void RefreshRuntimeControls()
     {
         ReevaluateOnboarding();
-        ObserveRunRecords();
+        var observed = _lifecycle.OrderedSnapshot(_workerSnapshot);
+        RestoreActiveActivity(observed);
+        ObserveRunRecords(observed.WorkerSnapshot);
         ObserveActivity();
         ShowActiveActivity();
         ApplyRuntimeControls(CurrentControls);

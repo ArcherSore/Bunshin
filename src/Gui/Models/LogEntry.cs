@@ -74,7 +74,7 @@ internal static class RunDate
 }
 
 // The heading above one Run in a configuration's 运行动态: how it was started, when, and how it ended. Trigger is
-// null for a Run this window did not start, such as one still running when the GUI restarted.
+// null when an older claim did not record it.
 public sealed record RunLogHeader(Guid RunId, RunTrigger? Trigger, DateTimeOffset StartedAt)
 {
     public RunLogStatus Status { get; init; } = RunLogStatus.Running;
