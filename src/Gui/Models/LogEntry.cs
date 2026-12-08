@@ -35,7 +35,14 @@ internal static class RunLogStatusText
     };
 }
 
-public enum RunTriggerKind { Manual, Scheduled, Autostart, OnLaunch, Continue }
+public enum RunTriggerKind
+{
+    Manual = 0,
+    Scheduled = 1,
+    Autostart = 2,
+    OnLaunch = 3,
+    Continue = 4
+}
 
 public sealed record RunGroupMember(string Name, int Position, int Count);
 

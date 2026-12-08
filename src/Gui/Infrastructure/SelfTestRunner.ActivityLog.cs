@@ -1,6 +1,7 @@
 using Gui.Models;
 using Gui.Runtime;
 using Gui.Views;
+using Gui.Worker;
 using Protocol;
 
 namespace Gui.Infrastructure;
@@ -40,11 +41,18 @@ internal static partial class SelfTestRunner
             f.Project.SetParticipatesInGroupRun(f.C, false);
             _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Scheduled);
         });
-        WithRuntimeControlWindow(logger, Path.Combine(directory, "continue"), window => {
-            var task = ProjectOf(window).SelectedTaskNames.Single();
-            ObserveRuns(window, ResultRun(RunState.Failed, (task, PlanItemState.Failed, 5)));
+        Check("continue", "继续运行", f => {
+            var task = f.Project.SelectedTaskNames.Single();
+            var failed = ResultRun(RunState.Failed, (task, PlanItemState.Failed, 5));
+            ClaimRun(f.Window, failed.RunId);
+            SetOnboardingField(f.Window, "_workerSnapshot", new WorkerCoordinatorSnapshot(
+                WorkerObservation.ChildSessionEnded, false,
+                ScenarioWorker(f.Project.RuntimeProfileDigest) with { LastRun = failed }, "ended"));
+            InvokeOnboarding(f.Window, "RefreshRuntimeControls");
+            Require(f.Window.RuntimeSidebar.ContinueRunButton is { IsVisible: true, IsEnabled: true },
+                "甲的上次运行失败后应可继续运行。");
+            Click(f.Window, "ContinueRunButton");
         });
-        Check("continue", "继续运行", f => Click(f.Window, "ContinueRunButton"));
 
         void Launch(GroupRunFixture f)
         {

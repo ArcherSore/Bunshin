@@ -183,7 +183,6 @@ internal sealed class RunLogFeed(int capacity, TimeProvider? clock = null)
 internal sealed class RunActivity(int capacity, TimeProvider? clock = null)
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
-    private DateTime _displayDate = (clock ?? TimeProvider.System).GetLocalNow().Date;
 
     private sealed class Binding(Guid configurationId, RunLogHeader heading)
     {
@@ -207,9 +206,6 @@ internal sealed class RunActivity(int capacity, TimeProvider? clock = null)
 
     internal void RefreshDates()
     {
-        var today = _clock.GetLocalNow().Date;
-        if (today == _displayDate) return;
-        _displayDate = today;
         foreach (var feed in _feeds.Values) feed.RefreshDates();
     }
 
