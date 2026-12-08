@@ -493,25 +493,9 @@
                                     </DataTemplate.Triggers>
                                 </DataTemplate>
                                 <DataTemplate DataType="{x:Type models:RunLogGroup}">
-                                    <DockPanel Margin="0,4,0,1" LastChildFill="False">
-                                        <TextBlock Text="{Binding Label}" MaxWidth="180" FontWeight="SemiBold" FontSize="13"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   Foreground="{DynamicResource Brush.Text.Primary}" />
-                                        <TextBlock x:Name="GroupStatus" Text="{Binding StatusText}" Margin="8,0,0,0" FontSize="13"
-                                                   Foreground="{DynamicResource Brush.Text.Muted}" />
-                                    </DockPanel>
-                                    <DataTemplate.Triggers>
-                                        <DataTrigger Binding="{Binding Status}" Value="{x:Static models:RunLogStatus.Running}">
-                                            <Setter TargetName="GroupStatus" Property="Visibility" Value="Collapsed" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding Status}" Value="{x:Static models:RunLogStatus.Succeeded}">
-                                            <Setter TargetName="GroupStatus" Property="Visibility" Value="Collapsed" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding Status}" Value="{x:Static models:RunLogStatus.Failed}">
-                                            <Setter TargetName="GroupStatus" Property="Foreground"
-                                                    Value="{DynamicResource Brush.Error.Foreground}" />
-                                        </DataTrigger>
-                                    </DataTemplate.Triggers>
+                                    <!-- Item results are in the run result panel; the feed only names the task. -->
+                                    <TextBlock Text="{Binding Label}" Margin="0,4,0,1" FontWeight="SemiBold" FontSize="13"
+                                               TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text.Primary}" />
                                 </DataTemplate>
                                 <DataTemplate DataType="{x:Type models:LogEntry}">
                                     <DockPanel MinHeight="18">
