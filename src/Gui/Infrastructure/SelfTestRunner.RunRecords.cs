@@ -220,7 +220,7 @@ internal static partial class SelfTestRunner
         RunSnapshot? ended = null;
         var storedOnArrival = "";
         WithFakeWorker(logger, Path.Combine(directory, "worker"), (coordinator, record, pipeName) => {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var timeout = new CancellationTokenSource(ScenarioLimitMilliseconds);
             var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var worker = Task.Run(async () => {
                 await using var pipe = await WorkerCoordinatorSelfTest.OpenConnectionAsync(
@@ -261,7 +261,7 @@ internal static partial class SelfTestRunner
 
         // The reopened window reconnects while the Run is still going.
         WithFakeWorker(logger, Path.Combine(directory, "reconnected"), (coordinator, record, pipeName) => {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var timeout = new CancellationTokenSource(ScenarioLimitMilliseconds);
             var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var unclaimed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

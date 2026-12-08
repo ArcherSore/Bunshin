@@ -19,7 +19,7 @@ internal static partial class WorkerCoordinatorSelfTest
         internal readonly ConcurrentQueue<WorkerObservationBatch> History = new();
         internal readonly SelfTestRunner.ScheduleTestClock Clock = new();
         // A watchdog bounds a broken test. Only Advance drives the request deadlines.
-        private readonly CancellationTokenSource _watchdog = new(TimeSpan.FromSeconds(30));
+        private readonly CancellationTokenSource _watchdog = new(SelfTestRunner.ScenarioLimitMilliseconds);
         internal CancellationToken Token => _watchdog.Token;
         internal readonly WorkerAdmissionRecord Admission;
         internal readonly WorkerCoordinator Coordinator;
@@ -125,7 +125,7 @@ internal static partial class WorkerCoordinatorSelfTest
             var stale = snapshot with { StateRevision = 3 };
             await peer.WriteAsync(WireEnvelope.Event(ProtocolOperations.RunStateChanged,
                 new StateChangedEvent(f.Run.WorkerInstanceId, 3, stale)), f.Token);
-            Require(SpinWait.SpinUntil(() => f.Clock.PendingTimers == 1, TimeSpan.FromSeconds(5)),
+            Require(SpinWait.SpinUntil(() => f.Clock.PendingTimers == 1, WaitLimit),
                 "等待首次快照的虚拟定时器尚未登记。");
             f.Clock.Advance(TimeSpan.FromSeconds(15));
             var lost = await f.NextAsync(WorkerEvidenceKind.Disconnected);
@@ -221,7 +221,7 @@ internal static partial class WorkerCoordinatorSelfTest
         await f.Coordinator.WaitForServerReadyAsync(f.Token);
         await using var peer = await ConnectRawAsync(f.PipeName, f.Token);
         var initial = await f.BeginSyncAsync(peer);
-        Require(SpinWait.SpinUntil(() => f.Clock.PendingTimers == 1, TimeSpan.FromSeconds(5)),
+        Require(SpinWait.SpinUntil(() => f.Clock.PendingTimers == 1, WaitLimit),
             "首次快照请求应已写完并在等待回包。");
         var server = f.Server;
         var releasePage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -336,7 +336,7 @@ internal static partial class WorkerCoordinatorSelfTest
             new StateChangedEvent(f.Run.WorkerInstanceId, 3, idle)), f.Token);
         var refresh = await ReadRequestAsync(peer, ProtocolOperations.WorkerGetSnapshot, f.Token);
         Require(ProtocolJson.Deserialize<GetSnapshotRequest>(refresh.Data).RunId is null
-            && SpinWait.SpinUntil(() => f.Clock.PendingTimers == 1, TimeSpan.FromSeconds(5)), "断档应触发完整补查。");
+            && SpinWait.SpinUntil(() => f.Clock.PendingTimers == 1, WaitLimit), "断档应触发完整补查。");
         var ready = idle with { StateRevision = 4 };
         await peer.WriteAsync(WireEnvelope.Event(ProtocolOperations.WorkerStateChanged,
             new StateChangedEvent(f.Run.WorkerInstanceId, 4, ready)), f.Token);
@@ -547,7 +547,7 @@ internal static partial class WorkerCoordinatorSelfTest
         Require(c.EvidenceCounts == (1, 0), "只有未回包的启动应保留轻量身份。");
         // Do not read the tail run.start on the peer. It must still count on the GUI wire.
         var tail = c.SendStartAsync(f.NewSubmission(), f.Attempt, f.Token);
-        Require(SpinWait.SpinUntil(() => f.WireStarts == submissions.Count + 1, TimeSpan.FromSeconds(5)),
+        Require(SpinWait.SpinUntil(() => f.WireStarts == submissions.Count + 1, WaitLimit),
             "客户端未读取的完整帧也必须计数。");
         await f.ExpireAsync(tail);
         var last = submissions[^1];
@@ -652,7 +652,7 @@ internal static partial class WorkerCoordinatorSelfTest
 
         if (frame == ExitFrame.Timeout) {
             processExited.SetResult();
-            Require(SpinWait.SpinUntil(() => f.Clock.NextTimerDelay == TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(2)),
+            Require(SpinWait.SpinUntil(() => f.Clock.NextTimerDelay == TimeSpan.FromSeconds(5), WaitLimit),
                 "已确认进程退出，应开始等待读循环。");
             f.Clock.Advance(TimeSpan.FromMilliseconds(4999));
             Require(f.Coordinator.TrackedAdmission == f.Admission

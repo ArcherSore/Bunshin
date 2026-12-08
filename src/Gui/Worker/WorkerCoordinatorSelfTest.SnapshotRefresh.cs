@@ -186,10 +186,10 @@ internal static partial class WorkerCoordinatorSelfTest
     private static void ExpireFullRefresh(EvidenceFixture f)
     {
         var timeout = TimeSpan.FromSeconds(15);
-        Require(SpinWait.SpinUntil(() => f.Clock.NextTimerDelay == timeout, TimeSpan.FromSeconds(5)),
+        Require(SpinWait.SpinUntil(() => f.Clock.NextTimerDelay == timeout, WaitLimit),
             "线上补查应开始等待应答。");
         f.Clock.Advance(timeout);
         Require(SpinWait.SpinUntil(() => f.Clock.NextTimerDelay is { } delay && delay > TimeSpan.Zero && delay < timeout,
-            TimeSpan.FromSeconds(5)), "补查超时应进入退避。");
+            WaitLimit), "补查超时应进入退避。");
     }
 }

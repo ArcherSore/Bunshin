@@ -34,7 +34,8 @@ internal static partial class WorkerCoordinatorSelfTest
 
         async Task RequireNoEffectAsync(string name)
         {
-            await Task.Delay(100, timeout.Token);
+            // The single-instance server accepts the next client only after the rejected one has finished.
+            await using var next = await ConnectRawAsync(pipeName, timeout.Token);
             Require(File.ReadAllBytes(recordPath).SequenceEqual(original) && coordinator.Snapshot == observation,
                 $"{name}：被拒绝的连接修改了 Admission Record 或观察状态。");
         }
@@ -126,7 +127,7 @@ internal static partial class WorkerCoordinatorSelfTest
         var pipe = new NamedPipeClientStream(
             ".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
         try {
-            await pipe.ConnectAsync(5000, cancellationToken);
+            await pipe.ConnectAsync(WaitLimit, cancellationToken);
             return new ProtocolConnection(pipe);
         } catch {
             await pipe.DisposeAsync();

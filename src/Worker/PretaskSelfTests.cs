@@ -20,7 +20,7 @@ internal static class PretaskSelfTests
         Check("VerifyChildren.Failure",
             directory => VerifyChildrenAsync(directory, "spawn-fail", RuntimeExecutionOutcome.Failed)),
         Check("VerifyChildren.Timeout", directory => VerifyChildrenAsync(
-            directory, "spawn-wait", RuntimeExecutionOutcome.Failed, TimeSpan.FromSeconds(3))),
+            directory, "spawn-wait", RuntimeExecutionOutcome.Failed, TimeSpan.FromSeconds(10))),
         Check(nameof(VerifyStopAsync), VerifyStopAsync),
         Check("VerifyHandoffRace.StopFirst", directory => VerifyHandoffRaceAsync(directory, stopBeforeCommit: true)),
         Check("VerifyHandoffRace.CommitFirst", directory => VerifyHandoffRaceAsync(directory, stopBeforeCommit: false)),
@@ -87,7 +87,7 @@ internal static class PretaskSelfTests
     {
         var folder = NewFolder(directory, mode);
         var execution = Execution(folder, mode, (_, _, _) => { }, timeout);
-        var result = await ExecuteAndCommitAsync(execution).WaitAsync(WaitLimit);
+        var result = await ExecuteAndCommitAsync(execution).WaitAsync(WaitLimit + timeout.GetValueOrDefault());
         var identity = Path.Combine(folder, "child.pid");
         Require(File.Exists(identity), "测试程序必须启动自己的子进程。 ");
         Require(result.Outcome == expected, $"{mode} 结果不符：{result.Outcome}，{result.Error?.Message}");

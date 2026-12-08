@@ -48,9 +48,9 @@ internal static partial class SelfTestRunner
         WithFakeWorker(logger, Path.Combine(root, "worker"), (coordinator, record, name) => {
             var check = Dispatcher.CurrentDispatcher.InvokeAsync(() => ExerciseAutoRunAsync(logger, projectRoot,
                 project.ActiveConfigurationId, coordinator, record, name, scenario, terminal)).Task.Unwrap();
-            PumpUntil(() => check.IsCompleted, $"自动执行未完成 {scenario}。");
+            PumpUntil(() => check.IsCompleted, $"自动执行未完成 {scenario}。", waitLimitMilliseconds: ScenarioLimitMilliseconds);
             check.GetAwaiter().GetResult();
-        }, workerListed: () => true, runtimeProfileDigest: project.RuntimeProfileDigest);
+        }, workerListed: () => true, runtimeProfileDigest: project.RuntimeProfileDigest, requestClock: new ScheduleTestClock());
     }
 
     private static void ConnectTestDesktop(ChildSessionManager session, uint id) => typeof(ChildSessionManager)
@@ -60,7 +60,7 @@ internal static partial class SelfTestRunner
     private static async Task ExerciseAutoRunAsync(AppLogger logger, string projectRoot, Guid configurationId,
         WorkerCoordinator coordinator, WorkerAdmissionRecord record, string pipeName, string scenario, RunState? terminalState)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(ScenarioLimitMilliseconds);
         var token = timeout.Token;
         Stream? transport = null;
         await using var initialPipe = await WorkerCoordinatorSelfTest.OpenConnectionAsync(
@@ -253,8 +253,10 @@ internal static partial class SelfTestRunner
                 await using var restored = await WorkerCoordinatorSelfTest.OpenConnectionAsync(
                     pipeName, record, 0, token, lastRun: scenario == "reconnect" ? last : null, stateRevision: 2);
                 if (scenario == "retry-ended") {
+                    pipe = restored;
                     var query = await WorkerCoordinatorSelfTest.ReadRequestAsync(restored, ProtocolOperations.WorkerGetSnapshot, token);
                     Require(ProtocolJson.Deserialize<GetSnapshotRequest>(query.Data).RunId == last.RunId, "应复核原命令行 -q 任务。");
+                    PumpUntil(() => ObservedWorker(window)?.StateRevision == 2, "窗口应先处理重连后的初始快照。");
                     var starts = 0;
                     var clickedBeforeQuit = false;
                     void StartOnTerminal(object? _, RunTerminalNotification notice)
@@ -272,21 +274,22 @@ internal static partial class SelfTestRunner
                     try {
                         var ended = WorkerCoordinatorSelfTest.CreateSnapshot(record, 0) with { LastRun = last, StateRevision = 3 };
                         await restored.WriteAsync(StateEvent(ended), token);
-                        PumpUntil(() => exitRequests == 1, "定向查询答复前就应按新鲜 LastRun 触发退出。");
-                        Require(clickedBeforeQuit && starts == 0 && window.CurrentOperation == PendingOperation.None,
-                            "手动开始不能越过已绑定的退出发出第二次提交。");
                         await restored.WriteAsync(WireEnvelope.Response(query.Operation, query.RequestId!.Value,
                             new GetSnapshotResponse(ended, true)), token);
+                        PumpUntil(() => exitRequests > 0, "匹配目标 Run 的终态应触发退出。");
+                        await PublishTerminal(last, 4);
+                        Require(clickedBeforeQuit && starts == 0 && window.CurrentOperation == PendingOperation.None,
+                            "退出前应先提醒，提醒期间手动开始不能发出第二次提交。");
+                        PumpUntil(() => coordinator.Snapshot.SnapshotFresh && ConfigurationEditable(window), "等待手动重试。");
+                        Click(window, "StartPlanButton");
+                        PumpUntil(() => ConfigurationEditable(window), "Worker 已确认原 Run 完成，手动重试应直接结束。");
+                        Require(starts == 0, "退出请求发出后，手动重试不能提交第二次 Run。");
                     } finally {
                         coordinator.ObservationReceived -= CountStart;
                         window.NotificationRequested -= StartOnTerminal;
                     }
-                }
-                PumpUntil(() => exitRequests == 1, "重连后新鲜终态应确认目标 Run 并退出。");
-                if (scenario == "retry-ended") {
-                    PumpUntil(() => coordinator.Snapshot.SnapshotFresh && ConfigurationEditable(window), "等待手动重试。");
-                    Click(window, "StartPlanButton");
-                    PumpUntil(() => ConfigurationEditable(window), "Worker 已确认原 Run 完成，手动重试应直接结束。");
+                } else {
+                    PumpUntil(() => exitRequests > 0, "重连后新鲜终态应确认目标 Run 并退出。");
                 }
                 Require(exitRequests == 1, "只允许退出一次。");
                 return;

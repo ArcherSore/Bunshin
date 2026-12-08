@@ -15,18 +15,16 @@ internal static partial class WorkerCoordinatorSelfTest
     private static async Task VerifyAdmissionRecoveryAsync(
         AppLogger logger, string testDirectory, string workerPath, uint session, ProjectPlanModule project)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-        var context = new AdmissionContext(logger, Path.Combine(testDirectory, "admission"), workerPath, session,
-            project, FindAbsentSession(), timeout.Token);
-        await VerifyDeadPidRecoveryAsync(context);
-        await VerifyWorkerExitAfterStartupAsync(context);
-        await VerifyReusedPidRecoveryAsync(context);
-        await VerifyLiveWorkerPreservedAsync(context);
-        await VerifyInspectionFailuresAsync(context);
-        await VerifyPendingAdmissionsAsync(context);
-        await VerifyLaunchFailureAfterAdmissionAsync(context);
-        await VerifyPreLaunchChecksAsync(context);
-        await VerifyUnreadableAdmissionAsync(context);
+        var absentSession = FindAbsentSession();
+        Func<AdmissionContext, Task>[] cases = [VerifyDeadPidRecoveryAsync, VerifyWorkerExitAfterStartupAsync,
+            VerifyReusedPidRecoveryAsync, VerifyLiveWorkerPreservedAsync, VerifyInspectionFailuresAsync,
+            VerifyPendingAdmissionsAsync, VerifyLaunchFailureAfterAdmissionAsync, VerifyPreLaunchChecksAsync,
+            VerifyUnreadableAdmissionAsync];
+        foreach (var verify in cases) {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            await verify(new AdmissionContext(logger, Path.Combine(testDirectory, "admission"), workerPath,
+                session, project, absentSession, timeout.Token));
+        }
     }
 
     // Cases 1 and 3: an exited PID is proven stale at startup, and its old token cannot revive the record.
@@ -74,8 +72,8 @@ internal static partial class WorkerCoordinatorSelfTest
     // Cases 4 and 5: a PID now owned by another image or Session proves the recorded Worker gone.
     private static async Task VerifyReusedPidRecoveryAsync(AdmissionContext context)
     {
-        using var other = Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 30 127.0.0.1 >nul") {
-            UseShellExecute = false, CreateNoWindow = true
+        using var other = Process.Start(new ProcessStartInfo("cmd.exe", "/d /q /c set /p hold=") {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true
         })!;
         try {
             var reused = context.CreateCase("reused-image", context.Record(context.Session, other.Id));
@@ -83,7 +81,8 @@ internal static partial class WorkerCoordinatorSelfTest
                 Require(!reused.RecordExists, "PID 被其他映像复用时未判定为失效。");
             }
         } finally {
-            other.Kill(entireProcessTree: true);
+            other.StandardInput.Close();
+            await other.WaitForExitAsync(context.Token);
         }
 
         var moved = context.CreateCase("other-session", context.Record(context.Session, 4243));

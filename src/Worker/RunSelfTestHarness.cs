@@ -334,7 +334,7 @@ internal sealed class ScriptedExecutionFactory
     // observe sees the probed snapshot (null when the probe was blocked) before waiters are released.
     internal void ProbeLock(ScriptedExecution execution, string member, Action<WorkerSnapshot?>? observe = null)
     {
-        var probe = Task.Run(Probe);
+        var probe = Task.Factory.StartNew(Probe, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         var released = probe.Wait(LockProbeLimit);
         TaskCompletionSource changed;
         lock (_gate) {
@@ -416,8 +416,6 @@ internal sealed class ScriptedExecution : IPlanItemExecution
             ? Task.FromException(new StopConfirmationException("scripted stop confirmation failure"))
             : Task.CompletedTask;
     }
-
-    internal Task StopCalled => _stopCalled.Task;
 
     internal async Task StopCalledAsync()
     {

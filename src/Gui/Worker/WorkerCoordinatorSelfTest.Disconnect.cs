@@ -78,9 +78,11 @@ internal static partial class WorkerCoordinatorSelfTest
         // Child Session ends before the old connection is cleaned up.
         coordinator.ChildSessionEnded();
         await (await replacement!).DisposeAsync();
-        await Task.Delay(200, token);
-        Require(coordinator.Snapshot.Observation == WorkerObservation.ChildSessionEnded,
-            "旧连接的清理覆盖了 Child Session 已结束。");
+        // A new client can connect only after the server has finished the previous connection's cleanup.
+        await using (await ConnectRawAsync(pipeName, token)) {
+            Require(coordinator.Snapshot.Observation == WorkerObservation.ChildSessionEnded,
+                "旧连接的清理覆盖了 Child Session 已结束。");
+        }
 
         // Child Session ends while the old connection's disconnect is still inspecting processes.
         alive = false;
@@ -94,7 +96,7 @@ internal static partial class WorkerCoordinatorSelfTest
         };
         await (await replacement!).DisposeAsync();
         await WaitForObservationAsync(coordinator, WorkerObservation.ChildSessionEnded, token);
-        await Task.Delay(200, token);
+        await using var next = await ConnectRawAsync(pipeName, token);
         Require(ended && coordinator.Snapshot.Observation == WorkerObservation.ChildSessionEnded,
             "迟到的断线观察覆盖了 Child Session 已结束。");
     }

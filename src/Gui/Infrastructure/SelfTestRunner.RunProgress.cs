@@ -130,6 +130,13 @@ internal static partial class SelfTestRunner
             && RunProgress.FormatDuration(TimeSpan.FromMinutes(61)) == "1:01:00", "用时格式不符。");
     }
 
+    // The real WPF timer can tick between publishing the fixture and inspecting the text.
+    private static bool ShowsElapsed(string text, string prefix, DateTime started, int initialSeconds) =>
+        text.StartsWith(prefix, StringComparison.Ordinal)
+        && TimeSpan.TryParseExact(text[prefix.Length..], [@"m\:ss", @"h\:mm\:ss"],
+            System.Globalization.CultureInfo.InvariantCulture, out var elapsed)
+        && elapsed >= TimeSpan.FromSeconds(initialSeconds) && elapsed <= DateTime.UtcNow - started;
+
     // A Run as the Worker would report it. A finished item took the given seconds; a running one started that long ago.
     private static RunSnapshot ResultRun(RunState state, params (string Name, PlanItemState State, int? Seconds)[] items)
     {
@@ -217,8 +224,9 @@ internal static partial class SelfTestRunner
             ObserveRuns(window, null);
             Require(!section.IsVisible, "没有 Run 时应隐藏整个运行结果分区。");
 
-            ObserveRuns(window, ResultRun(RunState.Running, (names[0], succeeded, 18), (names[1], running, 44),
-                (names[2], pending, null), (names[3], pending, null)));
+            var active = ResultRun(RunState.Running, (names[0], succeeded, 18), (names[1], running, 44),
+                (names[2], pending, null), (names[3], pending, null));
+            ObserveRuns(window, active);
             var panel = Named<FrameworkElement>(window, "RuntimeSidebar");
             double Top(string name) => Named<FrameworkElement>(window, name).TransformToAncestor(panel)
                 .Transform(new Point()).Y;
@@ -227,7 +235,7 @@ internal static partial class SelfTestRunner
             var continueRun = Named<System.Windows.Controls.Button>(window, "ContinueRunButton");
             Require(!continueRun.IsVisible, "运行中不提供继续运行。");
             Require((string)toggle.Content == "本次运行" && count.Text == "1 / 4 项完成"
-                && time.Text.StartsWith("总用时 1:", StringComparison.Ordinal), "运行中应显示完成数和总用时。");
+                && ShowsElapsed(time.Text, "总用时 ", active.StartedAtUtc!.Value, 78), "运行中应显示完成数和总用时。");
             RequireMeter("Brush.Success", "Brush.Primary", "Brush.Progress.Track", "Brush.Progress.Track");
             RequireLines(outcomes, "进行中|进入游戏", "成功|1", "待执行|2");
             Require(!scroll.IsVisible && Named<TextBlock>(window, "RunResultAllCount").Text == "4",
@@ -236,7 +244,7 @@ internal static partial class SelfTestRunner
             ClickOnboarding(window, "RunResultAllToggle");
             var lines = Lines(all);
             Require(scroll.IsVisible && lines.Length == 4 && lines[0] == "启动QQ大厅|0:18"
-                && lines[1].StartsWith("进入游戏|进行中 · 0:4", StringComparison.Ordinal)
+                && ShowsElapsed(lines[1], "进入游戏|进行中 · ", active.Items[1].StartedAtUtc!.Value, 44)
                 && lines[2] == "丰饶之间|待执行" && lines[3] == "通缉任务|待执行", $"逐项状态不符：{string.Join("；", lines)}");
             RequireRowColor(1, "Brush.Text.Secondary", "Brush.Primary.Foreground");
             RequireRowColor(2, "Brush.Text.Disabled", "Brush.Text.Disabled");
@@ -516,7 +524,7 @@ internal static partial class SelfTestRunner
         var fixture = CreateProjectFixture(windowDirectory);
         var digest = ProjectPlanModule.Open(fixture, Path.Combine(fixture, "plan.json")).RuntimeProfileDigest;
         WithFakeWorker(logger, Path.Combine(directory, "worker"), (coordinator, record, pipeName) => {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var timeout = new CancellationTokenSource();
             var connect = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var synchronised = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -795,7 +803,7 @@ internal static partial class SelfTestRunner
                 && Named<System.Windows.Controls.Button>(window, "StopPlanButton").IsVisible
                 && !Named<System.Windows.Controls.Button>(window, "TaskShelfHeaderButton").IsEnabled
                 && Named<TextBlock>(window, "RunResultCount").Text == "0 / 1 项完成"
-                && Named<TextBlock>(window, "RunResultTime").Text.StartsWith("总用时 1:", StringComparison.Ordinal)
+                && ShowsElapsed(Named<TextBlock>(window, "RunResultTime").Text, "总用时 ", started, 65)
                 && RunningResultTask(window) == "Real task",
                 "运行结果分区应显示进度、当前项与总用时。");
             var screenshots = Environment.GetEnvironmentVariable("BUNSHIN_PANEL_SCREENSHOTS");

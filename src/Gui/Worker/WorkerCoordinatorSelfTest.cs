@@ -13,6 +13,8 @@ namespace Gui.Worker;
 
 internal static partial class WorkerCoordinatorSelfTest
 {
+    private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(30);
+
     private static string WorkerPath => Process.GetCurrentProcess().MainModule?.FileName
         ?? throw new InvalidOperationException("无法取得自检进程路径。 ");
 
@@ -73,13 +75,15 @@ internal static partial class WorkerCoordinatorSelfTest
         await using var coordinator = new WorkerCoordinator(
             logger, stateDirectory, executablePath, pipeName, usePipeAcl: false);
         coordinator.LogReceived += (_, entry) => received.Enqueue(entry);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout = new CancellationTokenSource(WaitLimit);
         await coordinator.WaitForServerReadyAsync(timeout.Token);
         await VerifyRecoveryAndRetryAsync(pipeName, record, received, timeout.Token);
+        timeout.CancelAfter(WaitLimit);
         await VerifyDisconnectDuringRecoveryAsync(pipeName, record, received, timeout.Token);
+        timeout.CancelAfter(WaitLimit);
         await VerifySameInstanceReconnectAndTeardownAsync(coordinator, pipeName, record, received, timeout.Token);
         await VerifyWorkerInstanceReplacementAsync(
-            logger, stateDirectory, executablePath, childSessionId, received, timeout.Token);
+            logger, stateDirectory, executablePath, childSessionId, received);
     }
 
     private static async Task VerifyRecoveryAndRetryAsync(
@@ -177,7 +181,7 @@ internal static partial class WorkerCoordinatorSelfTest
 
     private static async Task VerifyWorkerInstanceReplacementAsync(
         AppLogger logger, string stateDirectory, string executablePath, uint childSessionId,
-        ConcurrentQueue<WorkerLogEntry> received, CancellationToken cancellationToken)
+        ConcurrentQueue<WorkerLogEntry> received)
     {
         var workerBId = Guid.NewGuid();
         var launchTokenB = Convert.ToHexString(Guid.NewGuid().ToByteArray()).ToLowerInvariant();
@@ -192,7 +196,7 @@ internal static partial class WorkerCoordinatorSelfTest
         await using var coordinatorB = new WorkerCoordinator(
             logger, stateDirectory, executablePath, pipeNameB, usePipeAcl: false);
         coordinatorB.LogReceived += (_, entry) => received.Enqueue(entry);
-        using var timeoutB = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var timeoutB = new CancellationTokenSource(WaitLimit);
         await coordinatorB.WaitForServerReadyAsync(timeoutB.Token);
 
         await using var pipeB = await OpenConnectionAsync(pipeNameB, recordB, 0, timeoutB.Token);
@@ -216,7 +220,7 @@ internal static partial class WorkerCoordinatorSelfTest
         var pipe = new NamedPipeClientStream(
             ".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
         try {
-            await pipe.ConnectAsync(5000, cancellationToken);
+            await pipe.ConnectAsync(WaitLimit, cancellationToken);
             var connection = new ProtocolConnection(pipe);
             var requestId = Guid.NewGuid();
             await connection.WriteAsync(

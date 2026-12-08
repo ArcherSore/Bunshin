@@ -394,13 +394,16 @@ internal static class WorkerSelfTestRunner
         {
             stopper = new Thread(execution.RequestStop) { IsBackground = true };
             stopper.Start();
-            SpinWait.SpinUntil(() => stopper.ThreadState.HasFlag(ThreadState.WaitSleepJoin), TimeSpan.FromSeconds(5));
+            if (!SpinWait.SpinUntil(() => stopper.ThreadState.HasFlag(ThreadState.WaitSleepJoin) || !stopper.IsAlive,
+                RunHarness.WaitLimit)) {
+                throw new TimeoutException("停止线程未进入提交竞争。");
+            }
             stopSetDuringSubmit = (bool)stopField.GetValue(execution)!;
         });
         if (!submitted || stopSetDuringSubmit) {
             throw new InvalidOperationException("提交期间到达的停止请求必须等提交完成后才生效。 ");
         }
-        if (!stopper!.Join(TimeSpan.FromSeconds(5)) || !(bool)stopField.GetValue(execution)!) {
+        if (!stopper!.Join(RunHarness.WaitLimit) || !(bool)stopField.GetValue(execution)!) {
             throw new InvalidOperationException("提交完成后停止请求应生效。 ");
         }
     }
