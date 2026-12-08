@@ -53,7 +53,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
     private readonly RunPresentation _presentation;
     private Guid? _closingId;
     private ScrollViewer? _homeLogScrollViewer;
-    private readonly RunActivity _activity = new(MaximumGuiLogEntries);
+    private readonly RunActivity _activity;
     // The configuration whose 运行动态 LogLines shows.
     private Guid? _shownActivityId;
     private (WorkerSnapshot?, RunLifecycleState)? _observedActivity;
@@ -83,6 +83,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         _quitAfterRun = quitAfterRun;
         _presentation = presentation ?? new();
         _scheduleClock = scheduleClock ?? TimeProvider.System;
+        _activity = new(MaximumGuiLogEntries, _scheduleClock);
         _slowDownload = new(_scheduleClock, UpdateUpdaterControls);
         _scheduleTimer = scheduleTimer ?? new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         InitializeComponent();
@@ -518,7 +519,8 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         if (startRun) {
             var intent = CreateRunIntent(RunSource.Manual, project.ActiveConfigurationId, ActiveConfigurationName,
                 PendingOperation.PreparingEnvironment);
-            await StartPlanAsync(intent, tail: tail, prepareProject: project);
+            await StartPlanAsync(intent, tail is null ? RunTriggerKind.Manual : RunTriggerKind.Continue,
+                tail: tail, prepareProject: project);
         } else {
             await PrepareProjectEnvironmentAsync(project, showDesktop);
         }
@@ -597,11 +599,11 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         }
         await RunOperationAsync(PendingOperation.StartingRun, () => StartPlanAsync(
             CreateRunIntent(RunSource.Manual, RequireProject().ActiveConfigurationId, ActiveConfigurationName),
-            tail: tail), startsRun: true);
+            continueRun ? RunTriggerKind.Continue : RunTriggerKind.Manual, tail: tail), startsRun: true);
     }
 
     // The gate owns preparation until SubmitPlan registers the Run. Its Worker reply can arrive later.
-    private async Task StartPlanAsync(RunIntent intent, RunStartAttempt? attempt = null,
+    private async Task StartPlanAsync(RunIntent intent, RunTriggerKind trigger, RunStartAttempt? attempt = null,
         IReadOnlyList<(PlanItemKind Kind, string Name)>? tail = null, ProjectPlanModule? prepareProject = null)
     {
         Task submission;
@@ -611,14 +613,14 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
                 await PrepareProjectEnvironmentAsync(prepareProject, showDesktop: false);
                 if (_exitInProgress || _environment.Closing || !await WaitForRunStartAsync()) return;
             }
-            submission = SubmitPlan(intent, attempt, tail);
+            submission = SubmitPlan(intent, trigger, attempt, tail);
         } finally {
             _lifecycle.EndPreparation();
         }
         await submission;
     }
 
-    private Task SubmitPlan(RunIntent intent, RunStartAttempt? attempt,
+    private Task SubmitPlan(RunIntent intent, RunTriggerKind trigger, RunStartAttempt? attempt,
         IReadOnlyList<(PlanItemKind Kind, string Name)>? tail)
     {
         // The operation may wait behind another one, so the session is checked again when it runs.
@@ -653,7 +655,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         }
         var key = new RunKey(worker.WorkerInstanceId, attempt.RunId);
         _lastStartKey = tail is null ? key : null;
-        return SubmitRunAsync(intent, key, attempt);
+        return SubmitRunAsync(intent, key, attempt, new(trigger));
     }
 
     private RunIntent CreateRunIntent(RunSource source, Guid configurationId, string name,
@@ -662,14 +664,14 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             new(configurationId, _projectVersion, _editVersion), name,
             QuitAfterRun: source == RunSource.Launch && _launchCommand.QuitAfterRun);
 
-    private Task SubmitRunAsync(RunIntent intent, RunKey key, RunStartAttempt attempt)
+    private Task SubmitRunAsync(RunIntent intent, RunKey key, RunStartAttempt attempt, RunTrigger trigger)
     {
         RunResultLog.WritePlan(_logger, attempt, intent.ConfigurationName);
         _telemetry.Register(attempt.RedactionValues);
         // Claimed before the request leaves, so any evidence of this Run already knows its configuration.
         _runRecords.Claim(key.RunId, intent.Input.ConfigurationId);
         _activity.Open(intent.Input.ConfigurationId,
-            new RunLogHeader(key.RunId, intent.Label ?? TriggerText(intent.Source), _scheduleClock.GetLocalNow()));
+            new RunLogHeader(key.RunId, trigger, _scheduleClock.GetLocalNow()));
         return _lifecycle.SubmitAsync(intent, key, attempt);
     }
 
@@ -972,13 +974,6 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         logger.WriteWorker(
             ParseWorkerLogLevel(entry.Level), $"#{entry.Sequence} [{entry.Source}] {entry.Message}",
             new DateTimeOffset(DateTime.SpecifyKind(entry.TimestampUtc, DateTimeKind.Utc)));
-
-    private static string TriggerText(RunSource source) => source switch {
-        RunSource.Manual => "手动",
-        RunSource.Launch => "启动时",
-        RunSource.Scheduled => "定时",
-        _ => throw new ArgumentOutOfRangeException(nameof(source), source, null)
-    };
 
     // A Worker log goes to the configuration its Run belongs to, or nowhere when none owns it; the log file has it
     // either way. A Run this window did not start, such as one still running when the GUI restarted, is bound here

@@ -147,6 +147,7 @@ internal static partial class SelfTestRunner
         new(Group.Project, nameof(VerifyForcedScheduledStart), c => VerifyForcedScheduledStart(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyGroupRun), c => VerifyGroupRun(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyRunActivity), c => VerifyRunActivity(c.Logger, c.Directory)),
+        new(Group.Project, nameof(VerifyRunActivityTriggers), c => VerifyRunActivityTriggers(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyRunningConfigurationLock),
             c => VerifyRunningConfigurationLock(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyGroupStructureLock), c => VerifyGroupStructureLock(c.Logger, c.Directory)),
@@ -1032,7 +1033,7 @@ internal static partial class SelfTestRunner
 
         var feed = new RunLogFeed(capacity: 3);
         var items = feed.Items;
-        var heading = new RunLogHeader(runId, "手动", DateTimeOffset.Now);
+        var heading = new RunLogHeader(runId, new(RunTriggerKind.Manual), DateTimeOffset.Now);
         object[] Headings() => items.OfType<RunLogGroup>().ToArray();
         Require(feed.Add(firstLog, heading) == (0, 3) && feed.Add(firstLog with { Message = "later" }) == (2, 1)
             && Equals(items[0], heading) && items[1] is RunLogGroup { PlanItemId: var top } && top == first
@@ -1045,7 +1046,7 @@ internal static partial class SelfTestRunner
         Require(feed.EntryCount == 3 && Equals(items[0], heading) && items[1] is LogEntry { Message: "环境" }
             && items[^1] is LogEntry { Message: "later" } && Headings().Length == 2,
             "单次 Run 超过上限时只移除该 Run 最旧的日志，保留标题；没有 PlanItemId 的日志直接挂在 Run 标题下。");
-        var next = new RunLogHeader(Guid.NewGuid(), "定时", DateTimeOffset.Now);
+        var next = new RunLogHeader(Guid.NewGuid(), new(RunTriggerKind.Scheduled), DateTimeOffset.Now);
         feed.Open(next);
         feed.Add(runLevel with { RunId = next.RunId, Message = "next" });
         Require(feed.EntryCount == 1 && !items.Contains(heading) && feed.Read() is [{ Heading: var kept, Entries: [{ Message: "next" }] }]
@@ -1059,7 +1060,7 @@ internal static partial class SelfTestRunner
 
         // A late entry goes back under its own Run; entries outside any Run form a section of their own.
         var wide = new RunLogFeed(capacity: 10);
-        var later = new RunLogHeader(Guid.NewGuid(), "手动", DateTimeOffset.Now);
+        var later = new RunLogHeader(Guid.NewGuid(), new(RunTriggerKind.Manual), DateTimeOffset.Now);
         wide.Add(runLevel with { Message = "a1" }, heading);
         wide.Add(runLevel with { RunId = later.RunId, Message = "b1" }, later);
         Require(wide.Add(runLevel with { Message = "a2" }) == (3, 1)
@@ -1087,7 +1088,7 @@ internal static partial class SelfTestRunner
             && activity.Read(owner) is [{ Heading: { Status: RunLogStatus.Succeeded } ended, Entries.Count: 1 }] && ended.RunId == runId,
             "清空后到达的条目应在它所属 Run 的标题下重新出现，标题保留结果。");
         var full = new RunActivity(capacity: 2);
-        var newest = new RunLogHeader(Guid.NewGuid(), "定时", DateTimeOffset.Now);
+        var newest = new RunLogHeader(Guid.NewGuid(), new(RunTriggerKind.Scheduled), DateTimeOffset.Now);
         full.Open(owner, heading);
         full.Add(runLevel);
         full.Open(owner, newest);
@@ -1098,8 +1099,8 @@ internal static partial class SelfTestRunner
             "被容量淘汰的 Run 的迟到日志不应重新插到最上面、挤掉更新的 Run。");
         // A Run reopened after a clear goes back below the newer Run, so the capacity takes it first.
         var ordered = new RunActivity(capacity: 3);
-        var earlier = new RunLogHeader(Guid.NewGuid(), "手动", DateTimeOffset.Now.AddMinutes(-5));
-        var current = new RunLogHeader(Guid.NewGuid(), "定时", DateTimeOffset.Now);
+        var earlier = new RunLogHeader(Guid.NewGuid(), new(RunTriggerKind.Manual), DateTimeOffset.Now.AddMinutes(-5));
+        var current = new RunLogHeader(Guid.NewGuid(), new(RunTriggerKind.Scheduled), DateTimeOffset.Now);
         ordered.Open(owner, earlier);
         ordered.Add(runLevel with { RunId = earlier.RunId });
         ordered.Open(owner, current);
@@ -1115,8 +1116,8 @@ internal static partial class SelfTestRunner
             "清空后重新出现的旧 Run 应按开始时间排在较新的 Run 之下，超出上限时先淘汰它而不是正在运行的 Run。");
         // A Run the lifecycle stopped tracking without a result shows what the notices say, not 进行中.
         var unsettled = new RunActivity(capacity: 10);
-        var unknown = new RunLogHeader(Guid.NewGuid(), "手动", DateTimeOffset.Now);
-        var unconfirmed = new RunLogHeader(Guid.NewGuid(), "定时", DateTimeOffset.Now);
+        var unknown = new RunLogHeader(Guid.NewGuid(), new(RunTriggerKind.Manual), DateTimeOffset.Now);
+        var unconfirmed = new RunLogHeader(Guid.NewGuid(), new(RunTriggerKind.Scheduled), DateTimeOffset.Now);
         unsettled.Open(owner, unknown);
         unsettled.Open(owner, unconfirmed);
         unsettled.Conclude(unknown.RunId, RunLogStatus.StartUnknown);

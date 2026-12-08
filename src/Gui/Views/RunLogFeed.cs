@@ -11,8 +11,10 @@ internal sealed record RunActivityView(RunLogHeader? Heading, IReadOnlyList<LogE
 // One configuration's 运行动态, newest first. Each Run is a section under its RunLogHeader; within it, consecutive
 // entries from one Plan Item share a RunLogGroup heading at their newest end. Entries that name no Run form a section
 // without a heading. A late entry goes back into its own Run's section.
-internal sealed class RunLogFeed(int capacity)
+internal sealed class RunLogFeed(int capacity, TimeProvider? clock = null)
 {
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
     private sealed class Section(Guid? runId, bool headed)
     {
         internal Guid? RunId { get; } = runId;
@@ -36,6 +38,7 @@ internal sealed class RunLogFeed(int capacity)
     // A Run submitted again under the same Run ID keeps its place and takes the new heading.
     internal void Open(RunLogHeader header)
     {
+        header = header.ForClock(_clock);
         _evicted.Remove(header.RunId);
         var index = _sections.FindIndex(section => section.RunId == header.RunId);
         if (index >= 0 && _sections[index].Headed) {
@@ -60,7 +63,7 @@ internal sealed class RunLogFeed(int capacity)
                 and >= 0 ? older : _sections.Count;
             _sections.Insert(index, new(entry.RunId, heading is not null) { StartedAt = heading?.StartedAt });
             if (heading is not null) {
-                Items.Insert(StartOf(index), heading);
+                Items.Insert(StartOf(index), heading.ForClock(_clock));
                 _sections[index].Rows = 1;
             }
         }
@@ -144,6 +147,16 @@ internal sealed class RunLogFeed(int capacity)
         }
     }
 
+    internal void RefreshDates()
+    {
+        for (var i = 0; i < Items.Count; i++) {
+            if (Items[i] is RunLogHeader header) {
+                var updated = header.ForClock(_clock);
+                if (updated != header) Items[i] = updated;
+            }
+        }
+    }
+
     internal IReadOnlyList<RunActivityView> Read()
     {
         var views = new List<RunActivityView>();
@@ -167,8 +180,11 @@ internal sealed class RunLogFeed(int capacity)
 // The 运行动态 of every configuration, kept in memory until the GUI exits, and which configuration each Run of this
 // process belongs to. A Run's binding outlives its persisted claim, so its late Worker logs and closing entries still
 // find their configuration; only deleting the configuration drops it. Used on the GUI dispatcher only.
-internal sealed class RunActivity(int capacity)
+internal sealed class RunActivity(int capacity, TimeProvider? clock = null)
 {
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private DateTime _displayDate = (clock ?? TimeProvider.System).GetLocalNow().Date;
+
     private sealed class Binding(Guid configurationId, RunLogHeader heading)
     {
         internal Guid ConfigurationId { get; } = configurationId;
@@ -181,13 +197,21 @@ internal sealed class RunActivity(int capacity)
     internal RunLogFeed FeedFor(Guid configurationId)
     {
         if (!_feeds.TryGetValue(configurationId, out var feed)) {
-            feed = new RunLogFeed(capacity);
+            feed = new RunLogFeed(capacity, _clock);
             _feeds.Add(configurationId, feed);
         }
         return feed;
     }
 
     internal bool Knows(Guid runId) => _runs.ContainsKey(runId);
+
+    internal void RefreshDates()
+    {
+        var today = _clock.GetLocalNow().Date;
+        if (today == _displayDate) return;
+        _displayDate = today;
+        foreach (var feed in _feeds.Values) feed.RefreshDates();
+    }
 
     internal Guid? ConfigurationOf(Guid runId) => _runs.GetValueOrDefault(runId)?.ConfigurationId;
 

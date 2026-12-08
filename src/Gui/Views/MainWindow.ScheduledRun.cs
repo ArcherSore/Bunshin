@@ -225,7 +225,7 @@ public partial class MainWindow
             return new(ScheduledRunDisposition.Busy, Reason: beforeReplacement);
         var changed = await ChangeOverAsync(project!, configurationId, name, attempt!, admission.HadSession,
             exitGeneration, policyTime is null ? $"启动「{name}」" : $"启动「{name}」（{policyTime}）",
-            keepEnvironment: false);
+            keepEnvironment: false, trigger: new(RunTriggerKind.Scheduled));
         return changed.Result;
     }
 
@@ -325,7 +325,7 @@ public partial class MainWindow
     // the submitted Run's key through submitting.
     private async Task<ChangeOverResult> ChangeOverAsync(ProjectPlanModule project, Guid configurationId, string name,
         RunStartAttempt attempt, bool hadSession, int exitGeneration, string startLine, bool keepEnvironment,
-        string label = ScheduleLabel, Func<bool>? stopRequested = null, Action<RunKey>? submitting = null)
+        RunTrigger trigger, string label = ScheduleLabel, Func<bool>? stopRequested = null, Action<RunKey>? submitting = null)
     {
         Guid? submitted = null;
         var intent = CreateRunIntent(RunSource.Scheduled, configurationId, name) with {
@@ -364,7 +364,7 @@ public partial class MainWindow
                 var key = new RunKey(worker.WorkerInstanceId, attempt.RunId);
                 submitted = attempt.RunId;
                 submitting?.Invoke(key);
-                submission = SubmitRunAsync(intent, key, attempt);
+                submission = SubmitRunAsync(intent, key, attempt, trigger);
             } finally {
                 _lifecycle.EndPreparation();
             }

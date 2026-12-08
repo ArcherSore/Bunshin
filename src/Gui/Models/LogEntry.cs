@@ -35,13 +35,50 @@ internal static class RunLogStatusText
     };
 }
 
+public enum RunTriggerKind { Manual, Scheduled, Autostart, OnLaunch, Continue }
+
+public sealed record RunGroupMember(string Name, int Position, int Count);
+
+public sealed record RunTrigger(RunTriggerKind Kind, RunGroupMember? Group = null)
+{
+    public override string ToString()
+    {
+        var label = Kind switch {
+            RunTriggerKind.Manual => "手动",
+            RunTriggerKind.Scheduled => "定时",
+            RunTriggerKind.Autostart => "开机自启",
+            RunTriggerKind.OnLaunch => "启动时自动执行",
+            RunTriggerKind.Continue => "继续运行",
+            _ => throw new ArgumentOutOfRangeException(nameof(Kind))
+        };
+        return Group is null ? label : $"配置组「{Group.Name}」第 {Group.Position}/{Group.Count} 项 · {label}";
+    }
+}
+
+internal static class RunDate
+{
+    internal static string Format(DateTimeOffset timestamp, TimeProvider clock)
+    {
+        var local = TimeZoneInfo.ConvertTime(timestamp, clock.LocalTimeZone);
+        return (clock.GetLocalNow().Date - local.Date).Days switch {
+            0 => $"{local:HH:mm}", 1 => $"昨天 {local:HH:mm}", _ => $"{local:MM-dd HH:mm}"
+        };
+    }
+}
+
 // The heading above one Run in a configuration's 运行动态: how it was started, when, and how it ended. Trigger is
 // null for a Run this window did not start, such as one still running when the GUI restarted.
-public sealed record RunLogHeader(Guid RunId, string? Trigger, DateTimeOffset StartedAt)
+public sealed record RunLogHeader(Guid RunId, RunTrigger? Trigger, DateTimeOffset StartedAt)
 {
     public RunLogStatus Status { get; init; } = RunLogStatus.Running;
 
-    public string TimeText => StartedAt.ToString("MM-dd HH:mm");
+    public string TimeText { get; private init; } = RunDate.Format(StartedAt, TimeProvider.System);
+
+    internal RunLogHeader ForClock(TimeProvider clock)
+    {
+        var time = RunDate.Format(StartedAt, clock);
+        return time == TimeText ? this : this with { TimeText = time };
+    }
 
     public string Title => Trigger is null ? TimeText : $"{Trigger} · {TimeText}";
 

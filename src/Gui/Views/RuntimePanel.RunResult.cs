@@ -1,4 +1,5 @@
 using System.Windows;
+using Gui.Models;
 using Gui.Settings;
 
 namespace Gui.Views;
@@ -73,11 +74,7 @@ public partial class RuntimePanel
         if (endedAtUtc is not { } utc) {
             return "";
         }
-        var ended = TimeZoneInfo.ConvertTimeFromUtc(utc, _clock.LocalTimeZone);
-        var daysAgo = (_clock.GetLocalNow().Date - ended.Date).Days;
-        return daysAgo switch {
-            0 => $"{ended:HH:mm}", 1 => $"昨天 {ended:HH:mm}", _ => $"{ended:MM-dd HH:mm}"
-        };
+        return RunDate.Format(new DateTimeOffset(utc, TimeSpan.Zero), _clock);
     }
 
     // About seven rows, fewer in a short panel, so the activity log below 全部任务 stays in view.

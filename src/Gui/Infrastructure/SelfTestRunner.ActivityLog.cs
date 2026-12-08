@@ -12,8 +12,58 @@ internal static partial class SelfTestRunner
     private static string[] ActivityOf(MainWindow window, Guid configurationId) =>
         [.. window.ActivityFor(configurationId).SelectMany(run => run.Entries).Select(entry => entry.Message)];
 
+    private static void VerifyRunActivityTriggers(AppLogger logger, string directory)
+    {
+        void Check(string scenario, string expected, Action<GroupRunFixture> start, LaunchCommand? command = null)
+        {
+            GroupRunFixture? preparing = null;
+            WithGroupRun(logger, Path.Combine(directory, scenario), f => {
+                preparing = f;
+                start(f);
+                var member = AcceptGroupMember(f, 0);
+                RunLogHeader Heading() =>
+                    f.Window.ActivityFor(f.A).Single(run => run.Heading?.RunId == member.Run.RunId).Heading!;
+                var heading = Heading();
+                Require(heading.Title == $"{expected} · 07:59", $"{scenario} 的 Run 标题错误：{heading.Title}");
+                FinishGroupMember(f, member, RunState.Cancelled);
+                PumpUntil(() => Heading().Status == RunLogStatus.Stopped && f.Window.CurrentGroupRun is null,
+                    "运行动态应显示本次 Run 已停止。");
+            }, beforePrepare: _ => {
+                ConnectTestDesktop(preparing!.Session, preparing.SessionId);
+                return Task.CompletedTask;
+            }, clock: new ScheduleTestClock(), launchCommand: command);
+        }
+
+        Check("manual", "手动", f => Click(f.Window, "StartPlanButton"));
+        Check("scheduled", "定时", f => _ = f.Window.TryStartScheduledRunAsync(f.A));
+        Check("scheduled-group", "配置组「日常组」第 1/1 项 · 定时", f => {
+            f.Project.SetParticipatesInGroupRun(f.C, false);
+            _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Scheduled);
+        });
+        WithRuntimeControlWindow(logger, Path.Combine(directory, "continue"), window => {
+            var task = ProjectOf(window).SelectedTaskNames.Single();
+            ObserveRuns(window, ResultRun(RunState.Failed, (task, PlanItemState.Failed, 5)));
+        });
+        Check("continue", "继续运行", f => Click(f.Window, "ContinueRunButton"));
+
+        void Launch(GroupRunFixture f)
+        {
+            ShowConfiguration(f.Window, f.A);
+            var settings = SettingsPageFor(f.Window).Sections.SelectMany(section => section.Items).ToArray();
+            var choice = settings.Single(item => item.Definition.ChoiceKey == "autorun.configuration").Choice!;
+            choice.Selected = choice.Options.Single(option => option.Name == "甲");
+            settings.Single(item => item.Definition.SettingKey == "autorun.onManualLaunch").Toggle!.Value = true;
+            _ = f.Window.AutoRunOnLaunchAsync();
+        }
+        Check("settings", "启动时自动执行", Launch);
+        Check("autostart", "开机自启", Launch, LaunchCommand.Parse(["--autostart"]));
+        Check("quit", "开机自启", Launch, LaunchCommand.Parse(["-q"]));
+    }
+
     private static void VerifyRunActivity(AppLogger logger, string directory)
     {
+        var clock = new ScheduleTestClock();
+        clock.Advance(TimeSpan.FromSeconds(18)); // 11-16 08:00 locally.
         WithGroupRun(logger, directory, f => {
             void Log(GroupMember via, long sequence, GroupMember of, string message) =>
                 Task.Run(() => via.Pipe.WriteAsync(WireEnvelope.Event(ProtocolOperations.LogEntry,
@@ -43,8 +93,8 @@ internal static partial class SelfTestRunner
                 "后一份配置的日志和前一次 Run 的迟到日志都应进入各自配置。");
             PumpUntil(() => RunOf(f.A, a)?.Heading?.Status == RunLogStatus.Succeeded, "A 的 Run 标题应显示已完成。");
             var aRun = RunOf(f.A, a)!;
-            Require(aRun.Heading is { Trigger: "配置组", StatusText: "已完成" } heading
-                && heading.StartedAt != default && aRun.Entries.Select(entry => entry.Message).SequenceEqual(["甲的迟到日志", "甲的日志"])
+            Require(aRun.Heading is { Title: "配置组「日常组」第 1/2 项 · 手动 · 08:00", StatusText: "已完成" }
+                && aRun.Entries.Select(entry => entry.Message).SequenceEqual(["甲的迟到日志", "甲的日志"])
                 && RunOf(f.C, a) is null && RunOf(f.A, c) is null && !ActivityOf(f.Window, f.B).Any(),
                 "运行 C 后 A 仍保留自己的 Run，标题写明触发方式、开始时间和结果，两份配置互不混入。");
 
@@ -67,10 +117,18 @@ internal static partial class SelfTestRunner
 
             // Renaming or leaving the group keeps the entries; a copy starts empty; deleting drops them.
             var kept = ActivityOf(f.Window, f.C);
+            ProjectOf(f.Window).RenameConfigurationGroup(f.Group, "新组名");
             Require(f.Window.TaskPlanEditor.RenameConfiguration(f.C, "丙改", unattended: true), "应能改名丙。");
             ProjectOf(f.Window).MoveConfigurationToGroup(f.C, null);
             ShowConfiguration(f.Window, f.C);
             Require(ActivityOf(f.Window, f.C).SequenceEqual(kept), "改名、移出组不影响已有运行动态。");
+            const string memberTitle = "配置组「日常组」第 2/2 项 · 手动 · ";
+            string ShownTitle() => f.Window.LogLines.OfType<RunLogHeader>().Single().Title;
+            Require(ShownTitle() == memberTitle + "08:00", "第二项应保留提交时的组名和组内序号。");
+            clock.Advance(TimeSpan.FromHours(16));
+            PumpUntil(() => ShownTitle() == memberTitle + "昨天 08:00", "面板保持打开跨午夜后，Run 标题应显示昨天。");
+            clock.Advance(TimeSpan.FromDays(1));
+            PumpUntil(() => ShownTitle() == memberTitle + "11-16 08:00", "再过一天，Run 标题应显示月日。");
             var before = ProjectOf(f.Window).Configurations.Select(configuration => configuration.Id).ToHashSet();
             Require(f.Window.TaskPlanEditor.DuplicateConfiguration(f.C), "应能复制丙。");
             var copy = ProjectOf(f.Window).Configurations.Single(configuration => !before.Contains(configuration.Id)).Id;
@@ -92,8 +150,9 @@ internal static partial class SelfTestRunner
             Require(f.Window.ActivityFor(f.C).Count == 0, "清空后 C 的运行动态应为空。");
             Log(c, 5, c, "清空后的迟到日志");
             PumpUntil(() => f.Window.ActivityFor(f.C) is [{ Heading: { Status: RunLogStatus.Succeeded } ended,
-                Entries: [{ Message: "清空后的迟到日志" }] }] && ended.RunId == c.Run.RunId,
+                Entries: [{ Message: "清空后的迟到日志" }] }] && ended.RunId == c.Run.RunId
+                && ended.Title == memberTitle + "11-16 08:00",
                 "清空已结束的 Run 后，迟到日志应回到它的标题下，标题保留结果。");
-        });
+        }, clock: clock, scheduleTimer: new() { Interval = TimeSpan.FromMilliseconds(20) });
     }
 }

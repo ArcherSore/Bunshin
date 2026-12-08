@@ -132,8 +132,10 @@ public partial class MainWindow
             return;
         }
         _logger.Info($"自动执行：开始任务{AppLogger.Field("configuration", intent.ConfigurationName)}");
+        var trigger = _launchCommand.AutoStart || _launchCommand.QuitAfterRun
+            ? RunTriggerKind.Autostart : RunTriggerKind.OnLaunch;
         await RunWindowOperationAsync(operation,
-            () => StartPlanAsync(intent, attempt, prepareProject: prepare ? project : null), unattended: true);
+            () => StartPlanAsync(intent, trigger, attempt, prepareProject: prepare ? project : null), unattended: true);
     }
 
     // Loaded starts everything and needs a shown window, so the window is shown and hidden before it is ever drawn,

@@ -158,7 +158,8 @@ internal static partial class SelfTestRunner
             FinishGroupMember(f, AcceptGroupMember(f, 1), RunState.Succeeded);
             PumpUntil(() => f.Window.CurrentGroupRun is null, "被拒绝的成员后整组应继续到结束。");
             Require(f.Activity(f.A).Any(line => line.Contains("未能启动")) && !f.Activity(f.C).Any(line => line.Contains("未能启动"))
-                && f.Window.ActivityFor(f.A) is [{ Heading: { Trigger: "配置组", Status: RunLogStatus.Failed } }, ..]
+                && f.Window.ActivityFor(f.A) is [{ Heading: { Status: RunLogStatus.Failed } header }, ..]
+                && header.Title == $"配置组「日常组」第 1/2 项 · 手动 · {header.TimeText}"
                 && f.Notices.Where(n => n.Contains("未能启动")).All(n => n.StartsWith("配置组任务未能启动")),
                 "手动整组成员的启动失败应记入该成员被拒绝的 Run，标题标注「配置组」并显示失败，提醒不写「定时」。");
         });
@@ -628,7 +629,8 @@ internal static partial class SelfTestRunner
     // 甲, 乙 and 丙 form the group 日常组 in that order; 乙 does not take part. The window runs a real coordinator
     // whose Workers this process stands in for, one per preparation.
     private static void WithGroupRun(AppLogger logger, string directory, Action<GroupRunFixture> verify,
-        Func<string, Task>? beforePrepare = null, ScheduleTestClock? clock = null, bool force = false)
+        Func<string, Task>? beforePrepare = null, ScheduleTestClock? clock = null, bool force = false,
+        System.Windows.Threading.DispatcherTimer? scheduleTimer = null, LaunchCommand? launchCommand = null)
     {
         if (force) CreateIdleSettings(CreateProjectFixture(directory), logger).ForceScheduledStart.Value = true;
         using var process = Process.GetCurrentProcess();
@@ -687,6 +689,7 @@ internal static partial class SelfTestRunner
                 window.NotificationRequested += (_, n) => fixture.Notices.Add(n.Title + " / " + n.Message);
                 verify(fixture);
             }, session: session, coordinator: coordinator, environment: environment, scheduleClock: clock,
+                scheduleTimer: scheduleTimer, launchCommand: launchCommand,
                 prepareEnvironment: async (project, options, _) => {
                     timeout.CancelAfter(TimeSpan.FromSeconds(60));
                     prepared.Add(PreparingConfiguration(project).Id);

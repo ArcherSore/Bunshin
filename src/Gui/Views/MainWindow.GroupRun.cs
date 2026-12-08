@@ -123,9 +123,11 @@ public partial class MainWindow
             } else {
                 name = ConfigurationName(id) ?? name;
                 var progress = $"{state.Index + 1}/{state.Members.Length}";
+                var trigger = new RunTrigger(state.Mode == GroupRunMode.Manual ? RunTriggerKind.Manual : RunTriggerKind.Scheduled,
+                    new(state.Name, state.Index + 1, state.Members.Length));
                 var changed = await ChangeOverAsync(project!, id, name, attempt!, hadSession, exitGeneration,
                     $"启动「{name}」（{(policyTime is null ? progress : $"{policyTime}，{progress}")}）",
-                    keepEnvironment: state.Mode == GroupRunMode.Manual || !last, label,
+                    keepEnvironment: state.Mode == GroupRunMode.Manual || !last, trigger, label,
                     stopRequested: () => !Owns(runId, out _),
                     // The stop check just before leaves the group owned here.
                     submitting: key => _lifecycle.SetGroup(_lifecycle.Orchestration.Group! with { Member = key }));
