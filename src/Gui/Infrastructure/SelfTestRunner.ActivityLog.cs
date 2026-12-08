@@ -165,7 +165,7 @@ internal static partial class SelfTestRunner
                 }
                 PumpUntil(() => coordinator.Snapshot.Observation == WorkerObservation.IpcDisconnected,
                     "应先观察到 IPC 断开。");
-                PumpOnboarding();
+                PumpUntil(() => window.RuntimeSidebar.RecoveryTitleText.Text == "Worker 失联", "界面应显示 Worker 失联。");
                 Require(window.ActivityFor(owner) is [{ Heading.Status: RunLogStatus.Running }],
                     "仅断开 IPC 时标题应等待重连。");
                 listed = false;
@@ -261,10 +261,6 @@ internal static partial class SelfTestRunner
             Require(ProjectOf(f.Window).Configurations.All(configuration => configuration.Id != f.A)
                 && f.Window.ActivityFor(f.A).Count == 0, "删除配置时应丢弃它的运行动态。");
             Log(c, 4, a, "删除后的迟到日志");
-            PumpOnboarding(200);
-            Require(f.Window.ActivityFor(f.A).Count == 0 && ProjectOf(f.Window).Configurations.All(configuration =>
-                    !ActivityOf(f.Window, configuration.Id).Contains("删除后的迟到日志")),
-                "已删除配置的 Run 的日志不应进入任何运行动态。");
 
             // A late log of a Run that has ended and was cleared reopens it under its heading, result kept.
             PumpUntil(() => RunOf(f.C, c)?.Heading?.Status == RunLogStatus.Succeeded, "C 的 Run 标题应显示已完成。");
@@ -276,6 +272,10 @@ internal static partial class SelfTestRunner
                 Entries: [{ Message: "清空后的迟到日志" }] }] && ended.RunId == c.Run.RunId
                 && ended.Title == memberTitle + "11-16 08:00",
                 "清空已结束的 Run 后，迟到日志应回到它的标题下，标题保留结果。");
+            // Sequence 5 arrived on the same pipe after sequence 4, so the deleted configuration's late log was handled.
+            Require(f.Window.ActivityFor(f.A).Count == 0 && ProjectOf(f.Window).Configurations.All(configuration =>
+                    !ActivityOf(f.Window, configuration.Id).Contains("删除后的迟到日志")),
+                "已删除配置的 Run 的日志不应进入任何运行动态。");
         }, clock: clock, scheduleTimer: new() { Interval = TimeSpan.FromMilliseconds(20) });
     }
 }
