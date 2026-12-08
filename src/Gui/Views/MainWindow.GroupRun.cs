@@ -24,35 +24,36 @@ public partial class MainWindow
     // Called on the GUI dispatcher. Returns once the first member is submitted or the group could not start, as
     // TryStartScheduledRunAsync does; the remaining members follow. A busy environment is reported, not queued; a
     // forced scheduled start counts down before it replaces what runs.
-    internal async Task<ScheduledRunResult> TryStartGroupRunAsync(Guid groupId, GroupRunMode mode,
-        string? policyTime = null)
+    internal async Task<ScheduledRunResult> TryStartGroupRunAsync(Guid groupId, GroupRunMode mode)
     {
         var project = _projectPlan!;
         var group = project.ConfigurationGroups.Single(g => g.Id == groupId);
         ImmutableArray<Guid> members = [.. group.RunMembers(project.Configurations)];
         var scheduled = mode == GroupRunMode.Scheduled;
         if (members.IsEmpty) {
-            if (scheduled) ReportScheduledSkip(group.Name, NoRunMembersReason);
+            if (scheduled) ReportScheduledSkip(group.Id, group.Name, NoRunMembersReason);
             return new(ScheduledRunDisposition.Invalid, Reason: NoRunMembersReason);
         }
         var start = new GroupRunState(Guid.NewGuid(), groupId, group.Name, mode, members, 0);
         var force = scheduled && _settings.ForceScheduledStart.Value;
         return await TryStartScheduledAsync(() => start.Name, force,
-            scheduled ? ReportScheduledSkip : (_, reason) =>
-                AddActivityEntry(new(_scheduleClock.GetLocalNow(), LogLevel.Info, $"跳过运行整组：{reason}")),
-            _ => ValidateGroupMembers(members),
+            (name, reason) => ReportScheduledSkip(groupId, name, reason, scheduled ? RunTriggerKind.Scheduled : RunTriggerKind.Manual),
+            _ => ValidateGroupMembers(start),
             (_, countdownElapsed, previous, exitGeneration) =>
-                StartGroupInGateAsync(start, previous, exitGeneration, policyTime, force, countdownElapsed));
+                StartGroupInGateAsync(start, previous, exitGeneration, force, countdownElapsed));
     }
 
     // Replacing what runs is destructive, so a group none of whose members can run reports each of them, returns the
     // last one's refusal and stays out. Null when some member can run.
-    private ScheduledRunResult? ValidateGroupMembers(ImmutableArray<Guid> members)
+    private ScheduledRunResult? ValidateGroupMembers(GroupRunState state)
     {
+        var members = state.Members;
         if (members.Any(id => ScheduleInvalidReason(id) is null)) return null;
         ScheduledRunResult? refusal = null;
-        foreach (var id in members) {
-            refusal = ValidateScheduledStart(_projectPlan, id, ConfigurationName(id) ?? id.ToString(), out _);
+        for (var i = 0; i < members.Length; i++) {
+            var id = members[i];
+            refusal = ValidateScheduledStart(_projectPlan, id, ConfigurationName(id) ?? id.ToString(), out _,
+                trigger: MemberTrigger(state, i));
         }
         return refusal;
     }
@@ -83,16 +84,16 @@ public partial class MainWindow
     }
 
     private async Task<ScheduledRunResult> StartGroupInGateAsync(GroupRunState start, ScheduledSettlement? previous,
-        int exitGeneration, string? policyTime, bool force, bool countdownElapsed)
+        int exitGeneration, bool force, bool countdownElapsed)
     {
-        var admission = await AdmitInGateAsync(start.Name, force, previous, exitGeneration,
+        var admission = await AdmitInGateAsync(start.Name, [start.GroupId], force, previous, exitGeneration,
             () => (null, start.Name));
         if (admission.Refused is { } refused) return refused;
         if (force && ForcedReplacement(admission, countdownElapsed) is { } notYet) return notYet;
         _lifecycle.SetGroup(start);
         // Once admitted, the group owns the opportunity whatever becomes of its members.
         var first = await DriveGroupAsync(start.RunId, null,
-            () => RunMembersInGateAsync(start.RunId, exitGeneration, admission.HadSession, policyTime));
+            () => RunMembersInGateAsync(start.RunId, exitGeneration, admission.HadSession, countdownElapsed ? start.Name : null));
         return new(ScheduledRunDisposition.Admitted, first.RunId, first.Reason);
     }
 
@@ -106,11 +107,16 @@ public partial class MainWindow
         }
     }
 
+    private static RunTrigger MemberTrigger(GroupRunState state, int index) =>
+        new(state.Mode == GroupRunMode.Manual ? RunTriggerKind.Manual : RunTriggerKind.Scheduled,
+            new(state.Name, index + 1, state.Members.Length));
+
     // Holds the gate from one member to the next until a member is submitted; an invalid member or a failed
     // preparation moves straight on to the next one.
     private async Task<ScheduledRunResult> RunMembersInGateAsync(Guid runId, int exitGeneration, bool hadSession,
-        string? policyTime = null)
+        string? forcedBy = null)
     {
+        string? forcedEntry = null;
         var result = new ScheduledRunResult(ScheduledRunDisposition.Busy, Reason: GroupStoppedReason);
         while (Owns(runId, out var state)) {
             var id = state.Members[state.Index];
@@ -118,17 +124,19 @@ public partial class MainWindow
             var name = ConfigurationName(id) ?? id.ToString();
             var project = _projectPlan;
             var last = state.Index == state.Members.Length - 1;
-            if (ValidateScheduledStart(project, id, name, out var attempt, label) is { } invalid) {
+            var trigger = MemberTrigger(state, state.Index);
+            if (ValidateScheduledStart(project, id, name, out var attempt, label, trigger) is { } invalid) {
                 result = invalid;
             } else {
                 name = ConfigurationName(id) ?? name;
-                var progress = $"{state.Index + 1}/{state.Members.Length}";
-                var changed = await ChangeOverAsync(project!, id, name, attempt!, hadSession, exitGeneration,
-                    $"启动「{name}」（{(policyTime is null ? progress : $"{policyTime}，{progress}")}）",
-                    keepEnvironment: state.Mode == GroupRunMode.Manual || !last, label,
+                var changed = await ChangeOverAsync(project!, id, name, attempt!, hadSession, exitGeneration, startLine: null,
+                    keepEnvironment: state.Mode == GroupRunMode.Manual || !last, trigger, label,
                     stopRequested: () => !Owns(runId, out _),
                     // The stop check just before leaves the group owned here.
-                    submitting: key => _lifecycle.SetGroup(_lifecycle.Orchestration.Group! with { Member = key }));
+                    submitting: key => _lifecycle.SetGroup(_lifecycle.Orchestration.Group! with { Member = key }),
+                    forcedBy: forcedBy, forcedEntry: forcedEntry);
+                forcedEntry = changed.ForcedEntry;
+                forcedBy = null;
                 result = changed.Result;
                 if (result.RunId.HasValue) {
                     if (Owns(runId, out var current)) _ = FollowGroupMemberAsync(runId, current.Member!.Value, exitGeneration);
@@ -140,7 +148,6 @@ public partial class MainWindow
                     break;
                 }
             }
-            policyTime = null;
             hadSession = _sessionManager.HasChildSession;
             if (!Owns(runId, out var now)) break;
             if (last) {
@@ -154,8 +161,10 @@ public partial class MainWindow
 
     private Task FollowGroupMemberAsync(Guid runId, RunKey key, int exitGeneration) =>
         DriveGroupAsync(runId, key, async () => {
-            var settled = await SettledAsync(key);
+            var settled = await WaitForGroupMemberAsync(key);
             if (!Owns(runId, out var state)) return true;
+            if (settled is { Admitted: true } or { TerminalState: not null })
+                state = state with { LastExecutedMember = key };
             if (settled?.TerminalState == RunState.Cancelled) {
                 EndGroupRun(state, "已停止");
                 return true;
@@ -189,13 +198,13 @@ public partial class MainWindow
 
     // Completes once the Run has settled, or once its faulted Worker leaves the result unconfirmed: the reducer
     // reports that as "任务未能确认结束" and no later evidence settles it.
-    private Task<TrackedRun?> SettledAsync(RunKey key)
+    private Task<TrackedRun?> WaitForGroupMemberAsync(RunKey key, bool untilAdmitted = false)
     {
         var settled = new TaskCompletionSource<TrackedRun?>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Check()
         {
             var run = _lifecycle.Orchestration.Lifecycle.Runs.GetValueOrDefault(key);
-            if (run is { Settled: false, SeenFaulted: false }) return;
+            if (run is { Settled: false, SeenFaulted: false } && !(untilAdmitted && run.Admitted)) return;
             _lifecycle.Changed -= Check;
             settled.SetResult(run);
         }
@@ -216,9 +225,20 @@ public partial class MainWindow
         return state?.RunId == runId;
     }
 
+    // During preparation Member still identifies the previous submission.
     private void EndGroupRun(GroupRunState state, string outcome)
     {
         _lifecycle.SetGroup(null);
-        AddScheduleActivity($"整组「{state.Name}」{outcome}", label: GroupLabel(state.Mode));
+        var message = $"整组「{state.Name}」{outcome}";
+        _logger.Info(message);
+        if (state.Member is { } member) _ = WriteOutcomeAsync(member);
+
+        async Task WriteOutcomeAsync(RunKey submitted)
+        {
+            // Stop can arrive between sending run.start and receiving its acceptance or rejection.
+            var run = await WaitForGroupMemberAsync(submitted, untilAdmitted: true);
+            var last = run is { Admitted: true } or { TerminalState: not null } ? submitted : state.LastExecutedMember;
+            if (last is { } actual) AddRunActivity(actual.RunId, message);
+        }
     }
 }

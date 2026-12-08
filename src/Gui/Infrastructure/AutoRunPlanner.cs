@@ -12,7 +12,8 @@ internal sealed record AutoRunTarget(Guid Id, string Name)
 
 // SkipReason is set when the launch asked for an auto-run that cannot happen; it is for the log. Notice is set when
 // the command line asked for it, so nobody is watching and the user is told too; the other skips are normal.
-internal sealed record AutoRunDecision(Guid? ConfigurationId, string? SkipReason = null, string? Notice = null);
+internal sealed record AutoRunDecision(Guid? ConfigurationId, string? SkipReason = null, string? Notice = null,
+    Guid? SkippedConfigurationId = null);
 
 // Decides, for one launch, whether to start a Task Configuration by itself and which one.
 internal static class AutoRunPlanner
@@ -42,8 +43,8 @@ internal static class AutoRunPlanner
         if (target is not null) {
             var reason = endUnconfirmed ? "运行环境状态未知" : "运行环境未就绪或正被占用";
             return canStart ? new AutoRunDecision(target.Id)
-                : Skip($"配置“{target.Name}”当前不能准备或开始任务，{reason}",
-                    command.AutoStart ? $"运行环境暂时无法开始任务，未执行“{target.Name}”。" : null);
+                : new AutoRunDecision(null, $"配置“{target.Name}”当前不能准备或开始任务，{reason}",
+                    command.AutoStart ? $"运行环境暂时无法开始任务，未执行“{target.Name}”。" : null, target.Id);
         }
         return byInstance
             ? Skip($"--instance \"{command.Instance}\" 没有匹配到唯一的配置",

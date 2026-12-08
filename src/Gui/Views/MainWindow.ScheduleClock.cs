@@ -21,8 +21,10 @@ public partial class MainWindow
             return;
         }
         _scheduleTimer.Tick += (_, _) => _ = CheckScheduledRunsAsync();
-        // A result left on screen past midnight ended yesterday.
-        _scheduleTimer.Tick += (_, _) => RuntimeSidebar.UpdateRunTiming();
+        _scheduleTimer.Tick += (_, _) => {
+            RuntimeSidebar.UpdateRunTiming();
+            _activity.RefreshDates();
+        };
         _scheduleTimer.Start();
         _ = Dispatcher.InvokeAsync(CheckScheduledRunsAsync);
     }
@@ -64,12 +66,13 @@ public partial class MainWindow
             claimed = ClaimScheduleOpportunities(minute, due.Select(c => c.Id));
         } catch (IOException exception) when ((exception.HResult & 0xffff) == 32) { // ERROR_SHARING_VIOLATION
             foreach (var target in due) {
-                ReportScheduledSkip(target.Name, "定时执行记录正被占用");
+                ReportScheduledSkip(target.Id, target.Name, "定时执行记录正被占用");
             }
             return;
         } catch (Exception exception) {
             var names = string.Join("、", due.Select(c => c.Name));
-            ReportScheduledStartFailure(names, "无法保存定时执行记录", exception);
+            ReportScheduledStartFailure(due.Select(c => c.Id), names, "无法保存定时执行记录",
+                exception);
             return;
         }
         var ownsSelection = !_selectingMinute.HasValue;
@@ -85,14 +88,14 @@ public partial class MainWindow
                     skip = "当前时间已离开本次定时的分钟";
                 }
                 if (skip is not null) {
-                    ReportScheduledSkip(target.Name, skip);
+                    ReportScheduledSkip(target.Id, target.Name, skip);
                     continue;
                 }
                 try {
                     var policyTime = $"{target.Policy!.Name} {minute:HH:mm}";
                     _selectionCandidate = target.Name;
                     var result = target.IsGroup
-                        ? await TryStartGroupRunAsync(target.Id, GroupRunMode.Scheduled, policyTime)
+                        ? await TryStartGroupRunAsync(target.Id, GroupRunMode.Scheduled)
                         : await TryStartScheduledRunAsync(target.Id, policyTime);
                     if (result.Disposition == ScheduledRunDisposition.Admitted && _lastCheckedMinute == minute) {
                         _minuteWinner = target.Name;
@@ -104,7 +107,7 @@ public partial class MainWindow
                         _ => null
                     };
                 } catch (Exception exception) {
-                    ReportScheduledStartFailure(target.Name, "运行环境状态未知", exception);
+                    ReportScheduledStartFailure([target.Id], target.Name, "运行环境状态未知", exception);
                     skip = $"「{target.Name}」的启动结果未确认";
                 }
             }

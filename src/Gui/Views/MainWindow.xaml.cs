@@ -53,7 +53,10 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
     private readonly RunPresentation _presentation;
     private Guid? _closingId;
     private ScrollViewer? _homeLogScrollViewer;
-    private readonly RunLogFeed _runLog;
+    private readonly RunActivity _activity;
+    // The configuration whose 运行动态 LogLines shows.
+    private Guid? _shownActivityId;
+    private (WorkerSnapshot?, RunLifecycleState)? _observedActivity;
     private bool _allowClose;
     private bool _environmentPreparationFailed;
     private bool _exitInProgress;
@@ -80,10 +83,11 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         _quitAfterRun = quitAfterRun;
         _presentation = presentation ?? new();
         _scheduleClock = scheduleClock ?? TimeProvider.System;
+        _activity = new(MaximumGuiLogEntries, _scheduleClock);
         _slowDownload = new(_scheduleClock, UpdateUpdaterControls);
         _scheduleTimer = scheduleTimer ?? new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         InitializeComponent();
-        _runLog = new RunLogFeed(LogLines, MaximumGuiLogEntries);
+        LogLines = [];
         DataContext = this;
         _logger = logger;
         _applicationDirectory = applicationDirectory ?? AppContext.BaseDirectory;
@@ -116,8 +120,12 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         TaskPlanEditor.ConfigurationsRendered += (_, project) => {
             _settings.UpdateAutoRunConfigurations(AutoRunTarget.Of(project), !project.ConfigurationsUnreadable);
             RefreshShellTitles();
+            ShowActiveActivity();
         };
-        TaskPlanEditor.ConfigurationDeleted += (_, id) => _runRecords.Forget(id);
+        TaskPlanEditor.ConfigurationDeleted += (_, id) => {
+            _runRecords.Forget(id);
+            _activity.Forget(id);
+        };
         TaskPlanEditor.StartRequested += StartPlanButton_Click;
         TaskPlanEditor.StopRequested += StopRunButton_Click;
         _savedRuntimeSidebarWidth = _preferredRuntimeSidebarWidth = LoadSidebarWidth(RuntimeSidebarWidthFile, "运行面板");
@@ -140,7 +148,15 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             RefreshRuntimeControls();
         };
         _lifecycle.ScheduledCompleted += terminal => ScheduledRunCompleted?.Invoke(this, terminal);
-        _lifecycle.ScheduledCleanupCompleted += () => AddScheduleActivity("全部完成，已关闭桌面分身");
+        _lifecycle.ScheduledCleanupCompleted += key => AddRunActivity(key.RunId, "全部完成，已关闭桌面分身");
+        // The same results the start and result notices report; Changed follows and shows them.
+        _lifecycle.Concluded += (runId, conclusion) => {
+            if (conclusion is StartConclusion.NotStarted or StartConclusion.StartUnknown) {
+                SetActivityResult(runId, conclusion == StartConclusion.NotStarted
+                    ? RunLogStatus.Failed : RunLogStatus.StartUnknown);
+            }
+        };
+        _lifecycle.RunEndUnconfirmed += key => SetActivityResult(key.RunId, RunLogStatus.Unconfirmed);
         _lifecycle.CleanupPending += EndScheduledRunAsync;
         _lifecycle.Changed += () => Sidebar.ConfigurationList.ShowGroupRun(_lifecycle.Orchestration.Group);
         _environment.ManualEndAccepted += AbortGroupRunForManualEnd;
@@ -159,7 +175,6 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         _environment.StateChanged += OnEnvironmentStateChanged;
         _workerCoordinator.LogReceived += OnWorkerLogReceived;
         _workerSnapshot = workerCoordinator.Snapshot;
-        _runLog.Observe(_workerSnapshot.WorkerSnapshot);
         Loaded += MainWindow_Loaded;
         Closing += MainWindow_Closing;
         PreviewKeyDown += MainWindow_PreviewKeyDown;
@@ -176,8 +191,20 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         RefreshRuntimeControls();
     }
 
-    // Run logs newest first, each stretch from one Plan Item headed by its RunLogGroup.
-    public ObservableCollection<object> LogLines { get; } = [];
+    // The active configuration's 运行动态, newest first: each Run under its RunLogHeader, each stretch from one Plan
+    // Item under its RunLogGroup.
+    public static readonly DependencyProperty LogLinesProperty = DependencyProperty.Register(
+        nameof(LogLines), typeof(ObservableCollection<object>), typeof(MainWindow),
+        new PropertyMetadata(null));
+
+    public ObservableCollection<object> LogLines
+    {
+        get => (ObservableCollection<object>)GetValue(LogLinesProperty);
+        private set => SetValue(LogLinesProperty, value);
+    }
+
+    // The test entry: a configuration's 运行动态, newest Run first.
+    internal IReadOnlyList<RunActivityView> ActivityFor(Guid configurationId) => _activity.Read(configurationId);
 
     internal event EventHandler? HiddenToTray;
 
@@ -480,7 +507,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             return;
         }
         await RunOperationAsync(PendingOperation.PreparingEnvironment,
-            () => PrepareCurrentEnvironmentAsync(startRun, showDesktop, tail: tail), unattended, startsRun: startRun);
+            () => PrepareCurrentEnvironmentAsync(startRun, showDesktop, tail: tail), unattended, startTrigger: startRun ? (tail is null ? RunTriggerKind.Manual : RunTriggerKind.Continue) : null);
     }
 
     private async Task PrepareCurrentEnvironmentAsync(bool startRun, bool showDesktop = false,
@@ -490,7 +517,8 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         if (startRun) {
             var intent = CreateRunIntent(RunSource.Manual, project.ActiveConfigurationId, ActiveConfigurationName,
                 PendingOperation.PreparingEnvironment);
-            await StartPlanAsync(intent, tail: tail, prepareProject: project);
+            await StartPlanAsync(intent, tail is null ? RunTriggerKind.Manual : RunTriggerKind.Continue,
+                tail: tail, prepareProject: project);
         } else {
             await PrepareProjectEnvironmentAsync(project, showDesktop);
         }
@@ -567,13 +595,14 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             LogIgnoredAction();
             return;
         }
+        var trigger = continueRun ? RunTriggerKind.Continue : RunTriggerKind.Manual;
         await RunOperationAsync(PendingOperation.StartingRun, () => StartPlanAsync(
             CreateRunIntent(RunSource.Manual, RequireProject().ActiveConfigurationId, ActiveConfigurationName),
-            tail: tail), startsRun: true);
+            trigger, tail: tail), startTrigger: trigger);
     }
 
     // The gate owns preparation until SubmitPlan registers the Run. Its Worker reply can arrive later.
-    private async Task StartPlanAsync(RunIntent intent, RunStartAttempt? attempt = null,
+    private async Task StartPlanAsync(RunIntent intent, RunTriggerKind trigger, RunStartAttempt? attempt = null,
         IReadOnlyList<(PlanItemKind Kind, string Name)>? tail = null, ProjectPlanModule? prepareProject = null)
     {
         Task submission;
@@ -583,14 +612,14 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
                 await PrepareProjectEnvironmentAsync(prepareProject, showDesktop: false);
                 if (_exitInProgress || _environment.Closing || !await WaitForRunStartAsync()) return;
             }
-            submission = SubmitPlan(intent, attempt, tail);
+            submission = SubmitPlan(intent, trigger, attempt, tail);
         } finally {
             _lifecycle.EndPreparation();
         }
         await submission;
     }
 
-    private Task SubmitPlan(RunIntent intent, RunStartAttempt? attempt,
+    private Task SubmitPlan(RunIntent intent, RunTriggerKind trigger, RunStartAttempt? attempt,
         IReadOnlyList<(PlanItemKind Kind, string Name)>? tail)
     {
         // The operation may wait behind another one, so the session is checked again when it runs.
@@ -610,7 +639,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         var worker = view.WorkerSnapshot ?? throw new InvalidOperationException("Worker 快照已失效。");
         if (orchestration.PendingStart(view) != null || _exitInProgress || _environment.Closing) return Task.CompletedTask;
         if (_environment.ManualEndPending) {
-            if (intent.Source == RunSource.Manual) ReportSkippedOperation(PendingOperation.StartingRun, ManualEndReason);
+            ReportSkippedOperation(PendingOperation.StartingRun, ManualEndReason, intent.Input.ConfigurationId, trigger);
             return Task.CompletedTask;
         }
 
@@ -624,7 +653,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         }
         var key = new RunKey(worker.WorkerInstanceId, attempt.RunId);
         _lastStartKey = tail is null ? key : null;
-        return SubmitRunAsync(intent, key, attempt);
+        return SubmitRunAsync(intent, key, attempt, new(trigger));
     }
 
     private RunIntent CreateRunIntent(RunSource source, Guid configurationId, string name,
@@ -633,12 +662,16 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             new(configurationId, _projectVersion, _editVersion), name,
             QuitAfterRun: source == RunSource.Launch && _launchCommand.QuitAfterRun);
 
-    private Task SubmitRunAsync(RunIntent intent, RunKey key, RunStartAttempt attempt)
+    private Task SubmitRunAsync(RunIntent intent, RunKey key, RunStartAttempt attempt, RunTrigger trigger,
+        string? firstEntry = null)
     {
         RunResultLog.WritePlan(_logger, attempt, intent.ConfigurationName);
         _telemetry.Register(attempt.RedactionValues);
         // Claimed before the request leaves, so any evidence of this Run already knows its configuration.
-        _runRecords.Claim(key.RunId, intent.Input.ConfigurationId);
+        var startedAt = _scheduleClock.GetLocalNow();
+        _runRecords.Claim(key.RunId, intent.Input.ConfigurationId, trigger, startedAt);
+        _activity.Open(intent.Input.ConfigurationId, new RunLogHeader(key.RunId, trigger, startedAt));
+        if (firstEntry != null) AddRunActivity(key.RunId, firstEntry);
         return _lifecycle.SubmitAsync(intent, key, attempt);
     }
 
@@ -759,11 +792,16 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
 
     private const string ManualEndReason = "用户正在结束桌面分身";
 
-    private void ReportSkippedOperation(PendingOperation operation, string reason) =>
-        AddActivityEntry(new(_scheduleClock.GetLocalNow(), LogLevel.Info, $"跳过{OperationLabel(operation)}：{reason}"));
+    private void ReportSkippedOperation(PendingOperation operation, string reason, Guid? configurationId,
+        RunTriggerKind? trigger)
+    {
+        _logger.Info($"跳过{OperationLabel(operation)}：{reason}");
+        if (configurationId is { } id && trigger is { } kind) RecordSkippedRun(id, new(kind), reason);
+    }
 
     // An unattended operation (started by the launch itself) reports its failure without a dialog nobody can answer.
-    private async Task RunOperationAsync(PendingOperation pending, Func<Task> operation, bool unattended = false, bool startsRun = false,
+    private async Task RunOperationAsync(PendingOperation pending, Func<Task> operation, bool unattended = false,
+        RunTriggerKind? startTrigger = null,
         [CallerMemberName] string caller = "")
     {
         if (OperationOrExitInProgress) {
@@ -771,23 +809,24 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             return;
         }
 
+        var target = startTrigger.HasValue ? _projectPlan?.ActiveConfigurationId : null;
         async Task RunInGateAsync()
         {
-            if (startsRun || pending == PendingOperation.PreparingEnvironment) {
+            if (startTrigger.HasValue || pending == PendingOperation.PreparingEnvironment) {
                 var view = _lifecycle.ReadOrchestration();
                 if (view.PendingQuitReason != null || view.ManualErrorPending) return;
                 if (_environment.EndUnconfirmed) {
-                    ReportSkippedOperation(pending, "运行环境状态未知");
+                    ReportSkippedOperation(pending, "运行环境状态未知", target, startTrigger);
                     return;
                 }
             }
             await operation();
         }
         await RunWindowOperationAsync(pending, async () => {
-            if (!startsRun) await _environment.RunExclusiveAsync(RunInGateAsync);
+            if (!startTrigger.HasValue) await _environment.RunExclusiveAsync(RunInGateAsync);
             else if (StartsYield || !await _environment.TryRunExclusiveAsync(RunInGateAsync)) {
-                if (_environment.ManualEndPending) ReportSkippedOperation(pending, ManualEndReason);
-                else if (StartsYield) ReportSkippedOperation(pending, "正在运行其他任务");
+                if (_environment.ManualEndPending) ReportSkippedOperation(pending, ManualEndReason, target, startTrigger);
+                else if (StartsYield) ReportSkippedOperation(pending, "正在运行其他任务", target, startTrigger);
                 else LogIgnoredAction(caller);
             }
         }, unattended);
@@ -940,6 +979,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             ParseWorkerLogLevel(entry.Level), $"#{entry.Sequence} [{entry.Source}] {entry.Message}",
             new DateTimeOffset(DateTime.SpecifyKind(entry.TimestampUtc, DateTimeKind.Utc)));
 
+    // The log file already has this entry. Only a submitted or observed active Run has a panel binding.
     private void AddRunLogEntry(WorkerLogEntry workerEntry)
     {
         if (!Dispatcher.CheckAccess()) {
@@ -951,16 +991,40 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         if (entry is null) {
             return;
         }
-        AddActivityEntry(entry);
+        AddActivity(entry);
     }
 
-    private void AddActivityEntry(LogEntry entry)
+    // A skipped opportunity has no Worker Run to bind and no entries below its heading.
+    private void RecordSkippedRun(Guid configurationId, RunTrigger trigger, string reason) =>
+        AddActivity(configurationId, new(Guid.NewGuid(), trigger, _scheduleClock.GetLocalNow()) {
+            Status = RunLogStatus.Skipped, SkipReason = reason
+        });
+
+    // An entry the program writes into a Run's section, in the configuration the Run belongs to.
+    private void AddRunActivity(Guid runId, string message, LogLevel level = LogLevel.Info) =>
+        AddActivity(new(_scheduleClock.GetLocalNow(), level, message, runId));
+
+    private void AddActivity(LogEntry entry) => InsertActivity(() => _activity.Add(entry));
+
+    // Skipped and pre-submission failure sections have no Worker binding.
+    private void AddActivity(Guid configurationId, RunLogHeader heading, LogEntry? entry = null) =>
+        InsertActivity(() => {
+            var feed = _activity.FeedFor(configurationId);
+            feed.Open(heading);
+            var rows = entry is null ? 1 : 1 + feed.Add(entry, heading).Count;
+            return (configurationId, 0, rows);
+        });
+
+    private void InsertActivity(Func<(Guid ConfigurationId, int Index, int Count)?> insert)
     {
+        var shown = _shownActivityId;
         var shouldFollow = _followLogs && IsLogNearTop();
         var previousOffset = _homeLogScrollViewer?.VerticalOffset ?? 0;
-        var inserted = _runLog.Add(entry);
-        if (!shouldFollow && _runLog.EntryCount > 1) {
-            _homeLogScrollViewer?.ScrollToVerticalOffset(previousOffset + inserted);
+        if (insert() is not { } added || added.ConfigurationId != shown || added.Count == 0) {
+            return;
+        }
+        if (!shouldFollow && LogLines.Count > added.Count && added.Index <= previousOffset) {
+            _homeLogScrollViewer?.ScrollToVerticalOffset(previousOffset + added.Count);
         }
 
         if (shouldFollow) {
@@ -969,6 +1033,44 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         }
 
         _followLogs = false;
+    }
+
+    // Switching configurations shows the other one's 运行动态 from its newest entry.
+    private void ShowActiveActivity()
+    {
+        var id = _projectPlan?.ActiveConfigurationId;
+        if (id == _shownActivityId) return;
+        _shownActivityId = id;
+        LogLines = id is { } shown ? _activity.FeedFor(shown).Items : [];
+        _followLogs = true;
+        _homeLogScrollViewer?.ScrollToTop();
+    }
+
+    private void RestoreActiveActivity(WorkerCoordinatorSnapshot view)
+    {
+        if (view is not { Fresh: true, WorkerSnapshot.ActiveRun: { } run } || _activity.Knows(run.RunId)
+            || _runRecords.ClaimForRun(run.RunId) is not { StartedAt: { } startedAt, Trigger: { } trigger } claim) return;
+        _activity.Open(claim.ConfigurationId, new(run.RunId, trigger, startedAt));
+    }
+
+    private void SetActivityResult(Guid runId, RunLogStatus status)
+    {
+        _activity.Conclude(runId, status);
+        _observedActivity = null;
+    }
+
+    private void ObserveActivity()
+    {
+        var worker = _workerSnapshot.WorkerSnapshot;
+        var lifecycle = _lifecycle.Orchestration.Lifecycle;
+        if (_observedActivity is var (observedWorker, observedLifecycle)
+            && ReferenceEquals(observedWorker, worker) && ReferenceEquals(observedLifecycle, lifecycle)) {
+            return;
+        }
+        _observedActivity = (worker, lifecycle);
+        _activity.Observe(runId => worker?.ActiveRun?.RunId == runId ? worker.ActiveRun
+            : worker?.LastRun?.RunId == runId ? worker.LastRun
+            : lifecycle.Runs.Values.FirstOrDefault(run => run.Key.RunId == runId && run.Terminal != null)?.Terminal);
     }
 
     private void OnWorkerStateChanged(object? sender, WorkerCoordinatorSnapshot snapshot)
@@ -981,7 +1083,6 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         // A change raised on another thread runs here late, possibly after a newer one raised on this thread, so the
         // coordinator's current snapshot is applied rather than the one the event carried.
         _workerSnapshot = _workerCoordinator.Snapshot;
-        _runLog.Observe(_workerSnapshot.WorkerSnapshot);
         RefreshRuntimeControls();
     }
 
@@ -1075,7 +1176,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
 
     private void ClearActivity_Click(object sender, RoutedEventArgs e)
     {
-        _runLog.Clear();
+        if (_shownActivityId is { } id) _activity.Clear(id);
         _followLogs = true;
     }
 
@@ -1145,7 +1246,11 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
     private void RefreshRuntimeControls()
     {
         ReevaluateOnboarding();
-        ObserveRunRecords();
+        var observed = _lifecycle.OrderedSnapshot(_workerSnapshot);
+        RestoreActiveActivity(observed);
+        ObserveRunRecords(observed.WorkerSnapshot);
+        ObserveActivity();
+        ShowActiveActivity();
         ApplyRuntimeControls(CurrentControls);
         StopGroupMemberWhenStoppable();
     }

@@ -145,13 +145,13 @@ internal static partial class WorkerCoordinatorSelfTest
         if (!received.Select(entry => entry.Sequence).SequenceEqual([1L, 2L, 3L, 4L, 5L, 7L])) {
             throw new InvalidOperationException("Coordinator 断线重连或 eviction gap 恢复失败。 ");
         }
-        // A log recovered after reconnecting keeps its Plan Item, so the activity panel files it under its task.
-        var items = new ObservableCollection<object>();
-        var feed = new RunLogFeed(items, 10);
-        feed.Add(MainWindow.CreateUserFacingRunLogEntry(received.ToArray()[^2])!);
-        feed.Add(MainWindow.CreateUserFacingRunLogEntry(received.Last())!);
-        if (items[0] is not RunLogGroup { Label: "Recovered", PlanItemId: var group }
-            || group != stranded.PlanItemId || items.OfType<RunLogGroup>().Count() != 2) {
+        // A log recovered after reconnecting keeps its Run and Plan Item, so the activity panel files it under both.
+        var feed = new RunLogFeed(10);
+        var items = feed.Items;
+        var heading = new RunLogHeader(stranded.RunId!.Value, new(RunTriggerKind.Manual), DateTimeOffset.Now);
+        feed.Add(MainWindow.CreateUserFacingRunLogEntry(received.Last())!, heading);
+        if (!Equals(items[0], heading) || items[1] is not RunLogGroup { Label: "Recovered", PlanItemId: var group }
+            || group != stranded.PlanItemId || items.OfType<RunLogGroup>().Count() != 1) {
             throw new InvalidOperationException("断线重连补回的日志未进入其 Plan Item 分组。 ");
         }
     }

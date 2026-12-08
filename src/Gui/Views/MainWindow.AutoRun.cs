@@ -57,10 +57,11 @@ public partial class MainWindow
         } else if (notice.Intent is { Source: RunSource.Scheduled } scheduled) {
             var label = scheduled.Label ?? ScheduleLabel;
             if (notice.Kind == NoticeKind.NotStarted) {
-                return ReportScheduledStartFailure(scheduled.ConfigurationName,
-                    detail ?? (error is WorkerProtocolErrorException ? "桌面分身启动失败（任务提交未成功）" : "桌面分身启动失败（任务未被接纳）"), error, label);
+                return ReportScheduledStartFailure([scheduled.Input.ConfigurationId], scheduled.ConfigurationName,
+                    detail ?? (error is WorkerProtocolErrorException ? "桌面分身启动失败（任务提交未成功）" : "桌面分身启动失败（任务未被接纳）"),
+                    error, label, notice.Run.RunId);
             } else {
-                AddScheduleActivity($"「{scheduled.ConfigurationName}」：{detail}", LogLevel.Error, label);
+                AddRunActivity(notice.Run.RunId, $"「{scheduled.ConfigurationName}」：{detail}", LogLevel.Error);
                 return Notify(new($"「{scheduled.ConfigurationName}」运行未确认", notice.Detail, true, notice.Operation, error));
             }
         } else if (notice.Intent == null) {
@@ -69,6 +70,9 @@ public partial class MainWindow
             return ReportUnattendedFailure(notice.Operation, error, detail);
         }
     }
+
+    private RunTriggerKind LaunchTrigger => _launchCommand.AutoStart || _launchCommand.QuitAfterRun
+        ? RunTriggerKind.Autostart : RunTriggerKind.OnLaunch;
 
     // Resolves the launch target independently of the configuration visible in the workspace.
     internal async Task<bool> AutoRunOnLaunchAsync()
@@ -93,6 +97,7 @@ public partial class MainWindow
         if (decision.ConfigurationId is not { } id) {
             if (decision.SkipReason is { } reason) {
                 _logger.Info($"自动执行已跳过：{reason}。");
+                if (decision.SkippedConfigurationId is { } skipped) RecordSkippedRun(skipped, new(LaunchTrigger), reason);
             }
             if (decision.Notice is { } notice) {
                 Notify(new("自动执行未能完成", notice, true));
@@ -102,7 +107,9 @@ public partial class MainWindow
         var entered = !StartsYield
             && await _environment.TryRunExclusiveAsync(() => StartLaunchConfigurationAsync(project, id));
         if (!entered) {
-            _logger.Info($"自动执行“{ConfigurationName(id)}”已跳过：运行环境已被其他操作占用。");
+            const string reason = "运行环境已被其他操作占用";
+            _logger.Info($"自动执行“{ConfigurationName(id)}”已跳过：{reason}。");
+            RecordSkippedRun(id, new(LaunchTrigger), reason);
         }
         return entered;
     }
@@ -132,7 +139,7 @@ public partial class MainWindow
         }
         _logger.Info($"自动执行：开始任务{AppLogger.Field("configuration", intent.ConfigurationName)}");
         await RunWindowOperationAsync(operation,
-            () => StartPlanAsync(intent, attempt, prepareProject: prepare ? project : null), unattended: true);
+            () => StartPlanAsync(intent, LaunchTrigger, attempt, prepareProject: prepare ? project : null), unattended: true);
     }
 
     // Loaded starts everything and needs a shown window, so the window is shown and hidden before it is ever drawn,

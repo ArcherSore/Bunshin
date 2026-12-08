@@ -70,14 +70,13 @@ internal static partial class SelfTestRunner
                 using var saved = JsonDocument.Parse(File.ReadAllBytes(configPath));
                 keptSelection = saved.RootElement.GetProperty("ActiveConfigurationId").GetGuid() == viewed
                     && window.Dispatcher.Invoke(() => window.Sidebar.ConfigurationList.ActiveConfigurationId == viewed
-                        && window.LogLines.OfType<LogEntry>()
-                            .Any(e => e.TaskLabel == "定时" && e.Message == $"启动「{target.Name}」"));
+                        && window.ActivityFor(target.Id).Count == 0);
             };
             var start = window.TryStartScheduledRunAsync(target.Id);
             await Task.WhenAny(start, launched.Task).WaitAsync(token);
             Require(launched.Task.IsCompletedSuccessfully && wts.LogoffAttempts.SequenceEqual([sessionId]),
                 "旧 Worker 空闲且 NotReady 时应注销旧分身并准备新的 Worker。");
-            Require(keptSelection, "注销旧分身前应保留激活配置，并记下目标配置的启动动态。");
+            Require(keptSelection, "注销旧分身前应保留激活配置，目标配置等待提交时动态仍为空。");
             wts.DuringLogoff = _ => listed = false;
             await oldPipe.DisposeAsync();
             var next = await launched.Task;
@@ -93,8 +92,8 @@ internal static partial class SelfTestRunner
                 WorkerState = WorkerState.NotReady, StateRevision = 2, LastRun = terminal
             };
             await pipe.WriteAsync(StateEvent(idle), token);
-            PumpUntil(() => window.LogLines.OfType<LogEntry>()
-                .Any(e => e.TaskLabel == "定时" && e.Message == "全部完成，已关闭桌面分身"),
+            PumpUntil(() => window.ActivityFor(target.Id) is [{ Heading.RunId: var id, Entries: [{ Message: "全部完成，已关闭桌面分身" }, ..] }]
+                && id == payload.RunId,
                 "匹配的成功终态到达时，即使 Worker 已 NotReady，也应显示关闭分身的运行动态。");
             Require(!session.HasChildSession && wts.LogoffAttempts.SequenceEqual([sessionId, sessionId]),
                 "成功收尾应再注销一次本次定时任务自己的分身。");

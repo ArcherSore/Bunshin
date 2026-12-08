@@ -171,6 +171,8 @@ internal static partial class SelfTestRunner
                 var payload = ProtocolJson.Deserialize<RunStartRequest>(request.Result.Data);
                 var own = WorkerCoordinatorSelfTest.CreateActiveRun(
                     new(payload.RunId, payload.Plan, payload.PlanDigest));
+                Require(window.ActivityFor(target).Single(run => run.Heading.RunId == own.RunId).Entries.Count == 0,
+                    "普通定时提交时应只有 Run 标题。");
                 var snapshot = WorkerCoordinatorSelfTest.CreateSnapshot(record!, 0);
                 var logs = new System.Collections.Concurrent.ConcurrentQueue<string>();
                 void Record(object? _, LogEntry entry) => logs.Enqueue(entry.Message);
@@ -181,8 +183,7 @@ internal static partial class SelfTestRunner
                         var skipped = window.TryStartScheduledRunAsync(target);
                         Require(skipped.IsCompletedSuccessfully
                             && skipped.Result.Disposition == ScheduledRunDisposition.Busy
-                            && (expected is null || window.LogLines.OfType<LogEntry>().First().Message
-                                == $"跳过「{name}」：{expected}")
+                            && IsSkipped(window.ActivityFor(target)[0], expected ?? skipped.Result.Reason!)
                             && logs.Any(line => line.Contains(name) && line.Contains(skipped.Result.Reason!)),
                             "遇忙或 Worker 状态不确定应立即跳过并记明原因。");
                     } finally {
@@ -401,22 +402,31 @@ internal static partial class SelfTestRunner
                     }
                     clock.Advance(TimeSpan.FromMinutes(1));
                     var check = window.CheckScheduledRunsAsync();
-                    PumpUntil(() => check.IsCompleted, "旧定时 Run 收尾失败后应结束新的定时机会。");
+                    var cleanupLine = failCleanup ? "任务已完成，桌面分身未能关闭" : "全部完成，已关闭桌面分身";
+                    var nextFailure = failCleanup ? "旧的桌面分身未能关闭" : "桌面分身启动失败（模拟第二次准备结束）";
+                    bool HasNextAction() => window.ActivityFor(nextTarget).Any(run =>
+                        failCleanup && !forceCollision ? IsSkipped(run, "运行环境状态未知")
+                            : run.Heading is { Trigger.Kind: RunTriggerKind.Scheduled, Status: RunLogStatus.Failed }
+                                && run.Entries.Any(entry => entry.Message == $"「下一班」未能启动：{nextFailure}"));
+                    // Each configuration keeps its own 运行动态, so the order is the pump round each entry first shows in.
+                    var (frame, cleanup, nextAction) = (0, int.MaxValue, int.MaxValue);
+                    PumpUntil(() => {
+                        frame++;
+                        if (cleanup == int.MaxValue && ActivityOf(window, target).Contains(cleanupLine)) cleanup = frame;
+                        if (nextAction == int.MaxValue && HasNextAction()) nextAction = frame;
+                        return check.IsCompleted;
+                    }, "旧定时 Run 收尾失败后应结束新的定时机会。");
                     check.GetAwaiter().GetResult();
-                    var activity = window.LogLines.OfType<LogEntry>().Where(e => e.TaskLabel == "定时")
-                        .Reverse().Select(e => e.Message).ToList();
-                    var cleanup = activity.IndexOf(failCleanup ? "任务已完成，桌面分身未能关闭" : "全部完成，已关闭桌面分身");
-                    var nextAction = activity.FindIndex(line => line.Contains("下一班") && (line.Contains("跳过")
-                        || line.Contains("未能启动") || line.StartsWith("启动")));
                     Require(completed.SequenceEqual([own.RunId]) && wts.LogoffAttempts.SequenceEqual([77u, sessionId])
-                        && cleanup >= 0 && nextAction > cleanup && preparations == (failCleanup ? 1 : 2)
+                        && cleanup != int.MaxValue && nextAction != int.MaxValue && nextAction >= cleanup
+                        && preparations == (failCleanup ? 1 : 2)
                         && project.ActiveConfigurationId == viewed,
                         "下一班到点时必须先完成原 Run 的收尾动态，再决定是否运行下一班。");
                     var expected = new List<string> { $"「{name}」已完成" };
                     if (failCleanup) expected.Add($"「{name}」收尾失败");
                     if (!failCleanup || forceCollision) expected.Add("定时任务未能启动");
                     Require(failures.Select(line => line.Split(" / ")[0]).SequenceEqual(expected)
-                        && (!failCleanup || forceCollision || activity[nextAction].Contains("运行环境状态未知")),
+                        && (!failCleanup || forceCollision || IsSkipped(window.ActivityFor(nextTarget).Single(), "运行环境状态未知")),
                         "应按原任务成功、收尾结果、下一班处置的顺序交付；普通定时在注销失败后按环境状态未知跳过。");
                     return;
                 } else {
@@ -545,7 +555,7 @@ internal static partial class SelfTestRunner
                             PumpOnboarding();
                             Require(update.IsFaulted && environment.EndUnconfirmed && !environment.Closing
                                 && completions.SequenceEqual([own.RunId])
-                                && !window.LogLines.OfType<LogEntry>().Any(e => e.Message == "全部完成，已关闭桌面分身"),
+                                && !ActivityOf(window, target).Any(e => e == "全部完成，已关闭桌面分身"),
                                 "首次注销失败后应保留待收尾的定时任务。");
                             wts.DuringLogoff = null;
                             var manual = environment.EndAsync(() => true);
@@ -553,21 +563,21 @@ internal static partial class SelfTestRunner
                             Require(manual.GetAwaiter().GetResult().Outcome == EnvironmentEndOutcome.Ended
                                 && AdmissionDiscarded(coordinator), "手动结束后应确认旧环境已结束。");
                             PumpOnboarding();
-                            Require(window.LogLines.OfType<LogEntry>().Count(e => e.Message == "全部完成，已关闭桌面分身") == 1
+                            Require(ActivityOf(window, target).Count(e => e == "全部完成，已关闭桌面分身") == 1
                                 && completions.SequenceEqual([own.RunId]) && wts.LogoffAttempts.SequenceEqual([77u, sessionId, sessionId]),
                                 "手动结束成功后应立即记一次收尾，无需等下一班或再次注销。");
                             return;
                         }
                         Require(update.Exception?.GetBaseException() == failure && !environment.Closing
                             && AdmissionDiscarded(coordinator), "GUI 应在环境已确认结束后恢复。");
-                        Require(window.LogLines.OfType<LogEntry>().Count(e => e.Message == "全部完成，已关闭桌面分身") == 1,
+                        Require(ActivityOf(window, target).Count(e => e == "全部完成，已关闭桌面分身") == 1,
                             "交接失败恢复时应立即记一次定时收尾，不等下一班。");
                     } else {
                         if (terminal == RunState.Failed) window.Hide();
                         Publish(done, terminal == RunState.Succeeded ? 4 : 3);
                     }
                     if (cleanupDuringExit) {
-                        PumpUntil(() => window.LogLines.OfType<LogEntry>().Any(e => e.Message.Contains("任务已完成，桌面分身未能关闭")),
+                        PumpUntil(() => ActivityOf(window, target).Any(e => e.Contains("任务已完成，桌面分身未能关闭")),
                             "退出确认期间应已记录收尾失败。");
                         int CleanupBalloons() => probe.Balloons.Count(n => n.Failed && n.Message.Contains("桌面分身未能关闭"));
                         Require(CleanupBalloons() == 0, "退出期间应暂存收尾失败提醒。");
@@ -596,11 +606,13 @@ internal static partial class SelfTestRunner
                 }
                 Require(exitRequests == 0, "定时 Run 的终态不得触发开机自动执行的退出。");
                 if (terminal == RunState.Succeeded) {
-                    PumpUntil(() => !session.HasChildSession && window.LogLines.OfType<LogEntry>()
-                        .Any(e => e.Message == "全部完成，已关闭桌面分身"), "仅本次成功后应完成分身收尾。");
-                    Require(window.LogLines.OfType<LogEntry>().Any(e => e.Message == "已关闭旧的桌面分身")
-                        && window.LogLines.OfType<LogEntry>().Count(e => e.Message == "全部完成，已关闭桌面分身") == 1,
-                        "成功收尾和旧分身关闭应分别出现在运行动态。");
+                    PumpUntil(() => !session.HasChildSession && ActivityOf(window, target)
+                        .Any(e => e == "全部完成，已关闭桌面分身"), "仅本次成功后应完成分身收尾。");
+                    var endedRun = window.ActivityFor(target).Single(run => run.Heading.RunId == own.RunId);
+                    Require(endedRun.Entries[0].Message == "全部完成，已关闭桌面分身"
+                        && ActivityOf(window, target).Count(e => e == "全部完成，已关闭桌面分身") == 1
+                        && !ActivityOf(window, target).Contains("已关闭旧的桌面分身"),
+                        "成功收尾只应出现在本次 Run 末尾，旧分身没有所属 Run。");
                     Require(wts.LogoffAttempts.SequenceEqual([77u, sessionId]), "应先清理旧分身，成功后只关闭新分身。");
                 } else if (terminal == RunState.Failed) {
                     Require(probe.Balloons is [{ Failed: true } notice] && notice.Title == $"「{name}」运行失败",

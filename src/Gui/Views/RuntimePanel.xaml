@@ -476,36 +476,34 @@
                                  BorderThickness="0" Padding="0" FontFamily="{StaticResource FontFamily.Ui}"
                                  VirtualizingPanel.ScrollUnit="Item" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                  ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="运行动态"
-                                 AutomationProperties.HelpText="最新在顶部，按任务分组，仅显示用户运行日志">
+                                 AutomationProperties.HelpText="当前配置的运行动态，最新在顶部，按运行和任务分组">
                             <ListBox.Resources>
-                                <DataTemplate DataType="{x:Type models:RunLogGroup}">
-                                    <DockPanel Margin="0,9,0,3" LastChildFill="False">
-                                        <TextBlock Text="{Binding Label}" MaxWidth="180" FontWeight="Medium" FontSize="14"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   Foreground="{DynamicResource Brush.Text.Primary}" />
-                                        <TextBlock x:Name="GroupStatus" Text="{Binding StatusText}" Margin="8,0,0,0" FontSize="14"
+                                <DataTemplate DataType="{x:Type models:RunLogHeader}">
+                                    <!-- The result is already in the run result panel; a thin rule separates Runs. -->
+                                    <Border x:Name="RunRule" Margin="0,10,0,0" Padding="0,6,0,0" BorderThickness="0,1,0,0"
+                                            BorderBrush="{DynamicResource Brush.Border.Subtle}">
+                                        <TextBlock Text="{Binding Title}" FontSize="12" TextWrapping="Wrap"
                                                    Foreground="{DynamicResource Brush.Text.Muted}" />
-                                    </DockPanel>
+                                    </Border>
                                     <DataTemplate.Triggers>
-                                        <DataTrigger Binding="{Binding Status}" Value="{x:Static models:RunLogStatus.Running}">
-                                            <Setter TargetName="GroupStatus" Property="Visibility" Value="Collapsed" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding Status}" Value="{x:Static models:RunLogStatus.Succeeded}">
-                                            <Setter TargetName="GroupStatus" Property="Visibility" Value="Collapsed" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding Status}" Value="{x:Static models:RunLogStatus.Failed}">
-                                            <Setter TargetName="GroupStatus" Property="Foreground"
-                                                    Value="{DynamicResource Brush.Error.Foreground}" />
+                                        <DataTrigger Binding="{Binding RelativeSource={RelativeSource PreviousData}}" Value="{x:Null}">
+                                            <Setter TargetName="RunRule" Property="BorderThickness" Value="0" />
+                                            <Setter TargetName="RunRule" Property="Padding" Value="0" />
                                         </DataTrigger>
                                     </DataTemplate.Triggers>
                                 </DataTemplate>
+                                <DataTemplate DataType="{x:Type models:RunLogGroup}">
+                                    <!-- Item results are in the run result panel; the feed only names the task. -->
+                                    <TextBlock Text="{Binding Label}" Margin="0,4,0,1" FontWeight="SemiBold" FontSize="13"
+                                               TextWrapping="Wrap" Foreground="{DynamicResource Brush.Text.Primary}" />
+                                </DataTemplate>
                                 <DataTemplate DataType="{x:Type models:LogEntry}">
-                                    <DockPanel MinHeight="22">
-                                        <TextBlock DockPanel.Dock="Left" Width="72" Text="{Binding Timestamp, StringFormat=HH:mm:ss}"
-                                                   FontFamily="{StaticResource FontFamily.Monospace}" FontSize="13"
-                                                   Padding="0,2,0,0" Foreground="{DynamicResource Brush.Activity.Caption}" />
+                                    <DockPanel MinHeight="18">
+                                        <TextBlock DockPanel.Dock="Left" Width="64" Text="{Binding Timestamp, StringFormat=HH:mm:ss}"
+                                                   FontFamily="{StaticResource FontFamily.Monospace}" FontSize="12"
+                                                   Padding="0,1,0,0" Foreground="{DynamicResource Brush.Activity.Caption}" />
                                         <TextBlock Text="{Binding Message}" FontFamily="{StaticResource FontFamily.Monospace}"
-                                                   FontSize="13" Padding="0,2,0,2" TextWrapping="Wrap"
+                                                   FontSize="12.5" Padding="0,1,0,1" TextWrapping="Wrap"
                                                    AutomationProperties.HelpText="{Binding DisplayLevel}" />
                                     </DockPanel>
                                 </DataTemplate>

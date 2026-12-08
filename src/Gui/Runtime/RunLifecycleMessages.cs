@@ -25,6 +25,8 @@ internal abstract record LifecycleEffect
 {
     // Evidence can establish acceptance first, then an unconfirmed end if the Worker exits.
     internal sealed record SubmissionConclusion(Submission Submission, StartConclusion Conclusion) : LifecycleEffect;
+    // A taken-over Run has no Submission, so publish its unconfirmed end by RunKey.
+    internal sealed record RunEndUnconfirmed(RunKey Key) : LifecycleEffect;
     internal sealed record QueryRun(RunKey Key, QueryId Id, WorkerConnectionId Connection) : LifecycleEffect;
     internal sealed record CancelQuery(RunKey Key, QueryId Id) : LifecycleEffect;
     internal sealed record ArmRetry(RunKey Key, long Token, TimeSpan Due) : LifecycleEffect;
