@@ -479,30 +479,25 @@
                                  AutomationProperties.HelpText="当前配置的运行动态，最新在顶部，按运行和任务分组">
                             <ListBox.Resources>
                                 <DataTemplate DataType="{x:Type models:RunLogHeader}">
-                                    <DockPanel Margin="0,14,0,0">
-                                        <TextBlock x:Name="RunStatus" DockPanel.Dock="Right" Text="{Binding StatusText}" Margin="8,0,0,0"
-                                                   FontSize="13" Foreground="{DynamicResource Brush.Text.Muted}" />
-                                        <TextBlock x:Name="RunTitle" Text="{Binding Title}" FontSize="13" TextTrimming="CharacterEllipsis"
+                                    <!-- The result is already in the run result panel; a thin rule separates Runs. -->
+                                    <Border x:Name="RunRule" Margin="0,10,0,0" Padding="0,6,0,0" BorderThickness="0,1,0,0"
+                                            BorderBrush="{DynamicResource Brush.Border.Subtle}">
+                                        <TextBlock Text="{Binding Title}" FontSize="12" TextWrapping="Wrap"
                                                    Foreground="{DynamicResource Brush.Text.Muted}" />
-                                    </DockPanel>
+                                    </Border>
                                     <DataTemplate.Triggers>
-                                        <DataTrigger Binding="{Binding Status}" Value="{x:Static models:RunLogStatus.Skipped}">
-                                            <Setter TargetName="RunStatus" Property="Visibility" Value="Collapsed" />
-                                            <Setter TargetName="RunTitle" Property="TextWrapping" Value="Wrap" />
-                                            <Setter TargetName="RunTitle" Property="TextTrimming" Value="None" />
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding Status}" Value="{x:Static models:RunLogStatus.Failed}">
-                                            <Setter TargetName="RunStatus" Property="Foreground"
-                                                    Value="{DynamicResource Brush.Error.Foreground}" />
+                                        <DataTrigger Binding="{Binding RelativeSource={RelativeSource PreviousData}}" Value="{x:Null}">
+                                            <Setter TargetName="RunRule" Property="BorderThickness" Value="0" />
+                                            <Setter TargetName="RunRule" Property="Padding" Value="0" />
                                         </DataTrigger>
                                     </DataTemplate.Triggers>
                                 </DataTemplate>
                                 <DataTemplate DataType="{x:Type models:RunLogGroup}">
-                                    <DockPanel Margin="0,9,0,3" LastChildFill="False">
-                                        <TextBlock Text="{Binding Label}" MaxWidth="180" FontWeight="Medium" FontSize="14"
+                                    <DockPanel Margin="0,4,0,1" LastChildFill="False">
+                                        <TextBlock Text="{Binding Label}" MaxWidth="180" FontWeight="SemiBold" FontSize="13"
                                                    TextTrimming="CharacterEllipsis"
                                                    Foreground="{DynamicResource Brush.Text.Primary}" />
-                                        <TextBlock x:Name="GroupStatus" Text="{Binding StatusText}" Margin="8,0,0,0" FontSize="14"
+                                        <TextBlock x:Name="GroupStatus" Text="{Binding StatusText}" Margin="8,0,0,0" FontSize="13"
                                                    Foreground="{DynamicResource Brush.Text.Muted}" />
                                     </DockPanel>
                                     <DataTemplate.Triggers>
@@ -519,12 +514,12 @@
                                     </DataTemplate.Triggers>
                                 </DataTemplate>
                                 <DataTemplate DataType="{x:Type models:LogEntry}">
-                                    <DockPanel MinHeight="22">
-                                        <TextBlock DockPanel.Dock="Left" Width="72" Text="{Binding Timestamp, StringFormat=HH:mm:ss}"
-                                                   FontFamily="{StaticResource FontFamily.Monospace}" FontSize="13"
-                                                   Padding="0,2,0,0" Foreground="{DynamicResource Brush.Activity.Caption}" />
+                                    <DockPanel MinHeight="18">
+                                        <TextBlock DockPanel.Dock="Left" Width="64" Text="{Binding Timestamp, StringFormat=HH:mm:ss}"
+                                                   FontFamily="{StaticResource FontFamily.Monospace}" FontSize="12"
+                                                   Padding="0,1,0,0" Foreground="{DynamicResource Brush.Activity.Caption}" />
                                         <TextBlock Text="{Binding Message}" FontFamily="{StaticResource FontFamily.Monospace}"
-                                                   FontSize="13" Padding="0,2,0,2" TextWrapping="Wrap"
+                                                   FontSize="12.5" Padding="0,1,0,1" TextWrapping="Wrap"
                                                    AutomationProperties.HelpText="{Binding DisplayLevel}" />
                                     </DockPanel>
                                 </DataTemplate>
