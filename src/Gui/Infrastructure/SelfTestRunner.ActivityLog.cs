@@ -86,7 +86,7 @@ internal static partial class SelfTestRunner
         new RunRecords(config, logger).Claim(ended.RunId, owner, trigger, startedAt);
         WithFakeWorker(logger, Path.Combine(directory, "worker"), (coordinator, record, pipeName) => {
             WithRuntimeControlWindow(logger, directory, window => {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                using var timeout = new CancellationTokenSource(WaitLimitMilliseconds);
                 var token = timeout.Token;
                 // Keep the dispatcher busy until both ActiveRun and LastRun have reached the coordinator.
                 var pipe = Task.Run(() => WorkerCoordinatorSelfTest.OpenConnectionAsync(pipeName, record, 0, token,
@@ -135,7 +135,7 @@ internal static partial class SelfTestRunner
         WithFakeWorker(logger, Path.Combine(directory, "worker"), (coordinator, record, pipeName) => {
             WithRuntimeControlWindow(logger, directory, window => {
                 ShowConfiguration(window, other);
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                using var timeout = new CancellationTokenSource(WaitLimitMilliseconds);
                 var token = timeout.Token;
                 var pipe = Task.Run(() => WorkerCoordinatorSelfTest.OpenConnectionAsync(pipeName, record,
                     page.Length, token, activeRun: active, lastRun: last)).GetAwaiter().GetResult();
