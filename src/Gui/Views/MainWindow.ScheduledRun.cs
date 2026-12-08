@@ -27,25 +27,31 @@ public partial class MainWindow
 
     private const string ScheduleLabel = "定时";
 
-    private void AddScheduleActivity(string message, LogLevel level = LogLevel.Info, string label = ScheduleLabel)
+    // A schedule target's entries go to the configuration itself, or to each participating member of a group (every
+    // member when none participates).
+    private IReadOnlyList<Guid> ActivityTargets(Guid targetId)
     {
-        AddActivityEntry(new(_scheduleClock.GetLocalNow(), level, message, TaskLabel: label));
+        if (_projectPlan?.ConfigurationGroups.FirstOrDefault(g => g.Id == targetId) is not { } group) return [targetId];
+        Guid[] members = [.. group.RunMembers(_projectPlan.Configurations)];
+        return members.Length != 0 ? members : group.MemberIds;
     }
 
-    private bool ReportScheduledStartFailure(string name, string reason, Exception? exception = null,
-        string label = ScheduleLabel)
+    // Written into the Run's section once the Run was submitted, otherwise into the targets.
+    private bool ReportScheduledStartFailure(IEnumerable<Guid> targets, string name, string reason,
+        Exception? exception = null, string label = ScheduleLabel, Guid? runId = null)
     {
         var message = $"「{name}」未能启动：{reason}";
         _logger.Error(message, exception);
-        AddScheduleActivity(message, LogLevel.Error, label);
+        if (runId is { } submitted && _activity.Knows(submitted)) AddRunActivity(submitted, message, LogLevel.Error);
+        else AddConfigurationActivity(targets, message, LogLevel.Error);
         return Notify(new($"{label}任务未能启动", $"「{name}」：{reason}", true, "开始任务失败", exception));
     }
 
-    private void ReportScheduledSkip(string name, string reason)
+    private void ReportScheduledSkip(IEnumerable<Guid> targets, string name, string reason)
     {
         var message = $"跳过「{name}」：{reason}";
         _logger.Info(message);
-        AddScheduleActivity(message);
+        AddConfigurationActivity(targets, message);
     }
 
     internal event EventHandler<RunSnapshot>? ScheduledRunCompleted;
@@ -57,7 +63,7 @@ public partial class MainWindow
         // A configuration deleted in the meantime keeps the name it was last known by.
         var known = configurationId.ToString();
         return TryStartScheduledAsync(() => known = ConfigurationName(configurationId) ?? known, force,
-            ReportScheduledSkip,
+            [configurationId], (name, reason) => ReportScheduledSkip([configurationId], name, reason),
             name => ValidateScheduledStart(_projectPlan, configurationId, name, out _),
             (name, countdownElapsed, previous, exitGeneration) => StartScheduledRunInGateAsync(configurationId, name,
                 policyTime, force, countdownElapsed, previous, exitGeneration));
@@ -65,8 +71,9 @@ public partial class MainWindow
 
     // The start of a configuration or a whole group: a busy environment is skipped, and a forced start counts down
     // before it replaces a running task. validate runs before the countdown; startInGate runs inside the gate.
+    // The countdown's entries go to targets.
     private async Task<ScheduledRunResult> TryStartScheduledAsync(Func<string> currentName, bool force,
-        Action<string, string> reportSkip, Func<string, ScheduledRunResult?> validate,
+        IReadOnlyList<Guid> targets, Action<string, string> reportSkip, Func<string, ScheduledRunResult?> validate,
         Func<string, bool, ScheduledSettlement?, int, Task<ScheduledRunResult>> startInGate)
     {
         var name = currentName();
@@ -104,7 +111,7 @@ public partial class MainWindow
                         result = new(ScheduledRunDisposition.Busy, Reason: "当前时间已离开本次定时的分钟");
                     } else if (!ScheduledStartClosing(exitGeneration)) {
                         name = currentName();
-                        if (await WaitForForcedScheduledStartAsync(name, exitGeneration)) {
+                        if (await WaitForForcedScheduledStartAsync(name, targets, exitGeneration)) {
                             await _environment.RunExclusiveAsync(() => StartInGateAsync(true));
                             if (result is { Disposition: ScheduledRunDisposition.Busy, Reason: { } reason }) {
                                 reportSkip(name, reason);
@@ -134,7 +141,8 @@ public partial class MainWindow
         return result;
     }
 
-    private async Task<bool> WaitForForcedScheduledStartAsync(string name, int exitGeneration)
+    private async Task<bool> WaitForForcedScheduledStartAsync(string name, IReadOnlyList<Guid> targets,
+        int exitGeneration)
     {
         var elapsed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _forcedStartCountdown = elapsed;
@@ -142,13 +150,13 @@ public partial class MainWindow
         using var timer = _scheduleClock.CreateTimer(_ => elapsed.TrySetResult(true), null, ForcedStartDuration,
             Timeout.InfiniteTimeSpan);
         try {
-            AddScheduleActivity($"「{name}」到点，强制停止当前任务");
+            AddConfigurationActivity(targets, $"「{name}」到点，强制停止当前任务");
             Notify(new("强制定时启动", $"10 秒后将停止当前任务，并启动「{name}」。点击打开窗口可取消", false));
             ForcedScheduledStartPending?.Invoke(this, new(name, deadline, () => elapsed.TrySetResult(false)));
             if (await elapsed.Task) {
                 return !ScheduledStartClosing(exitGeneration);
             }
-            AddScheduleActivity($"已取消「{name}」的强制启动，当前任务继续");
+            AddConfigurationActivity(targets, $"已取消「{name}」的强制启动，当前任务继续");
             return false;
         } finally {
             _forcedStartCountdown = null;
@@ -165,7 +173,7 @@ public partial class MainWindow
         attempt = null;
         if (project is null || project.ConfigurationsUnreadable) {
             const string detail = "无法读取任务配置。";
-            ReportScheduledStartFailure(name, detail, label: label);
+            ReportScheduledStartFailure([configurationId], name, detail, label: label);
             return new(ScheduledRunDisposition.Failed, Reason: detail);
         }
         var active = configurationId == project.ActiveConfigurationId;
@@ -180,7 +188,7 @@ public partial class MainWindow
         } catch (Exception exception) {
             var reason = exception.Message.TrimEnd().TrimEnd('。')
                 .Replace("请先勾选要执行的任务或前置任务", "执行计划为空").Replace("Run Plan", "执行计划");
-            ReportScheduledStartFailure(name, reason, exception, label);
+            ReportScheduledStartFailure([configurationId], name, reason, exception, label);
             return new(ScheduledRunDisposition.Invalid, Reason: exception.Message);
         }
 
@@ -193,7 +201,7 @@ public partial class MainWindow
                 return null;
             } catch (Exception error) {
                 var reason = $"无法保存配置「{ActiveConfigurationName}」";
-                ReportScheduledStartFailure(name, reason, error, label);
+                ReportScheduledStartFailure([configurationId], name, reason, error, label);
                 return new(ScheduledRunDisposition.Failed, Reason: reason);
             }
         }
@@ -204,7 +212,7 @@ public partial class MainWindow
     {
         ProjectPlanModule? project = null;
         RunStartAttempt? attempt = null;
-        var admission = await AdmitInGateAsync(name, force, previous, exitGeneration, () => {
+        var admission = await AdmitInGateAsync(name, [configurationId], force, previous, exitGeneration, () => {
             // Manual preparation can reload the project during the countdown or while we wait for admission.
             project = _projectPlan;
             return (ValidateScheduledStart(project, configurationId, name, out attempt),
@@ -226,8 +234,8 @@ public partial class MainWindow
 
     // Admission inside the gate, shared by a single configuration and a whole group. validate runs once the
     // previous Run is settled and returns the start's failure, if any, and its current name.
-    private async Task<GateAdmission> AdmitInGateAsync(string name, bool force, ScheduledSettlement? previous,
-        int exitGeneration, Func<(ScheduledRunResult? Failure, string Name)> validate)
+    private async Task<GateAdmission> AdmitInGateAsync(string name, IReadOnlyList<Guid> targets, bool force,
+        ScheduledSettlement? previous, int exitGeneration, Func<(ScheduledRunResult? Failure, string Name)> validate)
     {
         GateAdmission Refuse(ScheduledRunResult result) => new(result, name, false, WorkerCoordinatorSnapshot.Empty, null);
         GateAdmission Busy(string reason) => Refuse(new(ScheduledRunDisposition.Busy, Reason: reason));
@@ -259,7 +267,7 @@ public partial class MainWindow
             if (force && _environment.EndUnconfirmed && _lifecycle.Orchestration.Scheduled is { Failure: { } error } failed
                 && failed != previous) {
                 const string reason = "旧的桌面分身未能关闭";
-                ReportScheduledStartFailure(name, reason, error);
+                ReportScheduledStartFailure(targets, name, reason, error);
                 return new(ScheduledRunDisposition.Admitted, Reason: reason);
             }
             if (_environment.EndUnconfirmed)
@@ -327,7 +335,7 @@ public partial class MainWindow
         ChangeOverResult Done(ScheduledRunResult result) => new(result, endingOldSession);
         SetPendingOperation(PendingOperation.PreparingEnvironment, scheduled: true, changeOverTargetId: configurationId);
         try {
-            AddScheduleActivity(startLine, label: label);
+            AddConfigurationActivity(configurationId, startLine);
             endingOldSession = true;
             var ended = await _environment.EndWhileExclusiveAsync();
             if (ended.Outcome != EnvironmentEndOutcome.Ended) {
@@ -338,7 +346,7 @@ public partial class MainWindow
                 return Done(new(ScheduledRunDisposition.Busy, Reason: afterEnd));
             endingOldSession = false;
             if (hadSession) {
-                AddScheduleActivity("已关闭旧的桌面分身", label: label);
+                AddConfigurationActivity(configurationId, "已关闭旧的桌面分身");
             }
             if (ScheduledStartClosing(exitGeneration)) return Done(new(ScheduledRunDisposition.Admitted));
             Task submission;
@@ -373,7 +381,7 @@ public partial class MainWindow
                 _ => exception.Message.TrimEnd().TrimEnd('。')
             };
             var reason = endingOldSession ? "旧的桌面分身未能关闭" : $"桌面分身启动失败（{detail}）";
-            ReportScheduledStartFailure(name, reason, exception, label);
+            ReportScheduledStartFailure([configurationId], name, reason, exception, label, submitted);
             return Done(new(ScheduledRunDisposition.Admitted, submitted, exception.Message));
         } finally {
             SetPendingOperation(PendingOperation.None, scheduled: true);
@@ -396,7 +404,7 @@ public partial class MainWindow
             _lifecycle.SetCleanup(own.Key, CleanupStage.Finished, failure);
             _logger.Error($"定时执行「{own.Name}」未能关闭桌面分身。", failure);
             const string reason = "任务已完成，桌面分身未能关闭";
-            AddScheduleActivity(reason, LogLevel.Error);
+            AddRunActivity(own.Key.RunId, reason, LogLevel.Error);
             _lifecycle.Apply(new LifecycleEvent.CleanupFailed(own.Key, own.Name, reason));
         }
     }

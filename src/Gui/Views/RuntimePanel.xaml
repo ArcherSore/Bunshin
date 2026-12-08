@@ -476,8 +476,22 @@
                                  BorderThickness="0" Padding="0" FontFamily="{StaticResource FontFamily.Ui}"
                                  VirtualizingPanel.ScrollUnit="Item" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                  ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="运行动态"
-                                 AutomationProperties.HelpText="最新在顶部，按任务分组，仅显示用户运行日志">
+                                 AutomationProperties.HelpText="当前配置的运行动态，最新在顶部，按运行和任务分组">
                             <ListBox.Resources>
+                                <DataTemplate DataType="{x:Type models:RunLogHeader}">
+                                    <DockPanel Margin="0,14,0,0">
+                                        <TextBlock x:Name="RunStatus" DockPanel.Dock="Right" Text="{Binding StatusText}" Margin="8,0,0,0"
+                                                   FontSize="13" Foreground="{DynamicResource Brush.Text.Muted}" />
+                                        <TextBlock Text="{Binding Title}" FontSize="13" TextTrimming="CharacterEllipsis"
+                                                   Foreground="{DynamicResource Brush.Text.Muted}" />
+                                    </DockPanel>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding Status}" Value="{x:Static models:RunLogStatus.Failed}">
+                                            <Setter TargetName="RunStatus" Property="Foreground"
+                                                    Value="{DynamicResource Brush.Error.Foreground}" />
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
                                 <DataTemplate DataType="{x:Type models:RunLogGroup}">
                                     <DockPanel Margin="0,9,0,3" LastChildFill="False">
                                         <TextBlock Text="{Binding Label}" MaxWidth="180" FontWeight="Medium" FontSize="14"

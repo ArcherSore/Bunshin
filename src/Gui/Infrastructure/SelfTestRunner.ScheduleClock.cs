@@ -213,11 +213,11 @@ internal static partial class SelfTestRunner
                 PumpUntil(() => failures.Any(message => message.Contains("准备失败")), "获准后准备失败应报告原因。");
                 PumpUntil(() => logs.Count(line => line.Contains("第二班")) >= 2, "获准启动后应记明同刻余项的跳过原因。");
                 window.CheckScheduledRunsAsync().GetAwaiter().GetResult();
-                var activity = window.LogLines.OfType<LogEntry>().Where(e => e.TaskLabel == "定时")
-                    .Select(e => e.Message).ToArray();
-                Require(activity.Contains("启动「第一班」（早班 08:00）") && activity.Contains("跳过「第二班」：与「第一班」同时到点")
-                    && activity.Contains("跳过「第二班」：正在运行其他任务") && activity.Contains("「无任务」未能启动：执行计划为空")
-                    && activity.Contains("「第一班」未能启动：桌面分身启动失败（准备失败）"), "运行动态应区分启动、跳过和启动失败。");
+                var (first, second) = (ActivityOf(window, b), ActivityOf(window, c));
+                Require(first.Contains("启动「第一班」（早班 08:00）") && second.Contains("跳过「第二班」：与「第一班」同时到点")
+                    && second.Contains("跳过「第二班」：正在运行其他任务") && ActivityOf(window, a).Contains("「无任务」未能启动：执行计划为空")
+                    && first.Contains("「第一班」未能启动：桌面分身启动失败（准备失败）"),
+                    "启动、跳过和启动失败应分别记入各自配置的运行动态。");
                 Require(window.RunningConfiguration is null && !window.Header.ScheduleStatusText.Text.Contains("第一班")
                     && preparations.SequenceEqual([b]) && failures.Count == 2
                     && logs.Count(line => line.Contains("第二班")) == 2,
@@ -279,15 +279,14 @@ internal static partial class SelfTestRunner
             clock.Advance(TimeSpan.FromMinutes(1));
             Open(window => {
                 var project = ProjectOf(window);
-                string[] Activity() => window.LogLines.OfType<LogEntry>().Where(e => e.TaskLabel == "定时")
-                    .Select(e => e.Message).ToArray();
                 // The window checks the current minute as it opens.
-                PumpUntil(() => Activity().Contains(scenario switch {
+                PumpUntil(() => ActivityOf(window, scenario == "configuration-first" ? a : u).Contains(scenario switch {
                     "group-first" => "跳过「丙」：与「日常组」同时到点",
                     "configuration-first" => "跳过「日常组」：与「丙」同时到点",
                     _ => "「丙」未能启动：桌面分身启动失败（模拟准备失败）"
                 }), "到点的组和配置应在本分钟内处理完。");
-                var activity = Activity();
+                // A group's own entries go to each of its members.
+                bool Members(string message) => ActivityOf(window, a).Contains(message) && ActivityOf(window, b).Contains(message);
                 ClickOnboarding(window, "ScheduleNavigationItem");
                 var view = (ScheduleView)window.FindName("ScheduleView");
                 SchedulePreview Preview()
@@ -299,16 +298,16 @@ internal static partial class SelfTestRunner
                 var predicted = Preview().WinnerAt(DayOfWeek.Monday, new TimeOnly(8, 0))?.Id;
                 switch (scenario) {
                     case "group-first":
-                        Require(preparations.SequenceEqual([a, b]) && activity.Contains("跳过「甲」：与「日常组」同时到点")
-                            && activity.Contains("跳过「丙」：与「日常组」同时到点"),
+                        Require(preparations.SequenceEqual([a, b]) && ActivityOf(window, a).Contains("跳过「甲」：与「日常组」同时到点")
+                            && ActivityOf(window, u).Contains("跳过「丙」：与「日常组」同时到点"),
                             "组标题排在最前时应由组获准，依次运行成员，同刻的成员和配置记明跳过。");
                         break;
                     case "configuration-first":
-                        Require(preparations.SequenceEqual([u]) && activity.Contains("跳过「日常组」：与「丙」同时到点"),
+                        Require(preparations.SequenceEqual([u]) && Members("跳过「日常组」：与「丙」同时到点"),
                             "侧边栏中排在组标题之前的配置应获准，组记明跳过。");
                         break;
                     default:
-                        Require(preparations.SequenceEqual([u]) && activity.Contains("跳过「日常组」：组里没有参与运行的配置")
+                        Require(preparations.SequenceEqual([u]) && Members("跳过「日常组」：组里没有参与运行的配置")
                             && Preview().ListState(group).Outcome == ScheduleOutcome.Invalid,
                             "没有参与成员的组到点应跳过并记明原因，机会留给后面的配置，定时页预告无法运行。");
                         project.SetParticipatesInGroupRun(b, true);
@@ -370,8 +369,7 @@ internal static partial class SelfTestRunner
                     }
                     int BusySkipCount() => clockFirst
                         ? messages.Count(m => m.Contains("登录配置") && m.Contains("跳过") && m.Contains("占用"))
-                        : window.LogLines.OfType<LogEntry>().Count(e => e.TaskLabel == "定时"
-                            && IsScheduledBusySkip(e.Message, "定时配置"));
+                        : ActivityOf(window, day).Count(message => IsScheduledBusySkip(message, "定时配置"));
                     PumpUntil(() => BusySkipCount() > 0, "托盘登录时遇忙的配置应记明跳过原因。");
                     Require(preparations.SequenceEqual([clockFirst ? day : boot]) && !window.IsVisible,
                         "托盘登录时先抵达的启动应占用环境。");

@@ -70,8 +70,7 @@ internal static partial class SelfTestRunner
                 using var saved = JsonDocument.Parse(File.ReadAllBytes(configPath));
                 keptSelection = saved.RootElement.GetProperty("ActiveConfigurationId").GetGuid() == viewed
                     && window.Dispatcher.Invoke(() => window.Sidebar.ConfigurationList.ActiveConfigurationId == viewed
-                        && window.LogLines.OfType<LogEntry>()
-                            .Any(e => e.TaskLabel == "定时" && e.Message == $"启动「{target.Name}」"));
+                        && ActivityOf(window, target.Id).Contains($"启动「{target.Name}」"));
             };
             var start = window.TryStartScheduledRunAsync(target.Id);
             await Task.WhenAny(start, launched.Task).WaitAsync(token);
@@ -93,8 +92,7 @@ internal static partial class SelfTestRunner
                 WorkerState = WorkerState.NotReady, StateRevision = 2, LastRun = terminal
             };
             await pipe.WriteAsync(StateEvent(idle), token);
-            PumpUntil(() => window.LogLines.OfType<LogEntry>()
-                .Any(e => e.TaskLabel == "定时" && e.Message == "全部完成，已关闭桌面分身"),
+            PumpUntil(() => ActivityOf(window, target.Id).Contains("全部完成，已关闭桌面分身"),
                 "匹配的成功终态到达时，即使 Worker 已 NotReady，也应显示关闭分身的运行动态。");
             Require(!session.HasChildSession && wts.LogoffAttempts.SequenceEqual([sessionId, sessionId]),
                 "成功收尾应再注销一次本次定时任务自己的分身。");

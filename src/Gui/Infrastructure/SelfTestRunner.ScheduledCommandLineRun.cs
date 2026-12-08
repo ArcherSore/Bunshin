@@ -129,13 +129,13 @@ internal static partial class SelfTestRunner
                     }
                     PumpUntil(() => scheduled.IsCompleted || warnings.Count > expectedWarnings,
                         "定时应在命令行任务绑定后跳过。");
-                    Require(scheduled.IsCompletedSuccessfully && window.LogLines.OfType<LogEntry>().Any(e =>
-                        e.TaskLabel == "定时" && e.Message.Contains("周常") && e.Message.Contains("命令行任务尚未结束")),
+                    Require(scheduled.IsCompletedSuccessfully && ActivityOf(window, target).Any(message =>
+                        message.Contains("周常") && message.Contains("命令行任务尚未结束")),
                         "强制定时应记录命令行任务尚未结束。");
                     Require(warnings.Count == expectedWarnings && workers.Count == 1
                         && wts.LogoffAttempts.Count == 0 && !stopReply.Task.IsCompleted,
                         "跳过时不得追加倒计时、停止任务或更换分身。");
-                    var scheduleEntries = window.LogLines.OfType<LogEntry>().Count(e => e.TaskLabel == "定时");
+                    var scheduleEntries = ActivityOf(window, target).Length;
                     // Stop belongs to the running configuration's own panel.
                     ClickConfiguration(window, daily);
                     PumpUntil(() => HeaderShows(window, "StopPlanButton", enabled: true), "切到命令行任务的配置后应可停止它。");
@@ -148,7 +148,7 @@ internal static partial class SelfTestRunner
                     var recheck = window.CheckScheduledRunsAsync();
                     PumpUntil(() => recheck.IsCompleted, "同一分钟的复查应完成。");
                     recheck.GetAwaiter().GetResult();
-                    Require(window.LogLines.OfType<LogEntry>().Count(e => e.TaskLabel == "定时") == scheduleEntries
+                    Require(ActivityOf(window, target).Length == scheduleEntries
                         && workers.Count == 1 && wts.LogoffAttempts.Count == 0, "已跳过的机会不得再次处理。");
                     return;
                 }
@@ -220,7 +220,8 @@ internal static partial class SelfTestRunner
 
         if (quitAfterRun) {
             WithRuntimeControlWindow(logger, directory, reopened => {
-                Require(!reopened.LogLines.OfType<LogEntry>().Any(e => e.TaskLabel == "定时"),
+                Require(ActivityOf(reopened, target).Length == 0
+                    && !ActivityOf(reopened, daily).Any(message => message.Contains("「日常」")),
                     "同一分钟重新打开窗口后，不得补跑已跳过的机会。");
             }, scheduleClock: clock, prepareEnvironment: (_, _, _) => throw new InvalidOperationException("意外补跑"));
         }

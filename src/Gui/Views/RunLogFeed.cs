@@ -4,79 +4,248 @@ using Protocol;
 
 namespace Gui.Views;
 
-// The newest-first activity list. Consecutive entries from one Plan Item share a group heading at their newest end,
-// so a new entry joins the group under the top heading or starts a new group above it.
-internal sealed class RunLogFeed(ObservableCollection<object> items, int capacity)
+// One Run of a configuration's 运行动态 as the test entry reads it: its heading (null for entries outside any Run)
+// and its entries, newest first.
+internal sealed record RunActivityView(RunLogHeader? Heading, IReadOnlyList<LogEntry> Entries);
+
+// One configuration's 运行动态, newest first. Each Run is a section under its RunLogHeader; within it, consecutive
+// entries from one Plan Item share a RunLogGroup heading at their newest end. Entries that name no Run form a section
+// without a heading. A late entry goes back into its own Run's section.
+internal sealed class RunLogFeed(int capacity)
 {
-    internal const string EnvironmentLabel = "桌面分身";
-    private WorkerSnapshot? _worker;
+    private sealed class Section(Guid? runId, bool headed)
+    {
+        internal Guid? RunId { get; } = runId;
+        internal bool Headed { get; } = headed;
+        internal int Rows { get; set; }
+        internal int Entries { get; set; }
+    }
+
+    // In the same order as Items.
+    private readonly List<Section> _sections = [];
+
+    internal ObservableCollection<object> Items { get; } = [];
 
     internal int EntryCount { get; private set; }
 
-    // Returns how many rows were inserted at the top, so a reader scrolled away can keep their place.
-    internal int Add(LogEntry entry)
+    // A Run submitted again under the same Run ID keeps its place and takes the new heading.
+    internal void Open(RunLogHeader header)
     {
-        var inserted = 1;
-        if (items.Count != 0 && items[0] is RunLogGroup { PlanItemId: var top } heading && top == entry.PlanItemId
-            && heading.RunId == entry.RunId && (top.HasValue || heading.Label == (entry.TaskLabel ?? EnvironmentLabel))) {
-            items.Insert(1, entry);
-            // A heading made before the Run Plan label was known takes it from the first entry that has it.
-            if (entry.TaskLabel is { } label && label != heading.Label) {
-                items[0] = heading with { Label = label };
-            }
-        } else {
-            items.Insert(0, entry);
-            items.Insert(0, new RunLogGroup(entry.PlanItemId, entry.TaskLabel ?? EnvironmentLabel) {
-                RunId = entry.RunId,
-                Status = StatusOf(entry.RunId, entry.PlanItemId)
-            });
-            inserted = 2;
-        }
-        EntryCount++;
-        while (EntryCount > capacity) {
-            items.RemoveAt(items.Count - 1);
-            EntryCount--;
-            if (items[^1] is RunLogGroup) {
-                items.RemoveAt(items.Count - 1);
-            }
-        }
-        return inserted;
-    }
-
-    // Keep the last known status when a completed Run falls out of the Worker's reported history.
-    internal void Observe(WorkerSnapshot? worker)
-    {
-        if (ReferenceEquals(_worker, worker)) {
+        var index = _sections.FindIndex(section => section.RunId == header.RunId);
+        if (index >= 0 && _sections[index].Headed) {
+            Items[StartOf(index)] = header;
             return;
         }
-        _worker = worker;
-        for (var index = 0; index < items.Count; index++) {
-            if (items[index] is RunLogGroup group && StatusOf(group.RunId, group.PlanItemId) is
-                var status and not RunLogStatus.None && status != group.Status) {
-                items[index] = group with { Status = status };
+        _sections.Insert(0, new(header.RunId, headed: true) { Rows = 1 });
+        Items.Insert(0, header);
+        Trim();
+    }
+
+    // The heading is used only when the entry's Run has no section here yet. Returns the rows inserted, so a reader
+    // scrolled away can keep their place.
+    internal (int Index, int Count) Add(LogEntry entry, RunLogHeader? heading = null)
+    {
+        var index = entry.RunId is { } runId ? _sections.FindIndex(section => section.RunId == runId)
+            : _sections.Count != 0 && _sections[0].RunId is null ? 0 : -1;
+        var opened = index < 0;
+        if (opened) {
+            index = 0;
+            _sections.Insert(0, new(entry.RunId, heading is not null));
+            if (heading is not null) {
+                Items.Insert(0, heading);
+                _sections[0].Rows = 1;
+            }
+        }
+        var section = _sections[index];
+        var start = StartOf(index);
+        var first = start + (section.Headed ? 1 : 0);
+        var at = first;
+        int rows;
+        if (entry.PlanItemId is { } itemId && first < start + section.Rows
+            && Items[first] is RunLogGroup { PlanItemId: var top } group && top == itemId) {
+            at = first + 1;
+            Items.Insert(at, entry);
+            // A heading made before the Run Plan label was known takes it from the first entry that has it.
+            if (entry.TaskLabel is { } label && label != group.Label) {
+                Items[first] = group with { Label = label };
+            }
+            rows = 1;
+        } else if (entry.PlanItemId is { } newItem) {
+            Items.Insert(first, entry);
+            Items.Insert(first, new RunLogGroup(newItem, entry.TaskLabel ?? string.Empty) { RunId = entry.RunId });
+            rows = 2;
+        } else {
+            Items.Insert(first, entry);
+            rows = 1;
+        }
+        section.Rows += rows;
+        section.Entries++;
+        EntryCount++;
+        Trim();
+        // A late entry can take its old Run out with it.
+        return !_sections.Contains(section) ? (0, 0) : opened ? (start, first - start + rows) : (at, rows);
+    }
+
+    // Whole Runs go, oldest first; a heading without entries counts as one. A single Run longer than the capacity
+    // loses its oldest entries instead, so the Run still running keeps its heading.
+    private void Trim()
+    {
+        while (_sections.Count > 1 && _sections.Sum(section => Math.Max(section.Entries, 1)) > capacity) {
+            var last = _sections[^1];
+            for (var row = 0; row < last.Rows; row++) {
+                Items.RemoveAt(Items.Count - 1);
+            }
+            EntryCount -= last.Entries;
+            _sections.RemoveAt(_sections.Count - 1);
+        }
+        while (EntryCount > capacity) {
+            var only = _sections[0];
+            Items.RemoveAt(Items.Count - 1);
+            only.Rows--;
+            only.Entries--;
+            EntryCount--;
+            if (Items[^1] is RunLogGroup) {
+                Items.RemoveAt(Items.Count - 1);
+                only.Rows--;
             }
         }
     }
 
-    private RunLogStatus StatusOf(Guid? runId, Guid? itemId)
+    private int StartOf(int index)
     {
-        if (runId is null || itemId is null) {
-            return RunLogStatus.None;
+        var start = 0;
+        for (var section = 0; section < index; section++) {
+            start += _sections[section].Rows;
         }
-        var run = _worker?.ActiveRun?.RunId == runId ? _worker.ActiveRun
-            : _worker?.LastRun?.RunId == runId ? _worker.LastRun : null;
-        return run?.Items.FirstOrDefault(candidate => candidate.PlanItemId == itemId) is { } item ? RunProgress.Map(item) switch {
-            PlanItemProgress.Running => RunLogStatus.Running,
-            PlanItemProgress.Succeeded => RunLogStatus.Succeeded,
-            PlanItemProgress.Failed => RunLogStatus.Failed,
-            PlanItemProgress.Stopped => RunLogStatus.Stopped,
-            _ => RunLogStatus.None
-        } : RunLogStatus.None;
+        return start;
+    }
+
+    // Headings keep their last known status when the Run is no longer reported.
+    internal void Observe(Func<Guid, RunLogStatus> runStatus, Func<Guid, Guid, RunLogStatus> itemStatus)
+    {
+        for (var index = 0; index < Items.Count; index++) {
+            if (Items[index] is RunLogHeader header) {
+                if (runStatus(header.RunId) is var status and not RunLogStatus.None && status != header.Status) {
+                    Items[index] = header with { Status = status };
+                }
+            } else if (Items[index] is RunLogGroup { RunId: { } runId, PlanItemId: { } itemId } group
+                && itemStatus(runId, itemId) is var state and not RunLogStatus.None && state != group.Status) {
+                Items[index] = group with { Status = state };
+            }
+        }
+    }
+
+    internal IReadOnlyList<RunActivityView> Read()
+    {
+        var views = new List<RunActivityView>();
+        var row = 0;
+        foreach (var section in _sections) {
+            var rows = Items.Skip(row).Take(section.Rows).ToArray();
+            views.Add(new(rows.OfType<RunLogHeader>().SingleOrDefault(), rows.OfType<LogEntry>().ToArray()));
+            row += section.Rows;
+        }
+        return views;
     }
 
     internal void Clear()
     {
-        items.Clear();
+        Items.Clear();
+        _sections.Clear();
         EntryCount = 0;
     }
+}
+
+// The 运行动态 of every configuration, kept in memory until the GUI exits, and which configuration each Run of this
+// process belongs to. A Run's binding outlives its persisted claim, so its late Worker logs and closing entries still
+// find their configuration; only deleting the configuration drops it. Used on the GUI dispatcher only.
+internal sealed class RunActivity(int capacity)
+{
+    private sealed class Binding(Guid configurationId, RunLogHeader heading)
+    {
+        internal Guid ConfigurationId { get; } = configurationId;
+        internal RunLogHeader Heading { get; set; } = heading;
+    }
+
+    private readonly Dictionary<Guid, RunLogFeed> _feeds = [];
+    private readonly Dictionary<Guid, Binding> _runs = [];
+
+    internal RunLogFeed FeedFor(Guid configurationId)
+    {
+        if (!_feeds.TryGetValue(configurationId, out var feed)) {
+            feed = new RunLogFeed(capacity);
+            _feeds.Add(configurationId, feed);
+        }
+        return feed;
+    }
+
+    internal bool Knows(Guid runId) => _runs.ContainsKey(runId);
+
+    internal Guid? ConfigurationOf(Guid runId) => _runs.GetValueOrDefault(runId)?.ConfigurationId;
+
+    // A Run starts its section with a heading before any of its logs arrive.
+    internal void Open(Guid configurationId, RunLogHeader heading)
+    {
+        _runs[heading.RunId] = new(configurationId, heading);
+        FeedFor(configurationId).Open(heading);
+    }
+
+    // An entry of a Run goes to the Run's configuration and is dropped when no configuration owns the Run; any other
+    // entry goes to the configuration given. Returns where it went and the rows it inserted.
+    internal (Guid ConfigurationId, int Index, int Count)? Add(LogEntry entry, Guid? configurationId = null)
+    {
+        if (entry.RunId is { } runId) {
+            if (_runs.GetValueOrDefault(runId) is not { } binding) return null;
+            var (index, count) = FeedFor(binding.ConfigurationId).Add(entry, binding.Heading);
+            return (binding.ConfigurationId, index, count);
+        }
+        if (configurationId is not { } id) return null;
+        var (at, rows) = FeedFor(id).Add(entry);
+        return (id, at, rows);
+    }
+
+    // Clearing keeps the bindings, so a Run still going reopens its section with its next entry.
+    internal void Clear(Guid configurationId) => _feeds.GetValueOrDefault(configurationId)?.Clear();
+
+    internal void Forget(Guid configurationId)
+    {
+        _feeds.Remove(configurationId);
+        foreach (var runId in _runs.Where(run => run.Value.ConfigurationId == configurationId).Select(run => run.Key)
+            .ToArray()) {
+            _runs.Remove(runId);
+        }
+    }
+
+    // runOf finds a Run's latest snapshot; notStarted tells a Run the Worker refused from one not reported yet.
+    internal void Observe(Func<Guid, RunSnapshot?> runOf, Func<Guid, bool> notStarted)
+    {
+        foreach (var binding in _runs.Values) {
+            var runId = binding.Heading.RunId;
+            var status = runOf(runId) is { } run ? StatusOf(run.State)
+                : notStarted(runId) ? RunLogStatus.Failed : RunLogStatus.None;
+            if (status != RunLogStatus.None && status != binding.Heading.Status) {
+                binding.Heading = binding.Heading with { Status = status };
+            }
+        }
+        foreach (var feed in _feeds.Values) {
+            feed.Observe(runId => _runs.GetValueOrDefault(runId)?.Heading.Status ?? RunLogStatus.None,
+                (runId, itemId) => runOf(runId)?.Items.FirstOrDefault(item => item.PlanItemId == itemId) is { } item
+                    ? RunProgress.Map(item) switch {
+                        PlanItemProgress.Running => RunLogStatus.Running,
+                        PlanItemProgress.Succeeded => RunLogStatus.Succeeded,
+                        PlanItemProgress.Failed => RunLogStatus.Failed,
+                        PlanItemProgress.Stopped => RunLogStatus.Stopped,
+                        _ => RunLogStatus.None
+                    } : RunLogStatus.None);
+        }
+    }
+
+    private static RunLogStatus StatusOf(RunState state) => state switch {
+        RunState.Succeeded => RunLogStatus.Succeeded,
+        RunState.Failed => RunLogStatus.Failed,
+        RunState.Cancelled => RunLogStatus.Stopped,
+        _ => RunLogStatus.Running
+    };
+
+    internal IReadOnlyList<RunActivityView> Read(Guid configurationId) =>
+        _feeds.GetValueOrDefault(configurationId)?.Read() ?? [];
 }

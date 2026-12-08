@@ -57,10 +57,11 @@ public partial class MainWindow
         } else if (notice.Intent is { Source: RunSource.Scheduled } scheduled) {
             var label = scheduled.Label ?? ScheduleLabel;
             if (notice.Kind == NoticeKind.NotStarted) {
-                return ReportScheduledStartFailure(scheduled.ConfigurationName,
-                    detail ?? (error is WorkerProtocolErrorException ? "桌面分身启动失败（任务提交未成功）" : "桌面分身启动失败（任务未被接纳）"), error, label);
+                return ReportScheduledStartFailure([scheduled.Input.ConfigurationId], scheduled.ConfigurationName,
+                    detail ?? (error is WorkerProtocolErrorException ? "桌面分身启动失败（任务提交未成功）" : "桌面分身启动失败（任务未被接纳）"),
+                    error, label, notice.Run.RunId);
             } else {
-                AddScheduleActivity($"「{scheduled.ConfigurationName}」：{detail}", LogLevel.Error, label);
+                AddRunActivity(notice.Run.RunId, $"「{scheduled.ConfigurationName}」：{detail}", LogLevel.Error);
                 return Notify(new($"「{scheduled.ConfigurationName}」运行未确认", notice.Detail, true, notice.Operation, error));
             }
         } else if (notice.Intent == null) {

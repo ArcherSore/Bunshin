@@ -31,7 +31,7 @@ internal sealed class RunLifecycleHost : IDisposable
     internal RunOrchestration Orchestration { get; private set; } = new(new());
     private RunLifecycleState State => Orchestration.Lifecycle;
     internal event Action<RunSnapshot>? ScheduledCompleted;
-    internal event Action? ScheduledCleanupCompleted;
+    internal event Action<RunKey>? ScheduledCleanupCompleted;
     internal event Func<ScheduledSettlement, Task>? CleanupPending;
     internal event Action? Changed;
 
@@ -186,7 +186,7 @@ internal sealed class RunLifecycleHost : IDisposable
         }
         if (input is LifecycleEvent.EnvironmentRecovered && Orchestration.Scheduled is { NeedsCleanup: true } pending) {
             SetCleanup(pending.Key, CleanupStage.Finished);
-            ScheduledCleanupCompleted?.Invoke();
+            ScheduledCleanupCompleted?.Invoke(pending.Key);
         }
         if (State.ExitCommitted) {
             Orchestration = new(State);

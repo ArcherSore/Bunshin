@@ -146,6 +146,7 @@ internal static partial class SelfTestRunner
         new(Group.Project, nameof(VerifyScheduledRun), c => VerifyScheduledRun(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyForcedScheduledStart), c => VerifyForcedScheduledStart(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyGroupRun), c => VerifyGroupRun(c.Logger, c.Directory)),
+        new(Group.Project, nameof(VerifyRunActivity), c => VerifyRunActivity(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyRunningConfigurationLock),
             c => VerifyRunningConfigurationLock(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyGroupStructureLock), c => VerifyGroupStructureLock(c.Logger, c.Directory)),
@@ -1029,32 +1030,59 @@ internal static partial class SelfTestRunner
             && fallback.TaskLabel == "Fallback" && environment.TaskLabel is null && environment.PlanItemId is null,
             "运行日志必须保留 RunId 与 PlanItemId，标签按 Run Plan TaskLabel、TaskName 回退。");
 
-        var items = new ObservableCollection<object>();
-        var feed = new RunLogFeed(items, capacity: 3);
+        var feed = new RunLogFeed(capacity: 3);
+        var items = feed.Items;
+        var heading = new RunLogHeader(runId, "手动", DateTimeOffset.Now);
         object[] Headings() => items.OfType<RunLogGroup>().ToArray();
-        Require(feed.Add(firstLog) == 2 && feed.Add(firstLog with { Message = "later" }) == 1
-            && items[0] is RunLogGroup { PlanItemId: var top } && top == first && Headings().Length == 1
-            && ReferenceEquals(items[1], items.OfType<LogEntry>().First()) && items[1] is LogEntry { Message: "later" },
-            "同一 Plan Item 的新日志必须加入当前分组顶部，标题随之移动且不重复。");
-        Require(feed.Add(secondLog) == 2 && Headings().Length == 2,
-            "同一 TaskName、不同 PlanItemId 必须产生不同分组。");
-        feed.Add(environment);
-        feed.Add(environment with { Message = "newer" });
-        Require(feed.EntryCount == 3 && items.Count == 5
-            && items[0] is RunLogGroup { Label: RunLogFeed.EnvironmentLabel }
-            && items[^1] is LogEntry { PlanItemId: var oldest } && oldest == second,
-            "超过上限时必须移除最旧的日志及其空分组，没有 PlanItemId 的日志归入运行环境。");
-        feed.Add(environment with { TaskLabel = "定时" });
-        feed.Add(environment);
-        Require(items.OfType<RunLogGroup>().Select(group => group.Label)
-            .SequenceEqual([RunLogFeed.EnvironmentLabel, "定时", RunLogFeed.EnvironmentLabel]),
-            "运行环境和定时条目应各自显示正确的分组标签。");
+        Require(feed.Add(firstLog, heading) == (0, 3) && feed.Add(firstLog with { Message = "later" }) == (2, 1)
+            && Equals(items[0], heading) && items[1] is RunLogGroup { PlanItemId: var top } && top == first
+            && Headings().Length == 1 && items[2] is LogEntry { Message: "later" },
+            "Run 标题在最上；同一 Plan Item 的新日志必须加入当前分组顶部，分组标题不重复。");
+        Require(feed.Add(secondLog) == (1, 2) && Headings().Length == 2 && Equals(items[0], heading),
+            "同一 TaskName、不同 PlanItemId 必须在同一 Run 标题下产生不同分组。");
+        var runLevel = firstLog with { PlanItemId = null, TaskLabel = null, Message = "环境" };
+        feed.Add(runLevel);
+        Require(feed.EntryCount == 3 && Equals(items[0], heading) && items[1] is LogEntry { Message: "环境" }
+            && items[^1] is LogEntry { Message: "later" } && Headings().Length == 2,
+            "单次 Run 超过上限时只移除该 Run 最旧的日志，保留标题；没有 PlanItemId 的日志直接挂在 Run 标题下。");
+        var next = new RunLogHeader(Guid.NewGuid(), "定时", DateTimeOffset.Now);
+        feed.Open(next);
+        feed.Add(runLevel with { RunId = next.RunId, Message = "next" });
+        Require(feed.EntryCount == 1 && !items.Contains(heading) && feed.Read() is [{ Heading: var kept, Entries: [{ Message: "next" }] }]
+            && kept == next, "超过上限时必须整段淘汰最旧的 Run。");
         feed.Clear();
-        Require(items.Count == 0 && feed.EntryCount == 0, "清空后所有分组都必须消失。");
-        feed.Add(firstLog with { TaskLabel = "Daily" });
+        Require(items.Count == 0 && feed.EntryCount == 0 && feed.Read().Count == 0, "清空后所有 Run 都必须消失。");
+        feed.Add(firstLog with { TaskLabel = "Daily" }, heading);
         feed.Add(firstLog);
-        Require(Headings().Length == 1 && items[0] is RunLogGroup { Label: "日常任务" },
+        Require(Headings().Length == 1 && items[1] is RunLogGroup { Label: "日常任务" },
             "分组标题在 Run Plan 标签可用后必须更新为该标签。");
+
+        // A late entry goes back under its own Run; entries outside any Run form a section of their own.
+        var wide = new RunLogFeed(capacity: 10);
+        var later = new RunLogHeader(Guid.NewGuid(), "手动", DateTimeOffset.Now);
+        wide.Add(runLevel with { Message = "a1" }, heading);
+        wide.Add(runLevel with { RunId = later.RunId, Message = "b1" }, later);
+        Require(wide.Add(runLevel with { Message = "a2" }) == (3, 1)
+            && wide.Read() is [{ Heading: var newer }, { Heading: var older, Entries: [{ Message: "a2" }, { Message: "a1" }] }]
+            && newer == later && older == heading, "迟到的日志必须回到它所属 Run 的段落。");
+        wide.Add(new LogEntry(DateTimeOffset.Now, LogLevel.Info, "loose"));
+        Require(wide.Read() is [{ Heading: null, Entries: [{ Message: "loose" }] }, _, _],
+            "不属于任何 Run 的条目不应挂在别的 Run 标题下。");
+
+        // The store files a Run's entries by its binding, which clearing keeps and deleting the configuration drops.
+        var activity = new RunActivity(capacity: 10);
+        var (owner, other) = (Guid.NewGuid(), Guid.NewGuid());
+        activity.Open(owner, heading);
+        Require(activity.Add(runLevel with { RunId = Guid.NewGuid() }) is null
+            && activity.Add(runLevel)?.ConfigurationId == owner && activity.Read(other).Count == 0,
+            "Run 的日志只进入它所属的配置，无归属的 Run 不进任何运行动态。");
+        activity.Clear(owner);
+        Require(activity.Read(owner).Count == 0 && activity.Add(runLevel)?.ConfigurationId == owner
+            && activity.Read(owner) is [{ Heading.RunId: var reopened, Entries.Count: 1 }] && reopened == runId,
+            "清空后仍在运行的 Run 的新日志应接着出现在原配置。");
+        activity.Forget(owner);
+        Require(activity.Read(owner).Count == 0 && activity.Add(runLevel) is null,
+            "删除配置后它的运行动态和 Run 归属都应丢弃。");
     }
 
     private static void VerifyUnsupportedProjectConstraints(string testDirectory, string sourceProjectDirectory)

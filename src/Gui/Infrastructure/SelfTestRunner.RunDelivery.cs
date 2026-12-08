@@ -145,8 +145,8 @@ internal static partial class SelfTestRunner
                             PumpUntil(() => duringDialog.IsCompleted, "手动错误框打开期间定时准入应返回。");
                             if (scenario == ManualSettlement.DialogGate && duringDialog.Result.RunId.HasValue) {
                                 finishScheduled.SetResult();
-                                PumpUntil(() => window.LogLines.OfType<Gui.Models.LogEntry>()
-                                    .Any(e => e.Message == "全部完成，已关闭桌面分身"), "新 Run 成功后应在旧错误框内完成收尾。");
+                                PumpUntil(() => ActivityOf(window, weekly).Contains("全部完成，已关闭桌面分身"),
+                                    "新 Run 成功后应在旧错误框内完成收尾。");
                                 cleaned = !session.HasChildSession && completed.SequenceEqual([duringDialog.Result.RunId.Value])
                                     && notices.Count(n => n.Title == "「周常」已完成") == 1;
                             }

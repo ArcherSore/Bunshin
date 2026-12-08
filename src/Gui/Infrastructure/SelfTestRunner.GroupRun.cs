@@ -35,7 +35,8 @@ internal static partial class SelfTestRunner
         internal Guid A, B, C, Group;
         internal bool PreparedOverOldSession;
 
-        internal IEnumerable<string> Activity => Window.LogLines.OfType<LogEntry>().Reverse().Select(e => e.Message);
+        // One configuration's 运行动态, oldest first.
+        internal string[] Activity(Guid id) => [.. ActivityOf(Window, id).Reverse()];
     }
 
     private static void RequireViewing(MainWindow window, string projectDirectory, Guid id)
@@ -96,10 +97,12 @@ internal static partial class SelfTestRunner
                 "整组应按开始时的顺序跳过不参与的配置，保留用户选择，每项都先关闭旧分身再准备。");
             Require(records.For(f.A)?.RunId == a.Run.RunId && records.For(f.B) is null,
                 "每项结果应写入该配置自己的运行记录。");
-            Require(f.Session.HasChildSession && !f.Activity.Contains("全部完成，已关闭桌面分身"),
+            Require(f.Session.HasChildSession && !f.Activity(f.A).Contains("全部完成，已关闭桌面分身") && !f.Activity(f.C).Contains("全部完成，已关闭桌面分身"),
                 "手动运行整组结束后应保留最后一项的分身。");
-            Require(f.Activity.Where(line => line.StartsWith("启动「") || line.StartsWith("整组「")).SequenceEqual(
-                ["启动「甲」（1/2）", "启动「丙」（2/2）", "整组「日常组」已结束"]), "运行动态应依次记录每项和整组结束。");
+            static bool Milestone(string line) => line.StartsWith("启动「") || line.StartsWith("整组「");
+            Require(f.Activity(f.A).Where(Milestone).SequenceEqual(["启动「甲」（1/2）"])
+                && f.Activity(f.C).Where(Milestone).SequenceEqual(["启动「丙」（2/2）", "整组「日常组」已结束"]),
+                "每项的启动记入该项自己的运行动态，整组结束记在最后运行的一项。");
         }, beforePrepare: async name => {
             if (name != "丙") return;
             cWaiting = true;
@@ -154,10 +157,10 @@ internal static partial class SelfTestRunner
             rejected.GetAwaiter().GetResult();
             FinishGroupMember(f, AcceptGroupMember(f, 1), RunState.Succeeded);
             PumpUntil(() => f.Window.CurrentGroupRun is null, "被拒绝的成员后整组应继续到结束。");
-            var failures = f.Window.LogLines.OfType<LogEntry>().Where(e => e.Message.Contains("未能启动")).ToList();
-            Require(failures.Count > 0 && failures.All(e => e.TaskLabel == "配置组")
+            Require(f.Activity(f.A).Any(line => line.Contains("未能启动")) && !f.Activity(f.C).Any(line => line.Contains("未能启动"))
+                && f.Window.ActivityFor(f.A) is [{ Heading: { Trigger: "配置组", Status: RunLogStatus.Failed } }, ..]
                 && f.Notices.Where(n => n.Contains("未能启动")).All(n => n.StartsWith("配置组任务未能启动")),
-                "手动整组成员的启动失败应以「配置组」标注，不是「定时」。");
+                "手动整组成员的启动失败应记入该成员被拒绝的 Run，标题标注「配置组」并显示失败，提醒不写「定时」。");
         });
 
         // Stopping from the group header while A runs stops A and leaves C unstarted and the environment in place.
@@ -188,7 +191,7 @@ internal static partial class SelfTestRunner
             FinishGroupMember(f, a, RunState.Cancelled);
             PumpUntil(() => f.Window.CurrentGroupRun is null, "当前项停止后整组应结束。");
             Require(f.Prepared.SequenceEqual([f.A]) && f.Session.HasChildSession && f.Wts.LogoffAttempts.Count == 0
-                && f.Activity.Contains("整组「日常组」已停止"), "停止整组不再运行剩余项，并保留分身。");
+                && f.Activity(f.A).Contains("整组「日常组」已停止"), "停止整组不再运行剩余项，并保留分身。");
             Require(header.PlayGlyph.Visibility == Visibility.Visible && header.RunButton.IsEnabled
                 && header.StopGlyph.Visibility == Visibility.Collapsed, "整组结束后组标题应恢复运行整组。");
         });
@@ -212,7 +215,7 @@ internal static partial class SelfTestRunner
             var gateReleased = f.Runtime.RunExclusiveAsync(() => Task.CompletedTask);
             PumpUntil(() => gateReleased.IsCompleted, "准备续跑结束后应释放运行环境。");
             logger.EntryWritten -= Record;
-            Require(plans.Count == 1 && f.Prepared.SequenceEqual([f.A, f.C]) && f.Activity.Contains("整组「日常组」已停止"),
+            Require(plans.Count == 1 && f.Prepared.SequenceEqual([f.A, f.C]) && f.Activity(f.A).Contains("整组「日常组」已停止"),
                 "准备中停止整组不应提交 C。");
         }, beforePrepare: async name => {
             if (name != "丙") return;
@@ -262,7 +265,7 @@ internal static partial class SelfTestRunner
             FinishGroupMember(f, a, RunState.Succeeded);
             PumpUntil(() => f.Window.CurrentGroupRun is null, "换场前查询分身失败后整组应结束。");
             f.Wts.QueryFails = false;
-            Require(f.Prepared.SequenceEqual([f.A]) && f.Activity.Contains("整组「日常组」已中止"),
+            Require(f.Prepared.SequenceEqual([f.A]) && f.Activity(f.A).Contains("整组「日常组」已中止"),
                 "续跑失败时应中止剩余项并记明。");
         });
 
@@ -275,7 +278,7 @@ internal static partial class SelfTestRunner
             FinishGroupMember(f, a, RunState.Succeeded);
             PumpUntil(() => f.Window.CurrentGroupRun is null, "旧分身未能关闭时整组应中止。");
             Require(f.Prepared.SequenceEqual([f.A]) && f.Notices.Count(n => n.Contains("旧的桌面分身未能关闭")) == 1
-                && f.Activity.Contains("整组「日常组」已中止"), "换场未确认旧分身结束时应只报告一次并中止剩余项。");
+                && f.Activity(f.A).Contains("整组「日常组」已中止"), "换场未确认旧分身结束时应只报告一次并中止剩余项。");
         });
 
         // Ending the environment, exiting or closing for an update outranks the group.
@@ -313,7 +316,7 @@ internal static partial class SelfTestRunner
             PumpUntil(() => single.IsCompleted, "单份定时应已提交。");
             var group = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
             Require(group.IsCompletedSuccessfully && group.Result.Disposition == ScheduledRunDisposition.Busy
-                && f.Activity.Last() == "跳过运行整组：正在运行其他任务", "环境忙时运行整组应立即跳过并记明原因。");
+                && f.Activity(f.A).Last() == "跳过运行整组：正在运行其他任务" && f.Activity(f.C).Last() == "跳过运行整组：正在运行其他任务", "环境忙时运行整组应立即跳过并记明原因。");
             FinishGroupMember(f, a, RunState.Succeeded);
             PumpUntil(() => !f.Session.HasChildSession, "单份定时成功后应收尾。");
             Require(f.Prepared.SequenceEqual([f.A]) && f.Window.CurrentGroupRun is null, "被拒绝的运行整组不应排队。");
@@ -328,10 +331,10 @@ internal static partial class SelfTestRunner
                 FinishGroupMember(f, AcceptGroupMember(f, 1), last);
                 PumpUntil(() => f.Window.CurrentGroupRun is null, "定时整组应结束。");
                 if (last == RunState.Succeeded) {
-                    PumpUntil(() => !f.Session.HasChildSession && f.Activity.Contains("全部完成，已关闭桌面分身"),
+                    PumpUntil(() => !f.Session.HasChildSession && f.Activity(f.C).Contains("全部完成，已关闭桌面分身"),
                         "最后一项成功后应关闭分身。");
                     Require(f.Wts.LogoffAttempts.SequenceEqual([f.SessionId, f.SessionId])
-                        && f.Activity.Count(line => line == "全部完成，已关闭桌面分身") == 1,
+                        && f.Activity(f.C).Count(line => line == "全部完成，已关闭桌面分身") == 1 && !f.Activity(f.A).Contains("全部完成，已关闭桌面分身"),
                         "定时整组只在最后一项成功后收尾一次，中间项由换场关闭。");
                 } else {
                     PumpUntil(() => f.Notices.Any(n => n.StartsWith("「丙」运行失败")), "应交付最后一项的失败提醒。");
@@ -356,13 +359,13 @@ internal static partial class SelfTestRunner
                 FinishGroupMember(f, AcceptGroupMember(f, 0), RunState.Succeeded);
                 FinishGroupMember(f, AcceptGroupMember(f, 1), last);
                 PumpUntil(() => f.Window.CurrentGroupRun is null, "定时整组应结束。");
-                Require(f.Prepared.SequenceEqual([f.A, f.C]) && f.Activity.Contains("启动「甲」（早班 08:00，1/2）"),
+                Require(f.Prepared.SequenceEqual([f.A, f.C]) && f.Activity(f.A).Contains("启动「甲」（早班 08:00，1/2）"),
                     "到点的组应按顺序换场运行参与的成员。");
                 if (last == RunState.Succeeded) {
-                    PumpUntil(() => !f.Session.HasChildSession && f.Activity.Contains("全部完成，已关闭桌面分身"),
+                    PumpUntil(() => !f.Session.HasChildSession && f.Activity(f.C).Contains("全部完成，已关闭桌面分身"),
                         "最后一项成功后应关闭分身。");
                     Require(f.Wts.LogoffAttempts.SequenceEqual([f.SessionId, f.SessionId])
-                        && f.Activity.Count(line => line == "全部完成，已关闭桌面分身") == 1, "定时整组只收尾一次。");
+                        && f.Activity(f.C).Count(line => line == "全部完成，已关闭桌面分身") == 1 && !f.Activity(f.A).Contains("全部完成，已关闭桌面分身"), "定时整组只收尾一次。");
                 } else {
                     PumpUntil(() => f.Notices.Any(n => n.StartsWith("「丙」运行失败")), "应交付最后一项的失败提醒。");
                     Require(f.Wts.LogoffAttempts.SequenceEqual([f.SessionId]) && f.Session.HasChildSession,
@@ -378,11 +381,12 @@ internal static partial class SelfTestRunner
         WithGroupRun(logger, Path.Combine(directory, "busy"), f => {
             f.Window.Hide();
             Schedule(f, f.Group, 0);
-            Schedule(f, AddLoose(f), 1, 2);
+            var loose = AddLoose(f);
+            Schedule(f, loose, 1, 2);
             busyClock.Advance(TimeSpan.FromMinutes(1));
             _ = f.Window.CheckScheduledRunsAsync();
             var a = AcceptGroupMember(f, 0);
-            int Skips() => f.Activity.Count(line => line == "跳过「戊」：正在运行其他任务");
+            int Skips() => f.Activity(loose).Count(line => line == "跳过「戊」：正在运行其他任务");
             busyClock.Advance(TimeSpan.FromMinutes(1));
             _ = f.Window.CheckScheduledRunsAsync();
             PumpUntil(() => Skips() == 1, "组运行中到点的配置应跳过并记明原因。");
@@ -422,14 +426,14 @@ internal static partial class SelfTestRunner
                     FinishGroupMember(f, a, RunState.Succeeded);
                     FinishGroupMember(f, AcceptGroupMember(f, 1), RunState.Succeeded);
                     PumpUntil(() => f.Window.CurrentGroupRun is null, "取消倒计时后整组应继续到结束。");
-                    Require(f.Prepared.SequenceEqual([f.A, f.C]) && !f.Activity.Contains("整组「日常组」已中止"),
+                    Require(f.Prepared.SequenceEqual([f.A, f.C]) && !f.Activity(f.A).Contains("整组「日常组」已中止") && !f.Activity(f.C).Contains("整组「日常组」已中止"),
                         "取消强制启动后组应继续运行剩余项，不启动到点的配置。");
                     return;
                 }
                 ReplaceMember(f, a, clock);
                 AcceptGroupMember(f, 1);
                 Require(f.Prepared.SequenceEqual([f.A, x]) && f.Window.CurrentGroupRun is null
-                    && f.Activity.Contains("整组「日常组」已中止"), "倒计时结束后应停止当前项、中止剩余项并启动到点的配置。");
+                    && f.Activity(f.A).Contains("整组「日常组」已中止"), "倒计时结束后应停止当前项、中止剩余项并启动到点的配置。");
             }, clock: clock, force: true);
         }
 
@@ -454,7 +458,7 @@ internal static partial class SelfTestRunner
             var c = AcceptGroupMember(f, 1);
             ReplaceMember(f, c, gapClock);
             AcceptGroupMember(f, 2);
-            Require(f.Prepared.SequenceEqual([f.A, f.C, x]) && f.Activity.Contains("整组「日常组」已中止"),
+            Require(f.Prepared.SequenceEqual([f.A, f.C, x]) && f.Activity(f.C).Contains("整组「日常组」已中止"),
                 "倒计时结束后应停止换场后的成员并启动到点的配置。");
         }, beforePrepare: async name => {
             if (name != "丙") return;
@@ -485,7 +489,7 @@ internal static partial class SelfTestRunner
                 ReplaceMember(f, running, clock);
                 AcceptGroupMember(f, 1);
                 Require(f.Prepared.SequenceEqual([x, f.A]) && f.Window.CurrentGroupRun?.GroupId == f.Group
-                    && (replaced == "single" || f.Activity.Contains("整组「小号组」已中止")),
+                    && (replaced == "single" || f.Activity(x).Contains("整组「小号组」已中止")),
                     "倒计时结束后到点的组应顶替正在运行的任务。");
             }, clock: clock, force: true);
         }
@@ -513,9 +517,9 @@ internal static partial class SelfTestRunner
             var countdowns = Countdowns(f);
             clock.Advance(TimeSpan.FromMinutes(1));
             _ = f.Window.CheckScheduledRunsAsync();
-            PumpUntil(() => f.Activity.Any(line => line.StartsWith("「丙」未能启动")), "成员都无法运行的组到点应报告原因。");
+            PumpUntil(() => f.Activity(f.C).Any(line => line.StartsWith("「丙」未能启动")), "成员都无法运行的组到点应报告原因。");
             Require(countdowns.Count == 0 && f.Window.CurrentGroupRun?.GroupId == other && f.Prepared.SequenceEqual([x])
-                && f.Activity.Any(line => line.StartsWith("「甲」未能启动")),
+                && f.Activity(f.A).Any(line => line.StartsWith("「甲」未能启动")),
                 "成员都无法运行的组不应倒计时，也不应中止正在运行的组。");
         }, clock: clock, force: true);
     }
@@ -570,7 +574,7 @@ internal static partial class SelfTestRunner
             Reason: "正在运行其他任务" }, "整组期间普通定时应按忙跳过。");
         var again = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
         Require(again.IsCompletedSuccessfully && again.Result.Disposition == ScheduledRunDisposition.Busy
-            && f.Activity.Last() == "跳过运行整组：正在运行其他任务", "整组期间再次运行整组应立即跳过。");
+            && f.Activity(f.A).Last() == "跳过运行整组：正在运行其他任务" && f.Activity(f.C).Last() == "跳过运行整组：正在运行其他任务", "整组期间再次运行整组应立即跳过。");
     }
 
     private static ContextMenu OpenGroupMenu(ConfigurationGroupHeader header)

@@ -64,8 +64,8 @@ internal static partial class SelfTestRunner
                     }
                     var ended = 0;
                     window.ForcedScheduledStartEnded += (_, _) => ended++;
-                    bool Logged(params string[] parts) => window.LogLines.OfType<LogEntry>()
-                        .Any(e => e.TaskLabel == "定时" && parts.All(part => e.Message.Contains(part)));
+                    bool Logged(Guid id, params string[] parts) =>
+                        ActivityOf(window, id).Any(message => parts.All(message.Contains));
                     bool DialogShown() =>
                         Named<UIElement>(window, "ForcedStartOverlay").Visibility == Visibility.Visible;
                     window.Hide();
@@ -73,9 +73,10 @@ internal static partial class SelfTestRunner
                     var check = window.CheckScheduledRunsAsync();
                     if (scenario == "disabled") {
                         PumpUntil(() => check.IsCompleted, "关闭强制后遇忙应立即跳过。");
-                        Require(Logged("跳过", "第一班", "正在运行其他任务") && countdowns.Count == 0 && notices.Count == 0,
+                        Require(Logged(first, "跳过", "第一班", "正在运行其他任务") && countdowns.Count == 0 && notices.Count == 0,
                             "默认忙碌跳过应有记录且无倒计时或系统提示。");
-                        Require(Logged("跳过", "第二班", "正在运行其他任务") && !Logged("启动「")
+                        Require(Logged(second, "跳过", "第二班", "正在运行其他任务") && !Logged(first, "启动「")
+                            && !Logged(second, "启动「")
                             && project.ActiveConfigurationId == second,
                             "同批后续候选也应在运行动态中记明忙原因，保留当前配置。");
                     } else {
@@ -112,7 +113,7 @@ internal static partial class SelfTestRunner
                         }
                         PumpUntil(() => check.IsCompleted, "取消或到期后应处理完这组机会。");
                         PumpUntil(() => !DialogShown(), "取消或到期后倒计时对话框应关闭。");
-                        Require(ended == 1 && Logged("跳过", "第二班", "第一班", "同时到点"),
+                        Require(ended == 1 && Logged(second, "跳过", "第二班", "第一班", "同时到点"),
                             "一次倒计时只结束一次，同时命中的其余配置应说明胜出者。");
                     }
                     check.GetAwaiter().GetResult();
@@ -125,15 +126,15 @@ internal static partial class SelfTestRunner
                         Require(preparations.Count == 0 && wts.LogoffAttempts.Count == 0
                             && coordinator.Snapshot.WorkerSnapshot?.ActiveRun?.RunId == old.ActiveRun!.RunId,
                             "跳过或取消后应保留当前任务，本分钟不能再次启动。");
-                        Require(scenario != "cancel" || countdowns.Count == 1 && Logged("已取消", "第一班", "当前任务继续"),
+                        Require(scenario != "cancel" || countdowns.Count == 1 && Logged(first, "已取消", "第一班", "当前任务继续"),
                             "取消强制启动应记录原因且不再倒计时。");
                         if (scenario == "disabled") {
                             clock.Advance(TimeSpan.FromMinutes(1));
                             var single = window.CheckScheduledRunsAsync();
                             PumpUntil(() => single.IsCompleted, "下一分钟仅第一班到点时也应立即跳过。");
                             single.GetAwaiter().GetResult();
-                            var activity = window.LogLines.OfType<LogEntry>()
-                                .Where(e => e.TaskLabel == "定时" && e.Timestamp == clock.GetLocalNow()).ToArray();
+                            var activity = new[] { first, second }.SelectMany(window.ActivityFor)
+                                .SelectMany(run => run.Entries).Where(e => e.Timestamp == clock.GetLocalNow()).ToArray();
                             Require(activity is [var skip] && IsScheduledBusySkip(skip.Message, "第一班")
                                 && notices.Count == 0 && wts.LogoffAttempts.Count == 0,
                                 "已有任务运行时，唯一候选的忙原因也应进入当分钟的运行动态。");

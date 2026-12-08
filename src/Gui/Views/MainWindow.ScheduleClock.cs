@@ -64,12 +64,13 @@ public partial class MainWindow
             claimed = ClaimScheduleOpportunities(minute, due.Select(c => c.Id));
         } catch (IOException exception) when ((exception.HResult & 0xffff) == 32) { // ERROR_SHARING_VIOLATION
             foreach (var target in due) {
-                ReportScheduledSkip(target.Name, "定时执行记录正被占用");
+                ReportScheduledSkip(ActivityTargets(target.Id), target.Name, "定时执行记录正被占用");
             }
             return;
         } catch (Exception exception) {
             var names = string.Join("、", due.Select(c => c.Name));
-            ReportScheduledStartFailure(names, "无法保存定时执行记录", exception);
+            ReportScheduledStartFailure(due.SelectMany(c => ActivityTargets(c.Id)), names, "无法保存定时执行记录",
+                exception);
             return;
         }
         var ownsSelection = !_selectingMinute.HasValue;
@@ -85,7 +86,7 @@ public partial class MainWindow
                     skip = "当前时间已离开本次定时的分钟";
                 }
                 if (skip is not null) {
-                    ReportScheduledSkip(target.Name, skip);
+                    ReportScheduledSkip(ActivityTargets(target.Id), target.Name, skip);
                     continue;
                 }
                 try {
@@ -104,7 +105,7 @@ public partial class MainWindow
                         _ => null
                     };
                 } catch (Exception exception) {
-                    ReportScheduledStartFailure(target.Name, "运行环境状态未知", exception);
+                    ReportScheduledStartFailure(ActivityTargets(target.Id), target.Name, "运行环境状态未知", exception);
                     skip = $"「{target.Name}」的启动结果未确认";
                 }
             }

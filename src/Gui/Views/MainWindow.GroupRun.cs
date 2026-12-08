@@ -32,14 +32,14 @@ public partial class MainWindow
         ImmutableArray<Guid> members = [.. group.RunMembers(project.Configurations)];
         var scheduled = mode == GroupRunMode.Scheduled;
         if (members.IsEmpty) {
-            if (scheduled) ReportScheduledSkip(group.Name, NoRunMembersReason);
+            if (scheduled) ReportScheduledSkip(group.MemberIds, group.Name, NoRunMembersReason);
             return new(ScheduledRunDisposition.Invalid, Reason: NoRunMembersReason);
         }
         var start = new GroupRunState(Guid.NewGuid(), groupId, group.Name, mode, members, 0);
         var force = scheduled && _settings.ForceScheduledStart.Value;
-        return await TryStartScheduledAsync(() => start.Name, force,
-            scheduled ? ReportScheduledSkip : (_, reason) =>
-                AddActivityEntry(new(_scheduleClock.GetLocalNow(), LogLevel.Info, $"跳过运行整组：{reason}")),
+        return await TryStartScheduledAsync(() => start.Name, force, members,
+            scheduled ? (name, reason) => ReportScheduledSkip(members, name, reason) : (_, reason) =>
+                AddConfigurationActivity(members, $"跳过运行整组：{reason}"),
             _ => ValidateGroupMembers(members),
             (_, countdownElapsed, previous, exitGeneration) =>
                 StartGroupInGateAsync(start, previous, exitGeneration, policyTime, force, countdownElapsed));
@@ -85,7 +85,7 @@ public partial class MainWindow
     private async Task<ScheduledRunResult> StartGroupInGateAsync(GroupRunState start, ScheduledSettlement? previous,
         int exitGeneration, string? policyTime, bool force, bool countdownElapsed)
     {
-        var admission = await AdmitInGateAsync(start.Name, force, previous, exitGeneration,
+        var admission = await AdmitInGateAsync(start.Name, start.Members, force, previous, exitGeneration,
             () => (null, start.Name));
         if (admission.Refused is { } refused) return refused;
         if (force && ForcedReplacement(admission, countdownElapsed) is { } notYet) return notYet;
@@ -216,9 +216,12 @@ public partial class MainWindow
         return state?.RunId == runId;
     }
 
+    // Written at the end of the member submitted last, or to the current member when none was submitted.
     private void EndGroupRun(GroupRunState state, string outcome)
     {
         _lifecycle.SetGroup(null);
-        AddScheduleActivity($"整组「{state.Name}」{outcome}", label: GroupLabel(state.Mode));
+        var message = $"整组「{state.Name}」{outcome}";
+        if (state.Member is { } member && _activity.Knows(member.RunId)) AddRunActivity(member.RunId, message);
+        else AddConfigurationActivity(state.Members[state.Index], message);
     }
 }
