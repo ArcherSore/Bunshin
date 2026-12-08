@@ -17,6 +17,7 @@ internal sealed class RunLogFeed(int capacity)
     {
         internal Guid? RunId { get; } = runId;
         internal bool Headed { get; } = headed;
+        internal DateTimeOffset? StartedAt { get; init; }
         internal int Rows { get; set; }
         internal int Entries { get; set; }
     }
@@ -41,7 +42,7 @@ internal sealed class RunLogFeed(int capacity)
             Items[StartOf(index)] = header;
             return;
         }
-        _sections.Insert(0, new(header.RunId, headed: true) { Rows = 1 });
+        _sections.Insert(0, new(header.RunId, headed: true) { Rows = 1, StartedAt = header.StartedAt });
         Items.Insert(0, header);
         Trim();
     }
@@ -54,11 +55,13 @@ internal sealed class RunLogFeed(int capacity)
             : _sections.Count != 0 && _sections[0].RunId is null ? 0 : -1;
         var opened = index < 0;
         if (opened) {
-            index = 0;
-            _sections.Insert(0, new(entry.RunId, heading is not null));
+            // A Run coming back after a clear takes its place by start time, so the capacity still takes the oldest.
+            index = heading is null ? 0 : _sections.FindIndex(section => section.StartedAt < heading.StartedAt) is var older
+                and >= 0 ? older : _sections.Count;
+            _sections.Insert(index, new(entry.RunId, heading is not null) { StartedAt = heading?.StartedAt });
             if (heading is not null) {
-                Items.Insert(0, heading);
-                _sections[0].Rows = 1;
+                Items.Insert(StartOf(index), heading);
+                _sections[index].Rows = 1;
             }
         }
         var section = _sections[index];

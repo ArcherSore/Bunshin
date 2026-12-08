@@ -1096,6 +1096,23 @@ internal static partial class SelfTestRunner
         Require(full.Read(owner) is [{ Heading: var survivor, Entries.Count: 2 }] && Equals(survivor, newest)
             && full.Add(runLevel with { Message = "迟到" }) is null && full.Read(owner) is [{ Entries.Count: 2 }],
             "被容量淘汰的 Run 的迟到日志不应重新插到最上面、挤掉更新的 Run。");
+        // A Run reopened after a clear goes back below the newer Run, so the capacity takes it first.
+        var ordered = new RunActivity(capacity: 3);
+        var earlier = new RunLogHeader(Guid.NewGuid(), "手动", DateTimeOffset.Now.AddMinutes(-5));
+        var current = new RunLogHeader(Guid.NewGuid(), "定时", DateTimeOffset.Now);
+        ordered.Open(owner, earlier);
+        ordered.Add(runLevel with { RunId = earlier.RunId });
+        ordered.Open(owner, current);
+        ordered.Add(runLevel with { RunId = current.RunId });
+        ordered.Clear(owner);
+        ordered.Add(runLevel with { RunId = current.RunId, Message = "c1" });
+        ordered.Add(runLevel with { RunId = earlier.RunId, Message = "迟到" });
+        var placed = ordered.Read(owner).Select(run => run.Heading?.RunId).ToArray();
+        ordered.Add(runLevel with { RunId = current.RunId, Message = "c2" });
+        ordered.Add(runLevel with { RunId = current.RunId, Message = "c3" });
+        Require(placed.SequenceEqual([current.RunId, earlier.RunId])
+            && ordered.Read(owner) is [{ Heading.RunId: var remaining, Entries.Count: 3 }] && remaining == current.RunId,
+            "清空后重新出现的旧 Run 应按开始时间排在较新的 Run 之下，超出上限时先淘汰它而不是正在运行的 Run。");
         // A Run the lifecycle stopped tracking without a result shows what the notices say, not 进行中.
         var unsettled = new RunActivity(capacity: 10);
         var unknown = new RunLogHeader(Guid.NewGuid(), "手动", DateTimeOffset.Now);
