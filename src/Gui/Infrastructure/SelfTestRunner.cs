@@ -136,14 +136,19 @@ internal static partial class SelfTestRunner
         new(Group.Project, nameof(VerifyScheduledCommandLineRun),
             c => VerifyScheduledCommandLineRun(c.Logger, c.Directory)),
         new(Group.Support, nameof(VerifyStartupSettings), c => VerifyStartupSettings(c.Logger, c.Directory)),
+        new(Group.Project, nameof(VerifyScheduledFocusedInput),
+            c => VerifyScheduledFocusedInput(c.Logger, c.Directory), RequiresFocus: true),
         new(Group.Project, nameof(VerifyScheduledEdits), c => VerifyScheduledEdits(c.Logger, c.Directory), RequiresFocus: true),
-        new(Group.Project, nameof(VerifyScheduledActivationSaveFailure),
-            c => VerifyScheduledActivationSaveFailure(c.Logger, c.Directory, c.Project)),
+        new(Group.Project, nameof(VerifyScheduledReadOnlyConfiguration),
+            c => VerifyScheduledReadOnlyConfiguration(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyScheduledIdleNotReady),
             c => VerifyScheduledIdleNotReady(c.Logger, c.Directory, c.Project)),
         new(Group.Project, nameof(VerifyScheduledRun), c => VerifyScheduledRun(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyForcedScheduledStart), c => VerifyForcedScheduledStart(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyGroupRun), c => VerifyGroupRun(c.Logger, c.Directory)),
+        new(Group.Project, nameof(VerifyRunningConfigurationLock),
+            c => VerifyRunningConfigurationLock(c.Logger, c.Directory)),
+        new(Group.Project, nameof(VerifyGroupStructureLock), c => VerifyGroupStructureLock(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyScheduledGroupRun), c => VerifyScheduledGroupRun(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyScheduledRunRecovery), c => VerifyScheduledRunRecovery(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyScheduleAfterUnconfirmedEnd), c => VerifyScheduleAfterUnconfirmedEnd(c.Logger, c.Directory)),
@@ -154,6 +159,7 @@ internal static partial class SelfTestRunner
             c => VerifyScheduleClockSelection(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyScheduleClockAtLogon), c => VerifyScheduleClockAtLogon(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyScheduleClockGroups), c => VerifyScheduleClockGroups(c.Logger, c.Directory)),
+        new(Group.Project, nameof(VerifyReadyAutoRun), c => VerifyReadyAutoRun(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyAutoRunOnLaunch), c => VerifyAutoRunOnLaunch(c.Logger, c.Directory)),
         new(Group.Project, nameof(VerifyUnattendedStartupDialogs),
             c => VerifyUnattendedStartupDialogs(c.Logger, c.Directory)),
@@ -825,12 +831,12 @@ internal static partial class SelfTestRunner
                 throw new InvalidOperationException("重新打开面板应重新统计本次添加。");
             }
             VerifyAddedTasksPerConfiguration(window);
-            window.SetPendingOperation(PendingOperation.PreparingEnvironment);
+            window.SetExitInProgress(true);
             if (shelf.Visibility != System.Windows.Visibility.Collapsed
                 || ((System.Windows.UIElement)window.TaskPlanEditor.FindName("TaskShelfHeaderButton")).IsEnabled) {
                 throw new InvalidOperationException("锁定时添加任务面板应收起且按钮禁用。");
             }
-            window.SetPendingOperation(PendingOperation.None);
+            window.SetExitInProgress(false);
             ClickOnboarding(window, "TaskShelfHeaderButton");
             var screenshotDirectory = Environment.GetEnvironmentVariable("BUNSHIN_TASK_SCREENSHOTS");
             if (!string.IsNullOrEmpty(screenshotDirectory)) {

@@ -123,7 +123,7 @@ internal static partial class SelfTestRunner
                 "再次点击已展开的标题区必须同时收起说明和参数。");
 
             Click("Stress task，已折叠");
-            window.SetPendingOperation(PendingOperation.PreparingEnvironment);
+            window.SetExitInProgress(true);
             var rows = ConfigurationDescendants(items).OfType<ParameterRowPanel>().ToArray();
             var elements = rows.SelectMany(ConfigurationDescendants).Distinct().ToArray();
             var editors = elements.OfType<System.Windows.Controls.Control>()
@@ -133,7 +133,7 @@ internal static partial class SelfTestRunner
                 .Where(text => text.Text == "Goes one level deeper").ToArray();
             Require(editors.Length == 5 && editors.All(editor => !editor.IsEnabled) && notes.Length == 1
                 && notes.All(note => note.IsEnabled), "锁定时参数控件禁用，说明保持可读。");
-            window.SetPendingOperation(PendingOperation.None);
+            window.SetExitInProgress(false);
             Click("从执行计划移除 Stress task");
             Require(!project.SelectedTaskNames.Contains("StressTask") && Expanded().Length == 0 && InspectorRows() == 0,
                 "从展开的详情区移除任务后应收起参数检查器。");

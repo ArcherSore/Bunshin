@@ -83,13 +83,13 @@ internal static partial class SelfTestRunner
         Press(SelectButton(active), Key.Down);
         Require(project.ActiveConfigurationId == loose && ConfigurationRows(window).Single().Id == loose,
             "选中别的配置后，折叠组应隐藏原来选中的成员。");
-        window.SetPendingOperation(PendingOperation.PreparingEnvironment);
+        window.SetExitInProgress(true);
         Press(header.ToggleButton, Key.Apps);
         Require(!window.Sidebar.NewGroupButton.IsEnabled && header.ToggleButton.ContextMenu is null
-            && ConfigurationRows(window).Single().Id == loose, "准备环境时不可新建或管理组。");
+            && ConfigurationRows(window).Single().Id == loose, "退出时不可新建或管理组。");
         ClickConfigurationButton(header.ToggleButton);
         Require(ConfigurationRows(window).First().Id == active, "锁定时仍应能展开组。");
-        window.SetPendingOperation(PendingOperation.None);
+        window.SetExitInProgress(false);
         ClickConfiguration(window, active);
 
         menu = OpenMenu(active);
@@ -304,7 +304,7 @@ internal static partial class SelfTestRunner
                 "组内配置的副本应紧跟原配置显示在同一组。");
 
             window.SetPendingOperation(PendingOperation.PreparingEnvironment);
-            Require(!((Views.ConfigurationGroupHeader)Item(late)).AddButton.IsEnabled, "准备环境时不可在组内新建配置。");
+            Require(((Views.ConfigurationGroupHeader)Item(late)).AddButton.IsEnabled, "单纯准备环境时应可在组内新建配置。");
             window.SetPendingOperation(PendingOperation.None);
             expected = Display();
         }, applicationDirectory: preferences);

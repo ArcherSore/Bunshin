@@ -62,8 +62,11 @@ _Avoid_: 项目、Project、队列
 _Avoid_: Windows 计划任务、Run Plan
 
 **Active Configuration（激活配置）**:
-当前任务工作区中显示、供下一次运行使用的任务配置。
+用户正在查看、手动开始时运行的任务配置。激活配置只随用户选择改变。
 _Avoid_: Active Run
+
+**Running Configuration（运行中配置）**:
+运行环境当前正在为其准备或执行 Run 的任务配置。它可以与激活配置不同。
 
 **Application Settings**:
 Bunshin 自身的偏好设置，不包含 MaaNOP 任务和选项。

@@ -7,7 +7,6 @@ namespace Gui.Views;
 public sealed partial class TaskPlanEditor
 {
     private bool _committingConfigurationInput;
-    private Guid? _shownConfigurationId;
 
     internal Func<bool, bool>? CommitConfigurationName { get; set; }
 
@@ -19,9 +18,21 @@ public sealed partial class TaskPlanEditor
         return CommitConfigurationName?.Invoke(unattended) ?? true;
     }
 
+    // Switching, creating, reordering and grouping; a Run leaves these open once its configuration is known.
     internal bool CanChangeConfiguration() => CanChangeConfiguration(allowInvalidDraft: false);
 
-    private bool CanChangeConfiguration(bool allowInvalidDraft) => Project is not null && Editable
+    // Renaming or deleting one configuration, which its own Run locks.
+    internal bool CanRenameOrDelete(Guid id) => CanChangeConfiguration() && Controls.CanEdit(id);
+
+    // Moving into, out of or within a group, group-run participation, and deleting a group or its members, which a
+    // whole-group run locks for its own group. Null stands for no group.
+    internal bool CanChangeGroup(Guid? groupId) => CanChangeConfiguration() && Controls.CanChangeGroup(groupId);
+
+    // The group a configuration belongs to.
+    private Guid? GroupOf(Guid configurationId) =>
+        Project?.ConfigurationGroups.SingleOrDefault(group => group.MemberIds.Contains(configurationId))?.Id;
+
+    private bool CanChangeConfiguration(bool allowInvalidDraft) => Project is not null && Controls.CanChangeConfigurations
         && (CommitFocusedConfigurationInput() || allowInvalidDraft
             && Keyboard.FocusedElement is WpfTextBox { Tag: OptionInputTag tag } editor
             && _invalidInputDrafts.TryGetValue(tag.Key, out var draft) && draft.Text == GetInputText(editor));
@@ -30,14 +41,14 @@ public sealed partial class TaskPlanEditor
         var id = Project!.CreateConfiguration(groupId);
         _logger.Info($"已新建配置{AppLogger.Field("name", ConfigurationName(id))}"
             + (groupId is { } group ? AppLogger.Field("group", ConfigurationGroupName(group)) : ""));
-    });
+    }, groups: [groupId]);
 
     internal bool CreatePresetConfiguration(string name, Guid? groupId = null) => ChangeConfiguration(() => {
         var id = Project!.CreateConfigurationFromPreset(name, groupId);
         _logger.Info($"已从预设新建配置{AppLogger.Field("preset", name)}"
             + AppLogger.Field("name", ConfigurationName(id))
             + (groupId is { } group ? AppLogger.Field("group", ConfigurationGroupName(group)) : ""));
-    });
+    }, groups: [groupId]);
 
     internal Guid? CreateConfigurationGroup(Guid? withConfiguration)
     {
@@ -46,31 +57,34 @@ public sealed partial class TaskPlanEditor
             id = Project!.CreateConfigurationGroup(withConfiguration);
             _logger.Info($"已新建配置组{AppLogger.Field("name", ConfigurationGroupName(id))}"
                 + (withConfiguration is { } member ? AppLogger.Field("member", ConfigurationName(member)) : ""));
-        }, groupsOnly: true);
+        }, groupsOnly: true, groups: [withConfiguration is { } leaving ? GroupOf(leaving) : null]);
         return changed ? id : null;
     }
 
     // A blank name abandons the edit, as for a configuration name.
-    internal bool RenameConfigurationGroup(Guid id, string name, bool unattended) =>
-        string.IsNullOrWhiteSpace(name) ? Project is not null && Editable : ChangeConfiguration(() => {
+    internal bool RenameConfigurationGroup(Guid id, string name, bool unattended)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return Project is not null && Controls.CanChangeConfigurations;
+        return ChangeConfiguration(() => {
             var from = ConfigurationGroupName(id);
             Project!.RenameConfigurationGroup(id, name);
             if (from != name.Trim()) {
                 _logger.Info($"已重命名配置组{AppLogger.Field("from", from)}{AppLogger.Field("to", name.Trim())}");
             }
-        }, unattended ? System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw : null, groupsOnly: true);
+        }, groupsOnly: true, unattended: unattended);
+    }
 
     internal bool DeleteConfigurationGroup(Guid id) => ChangeConfiguration(() => {
         var name = ConfigurationGroupName(id);
         Project!.DeleteConfigurationGroup(id);
         _logger.Info($"已删除配置组{AppLogger.Field("name", name)}");
-    }, groupsOnly: true);
+    }, groupsOnly: true, groups: [id]);
 
     internal bool MoveConfigurationToGroup(Guid id, Guid? groupId, int? position = null) => ChangeConfiguration(() => {
         Project!.MoveConfigurationToGroup(id, groupId, position);
         _logger.Info($"已移动配置{AppLogger.Field("name", ConfigurationName(id))}"
             + AppLogger.Field("to", groupId is { } group ? ConfigurationGroupName(group) : "未分组"));
-    }, groupsOnly: true);
+    }, groupsOnly: true, groups: [GroupOf(id), groupId]);
 
     internal bool MoveConfiguration(Guid id, int position) => ChangeConfiguration(() => {
         Project!.MoveConfiguration(id, position);
@@ -81,7 +95,7 @@ public sealed partial class TaskPlanEditor
     internal bool SetParticipatesInGroupRun(Guid id, bool participates) => ChangeConfiguration(() => {
         Project!.SetParticipatesInGroupRun(id, participates);
         _logger.Info($"已{(participates ? "加入" : "退出")}组运行{AppLogger.Field("name", ConfigurationName(id))}");
-    }, groupsOnly: true);
+    }, groupsOnly: true, groups: [GroupOf(id)]);
 
     internal bool MoveConfigurationGroup(Guid id, int position) => ChangeConfiguration(() => {
         Project!.MoveConfigurationGroup(id, position);
@@ -103,20 +117,25 @@ public sealed partial class TaskPlanEditor
         var copy = Project!.DuplicateConfiguration(id);
         _logger.Info($"已创建配置副本{AppLogger.Field("from", ConfigurationName(id))}"
             + AppLogger.Field("name", ConfigurationName(copy)));
-    });
+    }, groups: [GroupOf(id)]);
 
-    internal void DeleteConfiguration(Guid id) => ChangeConfiguration(() => {
-        var name = ConfigurationName(id);
-        if (Project!.DeleteConfiguration(id)) {
-            _logger.Info($"已删除配置{AppLogger.Field("name", name)}"
-                + AppLogger.Field("active", ConfigurationName(Project.ActiveConfigurationId)));
-            ConfigurationDeleted?.Invoke(this, id);
-        }
-    });
+    // Checked here as well as on the menu item, because a menu opened before a Run started stays open.
+    internal void DeleteConfiguration(Guid id)
+    {
+        if (!Controls.CanEdit(id) || !Controls.CanChangeGroup(GroupOf(id))) return;
+        ChangeConfiguration(() => {
+            var name = ConfigurationName(id);
+            if (Project!.DeleteConfiguration(id)) {
+                _logger.Info($"已删除配置{AppLogger.Field("name", name)}"
+                    + AppLogger.Field("active", ConfigurationName(Project.ActiveConfigurationId)));
+                ConfigurationDeleted?.Invoke(this, id);
+            }
+        });
+    }
 
     internal bool RenameConfiguration(Guid id, string name, bool unattended)
     {
-        if (!Editable || Project is not { } project) {
+        if (!Controls.CanEdit(id) || Project is not { } project) {
             return false;
         }
         if (string.IsNullOrWhiteSpace(name)) {
@@ -140,10 +159,6 @@ public sealed partial class TaskPlanEditor
     private string? ConfigurationName(Guid id) =>
         Project?.Configurations.FirstOrDefault(item => item.Id == id)?.Name;
 
-    // A scheduled start has already saved the activation, so the workspace only follows it.
-    internal void RenderActivatedConfiguration(Guid configurationId) =>
-        RenderConfigurationChange(_shownConfigurationId != configurationId);
-
     private void RenderConfigurationChange(bool switched)
     {
         if (switched) {
@@ -157,14 +172,14 @@ public sealed partial class TaskPlanEditor
         RenderTaskPlan();
     }
 
-    // An unattended activation supplies its own failure reporting, without a dialog nobody can answer.
     // Configuration groups change only the sidebar, so the shown plan and its expanded task stay as they are.
-    internal bool ChangeConfiguration(Action change, Action<Exception>? unattendedFailure = null,
-        bool allowInvalidDraft = false, bool groupsOnly = false)
+    // groups are the ones the change adds to, removes from or reorders, which a whole-group run of any of them forbids.
+    private bool ChangeConfiguration(Action change, bool allowInvalidDraft = false, bool groupsOnly = false,
+        Guid?[]? groups = null, bool unattended = false)
     {
         try {
-            if (!CanChangeConfiguration(allowInvalidDraft)) {
-                unattendedFailure?.Invoke(new InvalidOperationException("无法切换到所选配置。"));
+            if (groups?.Any(group => !Controls.CanChangeGroup(group)) == true
+                || !CanChangeConfiguration(allowInvalidDraft)) {
                 return false;
             }
             var project = Project!;
@@ -177,12 +192,8 @@ public sealed partial class TaskPlanEditor
                 RenderConfigurationChange(project.ActiveConfigurationId != previous);
             }
             return true;
-        } catch (Exception exception) {
-            if (unattendedFailure is not null) {
-                unattendedFailure(exception);
-            } else {
-                HandleProjectEditError("保存任务配置失败", exception);
-            }
+        } catch (Exception exception) when (!unattended) {
+            HandleProjectEditError("保存任务配置失败", exception);
             return false;
         }
     }
@@ -190,8 +201,10 @@ public sealed partial class TaskPlanEditor
     private bool CommitOptionInput(WpfTextBox textBox, bool unattended = false)
     {
         var text = GetInputText(textBox);
-        if (_updatingOptionEditors || _committingConfigurationInput || !Editable
-            || textBox.Tag is not OptionInputTag tag || tag.Submitted && text == tag.Value) {
+        // Judged by the configuration the input writes to, which a focus change may have left after a switch.
+        if (_updatingOptionEditors || _committingConfigurationInput
+            || textBox.Tag is not OptionInputTag tag || !Controls.CanEdit(tag.ConfigurationId)
+            || tag.Submitted && text == tag.Value) {
             return true;
         }
         if (_invalidInputDrafts.TryGetValue(tag.Key, out var draft) && draft.Text == text) {

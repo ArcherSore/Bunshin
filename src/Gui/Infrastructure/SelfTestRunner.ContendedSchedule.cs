@@ -36,7 +36,7 @@ internal static partial class SelfTestRunner
                 var loaded = ProjectPlanModule.Open(root, path);
                 Require(preparedNames.Count == 2 && preparedNames[1] == "新版周常"
                     && loaded.Configurations.Single(c => c.Id == target).Name == "新版周常"
-                    && window.Sidebar.ConfigurationList.ActiveConfigurationId == target, "定时启动必须使用并保留手动准备重载后的配置。");
+                    && window.Sidebar.ConfigurationList.ActiveConfigurationId == original && loaded.ActiveConfigurationId == original, "定时启动必须使用并保留手动准备重载后的配置。");
             } finally {
                 release.TrySetResult();
             }
@@ -44,7 +44,7 @@ internal static partial class SelfTestRunner
             await release.Task;
             await operation();
         }, prepareEnvironment: (project, _, showDesktop) => {
-            preparedNames.Add(project.Configurations.Single(c => c.Id == project.ActiveConfigurationId).Name);
+            preparedNames.Add(showDesktop ? "仅准备分身" : PreparingConfiguration(project).Name);
             return showDesktop ? Task.CompletedTask : Task.FromException(new InvalidOperationException("结束模拟准备"));
         });
     }
@@ -162,7 +162,7 @@ internal static partial class SelfTestRunner
                     }
                 }, session: session, coordinator: coordinator, environment: environment, scheduleClock: clock,
                     prepareEnvironment: (project, _, _) => {
-                        preparations.Add(project.ActiveConfigurationId);
+                        preparations.Add(PreparingConfiguration(project).Id);
                         throw new InvalidOperationException("结束模拟准备");
                     });
             } finally {

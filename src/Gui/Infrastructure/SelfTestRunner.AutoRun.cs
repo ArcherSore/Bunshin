@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json.Nodes;
 using System.Windows;
+using Gui.Models;
 using ProjectModel;
 using Gui.Views;
 using Protocol;
@@ -56,10 +57,8 @@ internal static partial class SelfTestRunner
         Require(Decide(manual, daily.Id).SkipReason is null && Decide(boot, daily.Id).SkipReason is null,
             "没有请求自动执行，或已经执行时，不应有跳过原因。");
 
-        // The runtime decides, not the configuration that is about to be replaced: an environment that is ready
-        // while the active configuration has no tasks or is invalid still allows the other one to start.
-        RuntimeControlState Controls(RuntimeAction action, bool editable = true) => new(
-            action, editable, null, new DesktopToggle(DesktopAction.Show, false, DesktopStatus.NotRunning), true);
+        // The visible plan may be empty or invalid while another configuration can start.
+        var idle = new WorkerCoordinatorSnapshot(WorkerObservation.Connected, true, ScenarioWorker("digest"), "");
         foreach (var allowed in new RuntimeAction[] {
             new RuntimeAction.Prepare(true), new RuntimeAction.Start(true),
             new RuntimeAction.Start(false, StartBlocker.NoTasks),
@@ -67,7 +66,7 @@ internal static partial class SelfTestRunner
             new RuntimeAction.Retry(RetryTarget.Start, true),
             new RuntimeAction.Retry(RetryTarget.Start, false, StartBlocker.NoTasks)
         }) {
-            Require(AutoRunPlanner.RuntimeAllows(Controls(allowed)), $"运行环境允许开始时不能被当前配置挡住：{allowed}");
+            Require(AutoRunPlanner.RuntimeAllows(allowed, idle), $"运行环境允许开始时不能被当前配置挡住：{allowed}");
         }
         foreach (var refused in new RuntimeAction[] {
             new RuntimeAction.Prepare(false), new RuntimeAction.Start(false, StartBlocker.RuntimeNotReady),
@@ -76,10 +75,11 @@ internal static partial class SelfTestRunner
             new RuntimeAction.Retry(RetryTarget.Prepare, true),
             new RuntimeAction.Retry(RetryTarget.Start, false, StartBlocker.RuntimeNotReady)
         }) {
-            Require(!AutoRunPlanner.RuntimeAllows(Controls(refused)), $"运行环境不允许开始时必须跳过：{refused}");
+            Require(!AutoRunPlanner.RuntimeAllows(refused, idle), $"运行环境不允许开始时必须跳过：{refused}");
         }
-        Require(!AutoRunPlanner.RuntimeAllows(Controls(new RuntimeAction.Prepare(true), editable: false)),
-            "配置被锁定（已有 Run 或运行环境忙）时必须跳过。");
+        var stale = idle with { SnapshotFresh = false };
+        Require(!AutoRunPlanner.RuntimeAllows(new RuntimeAction.Prepare(true), stale),
+            "Worker 同步期间不能准备新的运行环境。");
     }
 
 
@@ -112,14 +112,14 @@ internal static partial class SelfTestRunner
         var desktopShown = new List<bool>();
         Task PrepareThenFail(ProjectPlanModule project, Func<MaaFrameworkOptions> options, bool showDesktop)
         {
-            prepared.Add(project.Configurations.Single(item => item.Id == project.ActiveConfigurationId).Name);
+            prepared.Add(PreparingConfiguration(project).Name);
             desktopShown.Add(showDesktop);
             throw new InvalidOperationException("模拟准备失败");
         }
         // Prepares for good, but an exit is requested meanwhile, so the Run is never started and nothing failed.
         Task PrepareThenExit(ProjectPlanModule project, Func<MaaFrameworkOptions> options, bool showDesktop)
         {
-            prepared.Add(project.Configurations.Single(item => item.Id == project.ActiveConfigurationId).Name);
+            prepared.Add(PreparingConfiguration(project).Name);
             current!.SetExitInProgress(true);
             return Task.CompletedTask;
         }
@@ -144,9 +144,12 @@ internal static partial class SelfTestRunner
                 current = window;
                 window.NotificationRequested += (_, n) => failures.Add(n.Title + " / " + n.Message);
                 beforeAutoRun?.Invoke(window, directory);
+                var viewed = ProjectOf(window).ActiveConfigurationId;
                 var run = window.AutoRunOnLaunchAsync();
                 PumpUntil(() => run.IsCompleted, "自动执行必须结束，失败时不能停在模态框上。");
                 verify(window, run.Result);
+                if (!ProjectOf(window).ConfigurationsUnreadable) RequireViewing(window, directory, viewed);
+                Require(window.RunningConfiguration is null, "未提交 Run 的准备结束后应释放运行中配置。");
             }, beforeLoad: fixture ?? TwoConfigurations(), launchCommand: command,
                 prepareEnvironment: prepare ?? PrepareThenFail);
         }
@@ -154,12 +157,10 @@ internal static partial class SelfTestRunner
         Launch("manual", new LaunchCommand(), "周常", false, (_, ran) =>
             Require(!ran && prepared.Count == 0, "手动启动且未开启开关时不得自动执行。"));
         Launch("boot", boot, "周常", false, (window, ran) => {
-            Require(ran && prepared.SequenceEqual(["周常"]), "开机自启必须先激活所选配置再准备并开始。");
+            Require(ran && prepared.SequenceEqual(["周常"]), "开机自启必须为所选配置准备环境。");
             Require(desktopShown.SequenceEqual([false]), "自动执行准备运行环境时不得弹出分身窗口。");
             Require(failures is [{ } failure] && failure.StartsWith("自动执行未能完成 / ") && failure.Contains("模拟准备失败"),
                 "自动执行开始前失败必须报告，而不是弹模态框。");
-            Require(ProjectOf(window).ActiveConfigurationId == ProjectOf(window).Configurations
-                .Single(item => item.Name == "周常").Id, "激活的配置必须保存下来。");
         });
         Launch("exit-requested", boot, "周常", false, (_, ran) =>
             Require(ran && prepared.SequenceEqual(["周常"]) && failures.Count == 0,
@@ -197,6 +198,11 @@ internal static partial class SelfTestRunner
             Require(ran && prepared.Count == 0 && failures.Count == 1,
                 "目标配置没有任务时必须报告失败，不能白白创建桌面分身。"),
             fixture: TwoConfigurations(weeklyHasTask: false));
+        Launch("reload-failure", new LaunchCommand(), "周常", true, (window, ran) =>
+            Require(ran && prepared.Count == 0 && failures.Count == 1
+                && window.RuntimeSidebar.RetryEnvironmentButton.Visibility == Visibility.Visible,
+                "准备前重载项目失败时，应报告失败并显示重试准备按钮。"),
+            beforeAutoRun: (_, directory) => File.WriteAllText(Path.Combine(directory, "interface.json"), "{"));
         var twoConfigurations = TwoConfigurations();
         Launch("unreadable-configurations", boot with { Instance = "周常" }, null, false, (_, ran) =>
             Require(ran && prepared.Count == 0 && failures.Count == 1,
@@ -206,15 +212,106 @@ internal static partial class SelfTestRunner
                 File.WriteAllText(Path.Combine(directory, "config", "configurations.json"), "{ not json");
             });
         FileStream? locked = null;
-        Launch("switch-refused", boot, "周常", false, (window, ran) => {
+        Launch("read-only", boot, "周常", false, (window, ran) => {
             locked?.Dispose();
-            Require(ran && prepared.Count == 0 && failures.Count == 1,
-                "无法切换到目标配置时必须报告失败，不能弹模态框，也不能改跑原来的配置。");
+            Require(ran && prepared.SequenceEqual(["周常"]) && failures.Count == 1 && failures[0].Contains("模拟准备失败"),
+                "只读配置文件应允许为周常准备环境。");
             Require(ProjectOf(window).Configurations.Single(item => item.Name == "日常").Id
-                == ProjectOf(window).ActiveConfigurationId, "切换失败后仍是原配置。");
+                == ProjectOf(window).ActiveConfigurationId, "准备后仍显示日常。");
         }, (_, directory) => locked = new FileStream(
             Path.Combine(directory, "config", "configurations.json"),
             FileMode.Open, FileAccess.Read, FileShare.Read));
+    }
+
+    private static void VerifyReadyAutoRun(AppLogger logger, string directory)
+    {
+        var root = CreateProjectFixture(directory);
+        TwoConfigurations(dailyHasTask: false)(root);
+        var project = ProjectPlanModule.Open(root, Path.Combine(root, "config", "configurations.json"));
+        var viewed = project.ActiveConfigurationId;
+        var weekly = project.Configurations.Single(c => c.Name == "周常");
+        project.SetInputValue(weekly.Id, "ServerRange", "server_range", "202");
+        var workerListed = true;
+        WithFakeWorker(logger, Path.Combine(directory, "worker"), (coordinator, record, pipeName) => {
+            using var session = new SimulatedWts().CreateManager(logger);
+            WithRuntimeControlWindow(logger, directory, window => {
+                using var timeout = new CancellationTokenSource(OnPoolLimit);
+                var token = timeout.Token;
+                var pipe = OnPool(() => WorkerCoordinatorSelfTest.OpenConnectionAsync(pipeName, record, 0, token));
+                string? headerBeforeSubmission = null;
+                void ObservePlan(object? sender, LogEntry entry)
+                {
+                    if (entry.Message.StartsWith("Run 计划", StringComparison.Ordinal))
+                        headerBeforeSubmission = window.Header.ScheduleStatusText.Text;
+                }
+                logger.EntryWritten += ObservePlan;
+                try {
+                    ShowConnectedDesktop(window, session, record.ChildSessionId);
+                    PumpUntil(() => ObservedWorker(window)?.WorkerState == WorkerState.Ready
+                        && HeaderShows(window, "StartPlanButton", enabled: false), "空配置应显示已就绪但不可手动开始。");
+                    var items = SettingsPageFor(window).Sections.SelectMany(section => section.Items).ToArray();
+                    var choice = items.Single(i => i.Definition.ChoiceKey == "autorun.configuration").Choice!;
+                    choice.Selected = choice.Options.Single(option => option.Name == weekly.Name);
+                    items.Single(i => i.Definition.SettingKey == "autorun.onManualLaunch").Toggle!.Value = true;
+                    var start = window.AutoRunOnLaunchAsync();
+                    var read = Task.Run(() => WorkerCoordinatorSelfTest.ReadRequestAsync(pipe, ProtocolOperations.RunStart, token));
+                    PumpUntil(() => read.IsCompleted, "已就绪的 Worker 应收到启动设置选中的计划。");
+                    var request = read.GetAwaiter().GetResult();
+                    Require(headerBeforeSubmission == "桌面分身启动中 · 周常", "提交给 Worker 前，页头应已显示周常。");
+                    var payload = ProtocolJson.Deserialize<RunStartRequest>(request.Data);
+                    var active = WorkerCoordinatorSelfTest.CreateActiveRun(new(payload.RunId, payload.Plan, payload.PlanDigest));
+                    RequireServerRange(active, "202");
+                    var running = WorkerCoordinatorSelfTest.CreateSnapshot(record, 0, active) with { StateRevision = 2 };
+                    Task.Run(async () => {
+                        await pipe.WriteAsync(StateEvent(running), token);
+                        await pipe.WriteAsync(WireEnvelope.Response(request.Operation, request.RequestId!.Value,
+                            new RunStartResponse("accepted")), token);
+                    }).GetAwaiter().GetResult();
+                    // The panel follows the configuration on screen, which waits for 周常 rather than stopping it.
+                    PumpUntil(() => start.IsCompleted && ObservedWorker(window)?.ActiveRun is not null
+                        && HeaderShows(window, "StartPlanButton", enabled: false)
+                        && Named<FrameworkElement>(window, "StartPlanButton").ToolTip as string == "正在运行「周常」",
+                        "设置启动应直接运行周常，看其他配置时面板应等待它。");
+                    Require(start.Result && window.Header.ScheduleStatusText.Text == "桌面分身运行中 · 周常",
+                        "页头应显示设置选中的配置。");
+                    RequireViewing(window, root, viewed);
+                    Require(window.Sidebar.HomeRunningIndicator.Visibility == Visibility.Visible,
+                        "周常运行时，查看其他配置仍应显示首页运行指示。");
+                    var fault = running with { StateRevision = 3, WorkerState = WorkerState.Faulted,
+                        RunState = RunState.Stopping, ActiveRun = active with { State = RunState.Stopping } };
+                    Task.Run(() => pipe.WriteAsync(StateEvent(fault), token)).GetAwaiter().GetResult();
+                    PumpUntil(() => window.Header.ScheduleStatusText.Text == "桌面分身故障 · 周常",
+                        "停止未确认时应继续显示周常。");
+                    Require(ConfigurationEditable(window) && !window.TaskPlanEditor.CanRenameOrDelete(weekly.Id),
+                        "周常停止未确认时应保持只读，正在查看的配置应可编辑。");
+                    var blocked = Named<FrameworkElement>(window, "StartPlanButton");
+                    Require(window.Sidebar.HomeRunningIndicator.Visibility == Visibility.Collapsed
+                        && blocked.IsVisible && !blocked.IsEnabled && blocked.ToolTip as string == "正在运行「周常」",
+                        "故障恢复时首页运行指示应熄灭，开始按钮仍应说明周常占用环境。");
+                } finally {
+                    logger.EntryWritten -= ObservePlan;
+                    pipe.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+                AwaitWorker(coordinator, state => state.Observation == WorkerObservation.IpcDisconnected, "应观察到断连。");
+                PumpUntil(() => window.RuntimeSidebar.RecoveryTitleText.Text == "Worker 失联"
+                    && window.RunningConfiguration?.Id == weekly.Id && window.Header.ScheduleStatusText.Text.EndsWith(" · 周常")
+                    && window.Sidebar.NewConfigurationItem.IsEnabled && ConfigurationEditable(window),
+                    "断连恢复期间应保留周常的运行归属，其他配置可编辑。");
+                RequireViewing(window, root, viewed);
+                ClickConfiguration(window, weekly.Id);
+                Require(ProjectOf(window).ActiveConfigurationId == weekly.Id && !ConfigurationEditable(window)
+                    && !window.TaskPlanEditor.RenameConfiguration(weekly.Id, "误改", unattended: true)
+                    && window.TaskPlanEditor.RenameConfiguration(viewed, "恢复中改名", unattended: true),
+                    "恢复期间应能切回查看周常，且只允许修改其他配置。");
+                Volatile.Write(ref workerListed, false);
+                PumpUntil(() => coordinator.Snapshot.Observation == WorkerObservation.WorkerExited
+                    && window.RunningConfiguration is null && ConfigurationEditable(window),
+                    "确认原 Worker 退出后，正在查看的周常应解除只读。");
+                Require(window.TaskPlanEditor.RenameConfiguration(weekly.Id, "周常已恢复", unattended: true),
+                    "确认退出后应能重命名原运行中配置。");
+            }, coordinator: coordinator, session: session,
+                prepareEnvironment: (_, _, _) => throw new InvalidOperationException("已就绪的 Worker 应直接开始。"));
+        }, workerListed: () => Volatile.Read(ref workerListed), runtimeProfileDigest: project.RuntimeProfileDigest);
     }
 
     private static void VerifyUnattendedStartupDialogs(AppLogger logger, string testDirectory)

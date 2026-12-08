@@ -281,8 +281,8 @@ internal static partial class SelfTestRunner
             // Recovery owns the panel: the result gives way and 桌面分身 explains the fault in plain rows.
             var desktop = new DesktopToggle(DesktopAction.Show, true, DesktopStatus.Background);
             var recoveryTitle = Named<TextBlock>(window, "RecoveryTitleText");
-            window.ApplyRuntimeControls(new(new RuntimeAction.Recover(true, RecoveryReason.WorkerLost), false,
-                LockReason.RuntimeBusy, desktop, true));
+            window.ApplyRuntimeControls(new(new RuntimeAction.Recover(true, RecoveryReason.WorkerLost), true,
+                null, desktop, true));
             window.UpdateLayout();
             var detail = Named<TextBlock>(window, "RuntimeStatusDetail");
             var recover = Named<FrameworkElement>(window, "RecoverEnvironmentButton");
@@ -686,10 +686,9 @@ internal static partial class SelfTestRunner
                 (new(new RuntimeAction.Stop(true), false, LockReason.RunActive, desktop, true), true, "请先停止任务"),
                 (new(new RuntimeAction.Prepare(true), true, null,
                     desktop with { Enabled = false, Status = DesktopStatus.NotRunning }, true), false, "未创建"),
-                (new(new RuntimeAction.InProgress(ProgressKind.PreparingEnvironment), false, LockReason.RuntimeBusy,
+                (new(new RuntimeAction.InProgress(ProgressKind.PreparingEnvironment), true, null,
                     desktop with { Enabled = false, Status = DesktopStatus.Connecting }, false), false, "处理中"),
-                (new(new RuntimeAction.Recover(true, RecoveryReason.WorkerLost), false, LockReason.RuntimeBusy,
-                    desktop, true), true, "")
+                (new(new RuntimeAction.Recover(true, RecoveryReason.WorkerLost), true, null, desktop, true), true, "")
             }) {
                 window.ApplyRuntimeControls(state);
                 var end = Named<System.Windows.Controls.MenuItem>(window, "EndEnvironmentMenuItem");
@@ -713,7 +712,7 @@ internal static partial class SelfTestRunner
                 SetOnboardingField(window, "_workerSnapshot",
                     new WorkerCoordinatorSnapshot(observation, fresh, null, ""));
                 window.ApplyRuntimeControls(new(new RuntimeAction.InProgress(ProgressKind.PreparingEnvironment),
-                    false, LockReason.RuntimeBusy, desktop, false));
+                    true, null, desktop, false));
                 Require(Named<TextBlock>(window, "RuntimeStatusDetail").Text == detail,
                     "准备阶段只能描述已观察到的 Session 和 Worker 状态。");
             }

@@ -42,24 +42,31 @@ internal static partial class SelfTestRunner
         var operations = new HeldOperations();
         WithRuntimeControlWindow(logger, Path.Combine(directory, "restore"), window => {
             PumpUntil(() => operations.Entered == 1, "启动时应开始恢复已有分身。");
-            Require(ProgressShows(window, "正在准备运行环境") && LockText(window) == "运行环境处理中，配置暂时锁定"
-                && !Named<UIElement>(window, "DesktopViewButton").IsEnabled, "恢复分身期间应显示准备进度并锁定配置。");
+            Require(ProgressShows(window, "正在准备运行环境") && ConfigurationEditable(window) && LockText(window) is null
+                && !Named<UIElement>(window, "DesktopViewButton").IsEnabled, "恢复分身期间应显示准备进度并允许编辑配置。");
+            var project = ProjectOf(window);
+            var first = project.ActiveConfigurationId;
+            CreateEmptyConfigurationFromSidebar(window);
+            Require(project.ActiveConfigurationId != first, "恢复分身期间应能新建并激活配置。");
             operations.Release();
-            PumpUntil(() => ConfigurationEditable(window), "恢复操作结束后应解除配置锁定。");
+            PumpUntil(() => window.CurrentOperation == PendingOperation.None, "恢复操作应已结束。");
             Require(ProgressShows(window, "正在准备运行环境"), "分身仍处于 Existing 时应保持准备进度。");
 
             (bool CloseDisabled, bool Editable, bool Replay, string? ReplayTip)? duringLogoff = null;
             var replay = SettingsActionFor(window, "onboarding.replay");
             wts.DuringLogoff = _ => window.Dispatcher.Invoke(() => {
                 var close = Named<System.Windows.Controls.MenuItem>(window, "EndEnvironmentMenuItem");
+                ClickConfiguration(window, first);
                 duringLogoff = (close.Visibility == Visibility.Visible && !close.IsEnabled,
-                    ConfigurationEditable(window), replay.IsEnabled, replay.ToolTip);
+                    project.ActiveConfigurationId == first && ConfigurationEditable(window)
+                        && window.TaskPlanEditor.RenameConfiguration(first, "结束中改名", unattended: true),
+                    replay.IsEnabled, replay.ToolTip);
             });
             var ending = session.TerminateAsync();
             PumpUntil(() => ending.IsCompleted, "结束分身未完成。");
             ending.GetAwaiter().GetResult();
-            Require(duringLogoff == (true, false, false, "当前操作完成后可查看新手指引"),
-                "结束分身期间应禁用关闭分身、锁定配置，并暂不可重看新手指引。");
+            Require(duringLogoff == (true, true, false, "当前操作完成后可查看新手指引"),
+                "结束分身期间应能切换并编辑配置，关闭分身和重看新手指引仍不可用。");
             Require(HeaderShows(window, "StartSessionMenuItem", enabled: true) && ConfigurationEditable(window)
                 && replay.IsEnabled && replay.ToolTip is null, "分身结束后应回到可准备运行环境并可重看新手指引。");
         }, session: session, runOperation: operations.RunAsync);
@@ -90,7 +97,7 @@ internal static partial class SelfTestRunner
                 bool? progressDuringLogoff = null;
                 wts.DuringLogoff = _ => {
                     window.Dispatcher.Invoke(() => {
-                        progressDuringLogoff = ProgressShows(window, "正在结束桌面分身") && !ConfigurationEditable(window)
+                        progressDuringLogoff = ProgressShows(window, "正在结束桌面分身") && ConfigurationEditable(window)
                             && !Named<UIElement>(window, "DesktopViewButton").IsEnabled;
                     });
                     Task.Run(async () => await pipe.DisposeAsync()).GetAwaiter().GetResult();
@@ -102,7 +109,7 @@ internal static partial class SelfTestRunner
                 operations.Release();
                 PumpUntil(() => ending.IsCompleted, "结束分身未完成。");
                 Require(ending.GetAwaiter().GetResult() == EnvironmentEndResult.Ended && progressDuringLogoff == true,
-                    "从窗口外结束时，窗口应显示结束进度并禁用命令。");
+                    "从窗口外结束时应显示结束进度、允许编辑配置，并禁用桌面命令。");
                 PumpOnboarding();
                 Require(HeaderShows(window, "StartSessionMenuItem", enabled: true) && ConfigurationEditable(window),
                     "结束分身后迟到的 Worker 断线不应让运行控制回到重试。");
@@ -119,8 +126,8 @@ internal static partial class SelfTestRunner
             Require(HeaderShows(window, "RetryEnvironmentButton", enabled: true), "分身故障时应显示可用的重试。");
             Click(window, "RetryEnvironmentButton");
             PumpUntil(() => operations.Entered == 1, "重试应开始准备运行环境。");
-            Require(ProgressShows(window, "正在准备运行环境") && !ConfigurationEditable(window),
-                "重试准备期间应显示准备进度并锁定配置。");
+            Require(ProgressShows(window, "正在准备运行环境") && ConfigurationEditable(window),
+                "进入重试操作但尚未登记目标配置时应显示准备进度并允许编辑。");
             operations.Release();
             PumpUntil(() => HeaderShows(window, "RetryEnvironmentButton", enabled: true), "准备结束后分身仍故障时应再次显示重试。");
         }, session: session, runOperation: operations.RunAsync);
@@ -153,6 +160,11 @@ internal static partial class SelfTestRunner
             var projectDirectory = CreateProjectFixture(windowDirectory);
             var project = ProjectPlanModule.Open(projectDirectory, Path.Combine(projectDirectory, "plan.json"));
             var expected = project.CreateRunStartAttempt(project.ActiveConfigurationId);
+            // A launch decides from the Worker coordinator itself, so it starts without a live Worker and
+            // preparation admits one, as at boot.
+            var fromLaunch = scenario == "launch-end-waiting";
+            var listed = !fromLaunch;
+            var admitted = new TaskCompletionSource<WorkerAdmissionRecord>(TaskCreationOptions.RunContinuationsAsynchronously);
             WithFakeWorker(logger, Path.Combine(windowDirectory, "worker"), (coordinator, record, pipeName) => {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 var begin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -167,15 +179,16 @@ internal static partial class SelfTestRunner
                 var worker = Task.Run(async () => {
                     try {
                         await begin.Task.WaitAsync(timeout.Token);
+                        var peer = fromLaunch ? await admitted.Task.WaitAsync(timeout.Token) : record;
                         await using var pipe = await WorkerCoordinatorSelfTest.OpenConnectionAsync(
-                            pipeName, record, 0, timeout.Token,
+                            pipeName, peer, 0, timeout.Token,
                             initialState: starting ? WorkerState.Starting : WorkerState.Ready);
                         if (starting) {
                             await ready.Task.WaitAsync(timeout.Token);
-                            await pipe.WriteAsync(StateEvent(WorkerCoordinatorSelfTest.CreateSnapshot(record, 0)
+                            await pipe.WriteAsync(StateEvent(WorkerCoordinatorSelfTest.CreateSnapshot(peer, 0)
                                 with { StateRevision = 2 }), timeout.Token);
                         }
-                        var current = WorkerCoordinatorSelfTest.CreateSnapshot(record, 0) with { StateRevision = starting ? 2 : 1 };
+                        var current = WorkerCoordinatorSelfTest.CreateSnapshot(peer, 0) with { StateRevision = starting ? 2 : 1 };
                         while (true) {
                             var request = await WorkerCoordinatorSelfTest.ReadRequestAsync(
                                 pipe, ProtocolOperations.RunStart, timeout.Token, current);
@@ -206,6 +219,14 @@ internal static partial class SelfTestRunner
                         skipped["label"] = "Skipped task";
                         definition["task"]!.AsArray().Add(skipped);
                         File.WriteAllText(interfacePath, definition.ToJsonString());
+                        // A saved configuration can still refer to a task removed from the project.
+                        if (scenario == "run") {
+                            var path = Path.Combine(projectDirectory, "config", "configurations.json");
+                            var configurations = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+                            configurations["Configurations"]!.AsArray().Add(System.Text.Json.JsonSerializer.SerializeToNode(
+                                new { Id = Guid.NewGuid(), Name = "待修复", SelectedTasks = new[] { "RemovedTask" } }));
+                            File.WriteAllText(path, configurations.ToJsonString());
+                        }
                         InvokeOnboarding(window, "LoadProject");
                         ProjectPlanModule CurrentProject() => ProjectOf(window);
                         RunStartAttempt CurrentAttempt() =>
@@ -250,11 +271,21 @@ internal static partial class SelfTestRunner
                         }
                         PumpUntil(() => prepareCount == 1 && coordinator.Snapshot.SnapshotFresh,
                             "启动并运行必须先完成环境准备和 Worker 同步。");
-                        Require(requests == 0 && !ConfigurationEditable(window), "环境准备期间不得开始任务或解锁配置。");
+                        Require(requests == 0 && ConfigurationEditable(window) == (scenario == "prepare-only"),
+                            "准备期间不得提交任务，只有准备并开始的目标配置应只读。");
                         Require(SkippedSelection().IsChecked == false && CurrentProject().SelectedItemCount == 2
                             && CurrentAttempt().Plan.Items
                                 .All(item => item.TaskName != "SkippedTask"),
                             "准备时重载项目必须保留临时勾选，未勾选任务不得进入运行计划。");
+                        if (scenario == "run") {
+                            var target = CurrentProject().ActiveConfigurationId;
+                            var other = CurrentProject().Configurations.Single(c => c.Id != target).Id;
+                            ClickConfiguration(window, other);
+                            Require(CurrentProject().ActiveConfigurationId == other && ConfigurationEditable(window)
+                                && window.TaskPlanEditor.RenameConfiguration(other, "稍后修复", unattended: true)
+                                && !window.TaskPlanEditor.RenameConfiguration(target, "误改", unattended: true),
+                                "准备并开始时应可切换并编辑其他配置，目标配置仍只读。");
+                        }
                         // Simulate a UI notification still in the Dispatcher queue when Prepare completes.
                         SetOnboardingField(window, "_workerSnapshot", new WorkerCoordinatorSnapshot(
                             WorkerObservation.WorkerStarting, false, null, "queued ready notification"));
@@ -316,11 +347,12 @@ internal static partial class SelfTestRunner
                             "仅启动或取消准备不得提交任务，一键启动只能提交一次。");
                     }, session: session, coordinator: coordinator, environment: environment,
                         launchCommand: scenario == "launch-end-waiting" ? new(AutoStart: true) : null,
-                        prepareEnvironment: async (_, _, showDesktop) => {
+                        prepareEnvironment: async (prepareProject, _, showDesktop) => {
                             prepareCount++;
                             Require(showDesktop == (scenario == "prepare-only"),
                                 "“启动并运行”默认不显示分身窗口；只有手动“仅启动分身”才显示。");
                             begin.TrySetResult();
+                            if (fromLaunch) await coordinator.PrepareWorkerAsync(record.ChildSessionId, prepareProject, timeout.Token);
                             await prepared.Task;
                             if (scenario == "cancel") {
                                 throw new OperationCanceledException("scripted preparation cancellation");
@@ -339,7 +371,10 @@ internal static partial class SelfTestRunner
                     timeout.Cancel();
                     worker.GetAwaiter().GetResult();
                 }
-            }, runtimeProfileDigest: project.RuntimeProfileDigest);
+            }, () => Volatile.Read(ref listed), project.RuntimeProfileDigest, launchPeer: (next, _) => {
+                Volatile.Write(ref listed, true);
+                admitted.SetResult(next);
+            });
         }
     }
 
@@ -403,8 +438,7 @@ internal static partial class SelfTestRunner
         }, coordinator: coordinator, runOperation: operations.RunAsync));
     }
 
-    // A killed Worker closes its pipe while Windows still lists its process; the configuration unlocks once the
-    // process is gone, without another Prepare.
+    // An idle Worker loses its pipe before its process disappears. Only the recovery command changes.
     private static void VerifyKilledWorkerWiring(AppLogger logger, string directory)
     {
         var listed = true;
@@ -412,13 +446,14 @@ internal static partial class SelfTestRunner
             var pipe = Task.Run(() => WorkerCoordinatorSelfTest.OpenConnectionAsync(
                 pipeName, record, 0, CancellationToken.None)).GetAwaiter().GetResult();
             WithRuntimeControlWindow(logger, Path.Combine(directory, "killed-worker-window"), window => {
-                PumpUntil(() => ConfigurationEditable(window), "空闲 Worker 已连接时应可编辑配置。");
+                PumpUntil(() => ObservedWorker(window) is { WorkerState: WorkerState.Ready, ActiveRun: null }
+                    && ConfigurationEditable(window), "空闲 Worker 已连接时应可编辑配置。");
                 Task.Run(async () => await pipe.DisposeAsync()).GetAwaiter().GetResult();
                 PumpUntil(() => HeaderShows(window, "RecoverEnvironmentButton", enabled: true)
-                    && LockText(window) == "运行环境处理中，配置暂时锁定", "Worker 断线但进程仍在时应只提供结束桌面分身并锁定配置。");
+                    && ConfigurationEditable(window) && LockText(window) is null, "空闲 Worker 断线时应提供结束桌面分身并允许编辑配置。");
                 listed = false;
                 PumpUntil(() => ConfigurationEditable(window) && LockText(window) is null
-                    && HeaderShows(window, "RetryEnvironmentButton", enabled: true), "Worker 进程退出后应解除配置锁定。");
+                    && HeaderShows(window, "RetryEnvironmentButton", enabled: true), "Worker 进程退出后应可重试并继续编辑配置。");
             }, coordinator: coordinator);
         }, workerListed: () => listed);
     }
@@ -442,8 +477,10 @@ internal static partial class SelfTestRunner
             var environment = WindowEnvironment(logger, session, coordinator);
             var endRequests = 0;
             WithRuntimeControlWindow(logger, Path.Combine(directory, "recover-window"), window => {
-                PumpUntil(() => HeaderShows(window, "RecoverEnvironmentButton", enabled: true)
-                    && LockText(window) == "任务运行中，配置已锁定", "停止未确认时应只提供结束桌面分身，并保持配置锁定。");
+                PumpUntil(() => ObservedWorker(window) is { WorkerState: WorkerState.Faulted, ActiveRun.State: RunState.Stopping }
+                    && HeaderShows(window, "RecoverEnvironmentButton", enabled: true)
+                    && window.RunningConfiguration is null && ConfigurationEditable(window),
+                    "停止未确认但没有所属配置时应只提供结束桌面分身，并允许编辑配置。");
                 Click(window, "RecoverEnvironmentButton");
                 Require(endRequests == 1, "结束桌面分身应调用与托盘相同的用户结束例程。");
                 var ending = environment.EndAsync(() => true);
@@ -610,8 +647,9 @@ internal static partial class SelfTestRunner
             && System.Windows.Automation.AutomationProperties.GetName(ring) == text;
     }
 
+    // Whether the Active Configuration's content may change; a Run locks only its own configuration.
     private static bool ConfigurationEditable(MainWindow window) =>
-        window.Sidebar.NewConfigurationItem.IsEnabled;
+        window.TaskPlanEditor.TaskShelfHeaderButton.IsEnabled;
 
     private static string? LockText(MainWindow window) =>
         Named<UIElement>(window, "ConfigurationLockBadge").IsVisible

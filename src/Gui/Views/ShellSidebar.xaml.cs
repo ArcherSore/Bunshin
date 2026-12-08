@@ -40,11 +40,11 @@ public partial class ShellSidebar : System.Windows.Controls.UserControl
     internal void FocusToggle() => SidebarToggleButton.Focus();
     internal void FocusSettings() => SettingsNavigationItem.Focus();
     internal void ShowProjectName(string? name) => Wordmark.Text = name ?? AppIdentity.Name;
-    internal void ApplyConfigurationLock(bool editable, LockReason? reason)
+    internal void ApplyConfigurationLock(RuntimeControlState state)
     {
-        NewConfigurationItem.IsEnabled = editable;
-        NewGroupButton.IsEnabled = editable;
-        ConfigurationList.ApplyLock(editable, reason);
+        NewConfigurationItem.IsEnabled = state.CanChangeConfigurations;
+        NewGroupButton.IsEnabled = state.CanChangeConfigurations;
+        ConfigurationList.ApplyLock(state);
     }
 
     internal event EventHandler? ToggleRequested;
@@ -80,10 +80,10 @@ public partial class ShellSidebar : System.Windows.Controls.UserControl
         UpdateConfigurationTooltip();
     }
 
-    internal void ShowRunning(bool running)
+    internal void ShowRunning(Guid? configurationId)
     {
-        ConfigurationList.ShowRunning(running);
-        HomeRunningIndicator.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        ConfigurationList.ShowRunning(configurationId);
+        HomeRunningIndicator.Visibility = configurationId.HasValue ? Visibility.Visible : Visibility.Collapsed;
         UpdateConfigurationTooltip();
     }
 

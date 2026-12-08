@@ -131,7 +131,7 @@ internal static partial class SelfTestRunner
             Require(exitRequests == 0, "自动执行没有开始后，手动重试完成不能导致退出。");
         }
         try {
-            InvokeOnboarding(window, "LoadProject");
+            LoadProjectAndObserve(window);
             if (scenario == "prefix-only") {
                 var options = await WorkerCoordinatorSelfTest.ReadRequestAsync(
                     pipe, ProtocolOperations.FrameworkSetOptions, token);

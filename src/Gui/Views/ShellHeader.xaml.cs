@@ -25,14 +25,16 @@ public partial class ShellHeader : System.Windows.Controls.UserControl
     internal event EventHandler? ScheduleStatusRequested;
     internal event EventHandler? ConfigurationRenameRequested;
     internal event EventHandler<WpfButton>? ConfigurationMenuRequested;
-    internal Func<bool> CanEditConfiguration { get; set; } = () => false;
+    internal Func<bool> CanOpenConfigurationMenu { get; set; } = () => false;
+    internal Func<bool> CanRenameConfiguration { get; set; } = () => false;
 
     internal System.Windows.Controls.TextBox ConfigurationNameInput => ConfigurationNameEditor;
 
-    internal void AllowConfigurationMenu(bool allowed)
+    // The running configuration still opens its menu but cannot be renamed.
+    internal void AllowConfigurationMenu(bool menu, bool rename)
     {
-        ConfigurationMenuButton.IsEnabled = allowed;
-        ConfigurationNameButton.IsEnabled = allowed;
+        ConfigurationMenuButton.IsEnabled = menu;
+        ConfigurationNameButton.IsEnabled = rename;
     }
 
     internal void ShowPage(string title, bool showHomeActions, bool showConfigurationMenu,
@@ -58,8 +60,11 @@ public partial class ShellHeader : System.Windows.Controls.UserControl
         AutomationProperties.SetName(ScheduleStatusLink, text);
     }
 
-    private void ConfigurationAction_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e) =>
-        e.Handled = !CanEditConfiguration();
+    private void ConfigurationMenu_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e) =>
+        e.Handled = !CanOpenConfigurationMenu();
+
+    private void ConfigurationName_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e) =>
+        e.Handled = !CanRenameConfiguration();
 
     private void ConfigurationName_Click(object sender, RoutedEventArgs e) => ConfigurationRenameRequested?.Invoke(this, EventArgs.Empty);
 

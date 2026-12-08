@@ -1,4 +1,5 @@
 using Gui.ChildSession;
+using Gui.Runtime;
 using Protocol;
 using Gui.Worker;
 
@@ -12,7 +13,8 @@ internal static class RuntimeControls
 
     internal static RuntimeControlState Derive(RuntimeControlInputs inputs)
     {
-        var (session, observed, project, pending, preparationFailed, exiting, ending, endUnconfirmed) = inputs;
+        var (session, observed, project, pending, preparationFailed, exiting, ending, endUnconfirmed, running, activeId,
+            runningGroupId, changeOverTargetId) = inputs;
         var commandsAvailable = pending == PendingOperation.None && !exiting && !ending
             && session.State is not (ChildSessionState.Connecting or ChildSessionState.Disconnecting);
         var sessionConnected = session.State == ChildSessionState.Connected;
@@ -74,18 +76,27 @@ internal static class RuntimeControls
             : environmentReady ? new RuntimeAction.Start(startAllowed, startBlocker)
             : new RuntimeAction.Prepare(commandsAvailable && project.Loaded);
 
-        // With no Worker, or one proven gone, no Run can be using the configuration; a Worker that may still be
-        // alive keeps it locked until a fresh snapshot shows it idle.
-        var editable = project.Loaded && commandsAvailable
-            && (observed.NoLiveAdmission || observed.FreshIdle);
-        LockReason? configurationLock = !project.Loaded || editable ? null
-            : active is not null || pending == PendingOperation.StartingRun ? LockReason.RunActive
-            : LockReason.RuntimeBusy;
+        // Ending the old environment can protect both its Run and the validated target of the next one.
+        LockReason? configurationLock = action switch {
+            _ when !project.Loaded => null,
+            _ when !exiting && (running is not null || changeOverTargetId is not null) => LockReason.RunActive,
+            _ when !exiting && (ending || session.State == ChildSessionState.Disconnecting
+                || action is RuntimeAction.Recover or RuntimeAction.InProgress { Kind: ProgressKind.PreparingEnvironment }) => null,
+            _ when commandsAvailable && observed.NoLiveAdmissionOrFreshIdle => null,
+            _ when active is not null || pending == PendingOperation.StartingRun => LockReason.RunActive,
+            _ => LockReason.RuntimeBusy
+        };
+        var editable = project.Loaded && configurationLock is null;
         var desktop = new DesktopToggle(
             session.PreviewVisible ? DesktopAction.Hide : DesktopAction.Show,
             sessionConnected && commandsAvailable,
             DesktopStatusOf(session, action is RuntimeAction.InProgress { Kind: ProgressKind.PreparingEnvironment }));
-        return new RuntimeControlState(action, editable, configurationLock, desktop, commandsAvailable);
+        // The panel follows the Active Configuration: while another configuration's Run goes on, this one can only
+        // wait for it. Action keeps describing that Run for the environment-level controls.
+        RuntimeAction? planAction = running is { } other && other.Id != activeId && (!exiting || RunGoesOn(action))
+            ? new RuntimeAction.Start(false, StartBlocker.RunningElsewhere) : null;
+        return new RuntimeControlState(action, editable, configurationLock, desktop, commandsAvailable, running,
+            planAction, exiting, runningGroupId, changeOverTargetId);
     }
 
     // What the desktop toggle reports. It follows the Child Session, so a toggle that is briefly unavailable during
@@ -105,6 +116,10 @@ internal static class RuntimeControls
             _ => DesktopStatus.NotRunning
         };
     }
+
+    // A Run that starts, runs or stops, as opposed to preparation, ending or recovery around it.
+    private static bool RunGoesOn(RuntimeAction action) => action is RuntimeAction.Stop
+        or RuntimeAction.InProgress { Kind: ProgressKind.StartingRun or ProgressKind.StoppingRun };
 
     // The Stop operation rechecks this when it runs, because the Run may move on while the operation waits.
     internal static bool IsStoppable(RunSnapshot run) => run.Items.Any(item =>
@@ -127,7 +142,8 @@ internal sealed record ProjectReadiness(
 internal sealed record RuntimeControlInputs(
     ChildSessionSnapshot Session, WorkerCoordinatorSnapshot Worker, ProjectReadiness Project,
     PendingOperation PendingOperation, bool EnvironmentPreparationFailed, bool Exiting, bool Ending,
-    bool EndUnconfirmed);
+    bool EndUnconfirmed, RunningConfiguration? Running = null, Guid? ActiveConfigurationId = null,
+    Guid? RunningGroupId = null, Guid? ChangeOverTargetId = null);
 
 internal enum RetryTarget
 {
@@ -142,7 +158,7 @@ internal enum ProgressKind
 // Why Start cannot run, listed in the order checked so the reason a user can act on comes first.
 internal enum StartBlocker
 {
-    CommandsUnavailable, ProjectNotLoaded, NoTasks, ConfigurationInvalid, RuntimeNotReady
+    CommandsUnavailable, ProjectNotLoaded, NoTasks, ConfigurationInvalid, RuntimeNotReady, RunningElsewhere
 }
 
 // Why only ending the Runtime Environment can recover, in the words the recovery action explains it with.
@@ -189,7 +205,24 @@ internal abstract record RuntimeAction
 // Action is what a click does and Status what the toggle reports; they differ while preparation shows the viewer.
 internal sealed record DesktopToggle(DesktopAction Action, bool Enabled, DesktopStatus Status);
 
-// ConfigurationLock is the lock badge reason; it is null while editing is allowed or no project is loaded.
+// ConfigurationEditable and ConfigurationLock describe the Runtime Environment as a whole; ConfigurationLock is null
+// while editing is allowed or no project is loaded. During change-over, the old Run and the next plan each lock
+// their own configuration. PlanAction, when set, replaces Action for the Active Configuration's own
+// Start and Stop. RunningGroupId is the group a whole-group run is going through, whose structure that run locks.
 internal sealed record RuntimeControlState(
     RuntimeAction Action, bool ConfigurationEditable, LockReason? ConfigurationLock, DesktopToggle Desktop,
-    bool CommandsAvailable);
+    bool CommandsAvailable, RunningConfiguration? Running = null, RuntimeAction? PlanAction = null,
+    bool Exiting = false, Guid? RunningGroupId = null, Guid? ChangeOverTargetId = null)
+{
+    internal bool CanEdit(Guid configurationId) => ConfigurationEditable
+        || CanChangeConfigurations && Running?.Id != configurationId && ChangeOverTargetId != configurationId;
+
+    // Switching, creating, reordering and grouping configurations, which never change the running one's content.
+    internal bool CanChangeConfigurations => ConfigurationEditable
+        || !Exiting && ConfigurationLock == LockReason.RunActive && (Running is not null || ChangeOverTargetId is not null);
+
+    // Moving configurations into, out of or within a group, their group-run participation, and deleting the group or
+    // its members. A whole-group run locks these for its own group only; null stands for no group.
+    internal bool CanChangeGroup(Guid? groupId) =>
+        CanChangeConfigurations && (groupId is null || groupId != RunningGroupId);
+}

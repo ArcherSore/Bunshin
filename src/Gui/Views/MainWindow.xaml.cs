@@ -102,7 +102,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         ScheduleView.Attach(() => _projectPlan,
             () => _projectPlan is { } project ? ScheduleTargets(project) : [], ScheduleInvalidReason, HandleOperationError, _scheduleClock,
             Path.Combine(_applicationDirectory, "config", "schedule-share-hint.txt"));
-        TaskPlanEditor.Attach(logger, () => _projectPlan, () => CurrentControls.ConfigurationEditable,
+        TaskPlanEditor.Attach(logger, () => _projectPlan, () => CurrentControls,
             HandleOperationError, OpenTaskDescriptionLink);
         TaskPlanEditor.PlanEdited += (_, _) => {
             _lastStartKey = null;
@@ -132,8 +132,13 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         OnFrameworkOptionsChanged(_settings.SaveDraw);
         ClearDebugFilesOnStartup();
         _environment = environment;
-        _lifecycle = new(workerCoordinator, Dispatcher, () => ActiveConfigurationName, PresentRunAction, RequestQuitAfterRun, logger, scheduleClock);
-        _lifecycle.Changed += RefreshRuntimeControls;
+        _lifecycle = new(workerCoordinator, Dispatcher, ClaimedConfiguration, PresentRunAction, RequestQuitAfterRun, logger, scheduleClock);
+        // Evidence reaches the lifecycle before the Worker's state event reaches the window, so the window takes the
+        // coordinator's snapshot here too: the Running Configuration and the Run on screen come from the same moment.
+        _lifecycle.Changed += () => {
+            _workerSnapshot = _workerCoordinator.ReadPublishedSnapshot();
+            RefreshRuntimeControls();
+        };
         _lifecycle.ScheduledCompleted += terminal => ScheduledRunCompleted?.Invoke(this, terminal);
         _lifecycle.ScheduledCleanupCompleted += () => AddScheduleActivity("全部完成，已关闭桌面分身");
         _lifecycle.CleanupPending += EndScheduledRunAsync;
@@ -244,6 +249,8 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             TaskPlanEditor.ShowProjectValidationError(exception);
             RefreshRuntimeControls();
         }
+        // The initial Worker snapshot can already contain a Run whose saved configuration needs its project name.
+        _lifecycle.StartObserving();
         ShowWelcomeIfChanged();
         InitializeUpdates();
         try {
@@ -413,8 +420,9 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
 
     private void StartPlan(bool continueRun)
     {
-        switch (CurrentControls.Action) {
-            case RuntimeAction.Prepare { Enabled: true } when PlanStartBlocker(CurrentControls.Action) is null:
+        var controls = CurrentControls;
+        switch (controls.PlanAction ?? controls.Action) {
+            case RuntimeAction.Prepare { Enabled: true } when PlanStartBlocker(controls.Action) is null:
             case RuntimeAction.Retry { Target: RetryTarget.Prepare, Enabled: true }:
                 PrepareAndRun(continueRun);
                 break;
@@ -454,7 +462,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
     private bool TryReadContinuation(bool continueRun,
         out IReadOnlyList<(PlanItemKind Kind, string Name)>? tail)
     {
-        tail = continueRun ? Continuation(CurrentRunProgress)?.Tail : null;
+        tail = continueRun ? Continuation(RunProgressFor(CurrentControls))?.Tail : null;
         return !continueRun || tail is not null;
     }
 
@@ -476,22 +484,34 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
     }
 
     private async Task PrepareCurrentEnvironmentAsync(bool startRun, bool showDesktop = false,
-        RunSource source = RunSource.Manual, IReadOnlyList<(PlanItemKind Kind, string Name)>? tail = null)
+        IReadOnlyList<(PlanItemKind Kind, string Name)>? tail = null)
     {
-        await PrepareProjectEnvironmentAsync(project: null, showDesktop);
-        if (startRun && !_exitInProgress && !_environment.Closing && await WaitForRunStartAsync()) {
-            await StartCurrentPlanAsync(source, PendingOperation.PreparingEnvironment, tail);
+        var project = ReloadProjectForPreparation();
+        if (startRun) {
+            var intent = CreateRunIntent(RunSource.Manual, project.ActiveConfigurationId, ActiveConfigurationName,
+                PendingOperation.PreparingEnvironment);
+            await StartPlanAsync(intent, tail: tail, prepareProject: project);
+        } else {
+            await PrepareProjectEnvironmentAsync(project, showDesktop);
         }
     }
 
-    private async Task PrepareProjectEnvironmentAsync(ProjectPlanModule? project, bool showDesktop)
+    private ProjectPlanModule ReloadProjectForPreparation()
+    {
+        try {
+            LoadProject();
+            return RequireProject();
+        } catch {
+            _environmentPreparationFailed = true;
+            RefreshRuntimeControls();
+            throw;
+        }
+    }
+
+    private async Task PrepareProjectEnvironmentAsync(ProjectPlanModule project, bool showDesktop)
     {
         _environmentPreparationFailed = false;
         try {
-            if (project is null) {
-                LoadProject();
-                project = RequireProject();
-            }
             await _prepareEnvironment(project, _settings.CreateFrameworkOptions, showDesktop);
         } catch {
             _environmentPreparationFailed = true;
@@ -547,44 +567,64 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
             LogIgnoredAction();
             return;
         }
-        await RunOperationAsync(PendingOperation.StartingRun, () => StartCurrentPlanAsync(tail: tail), startsRun: true);
+        await RunOperationAsync(PendingOperation.StartingRun, () => StartPlanAsync(
+            CreateRunIntent(RunSource.Manual, RequireProject().ActiveConfigurationId, ActiveConfigurationName),
+            tail: tail), startsRun: true);
     }
 
-    // Called only while the application operation gate is held, after preparation or a direct Start. A tail is
-    // the end of the plan 继续运行 covers.
-    private async Task StartCurrentPlanAsync(RunSource source = RunSource.Manual,
-        PendingOperation operation = PendingOperation.StartingRun,
-        IReadOnlyList<(PlanItemKind Kind, string Name)>? tail = null)
+    // The gate owns preparation until SubmitPlan registers the Run. Its Worker reply can arrive later.
+    private async Task StartPlanAsync(RunIntent intent, RunStartAttempt? attempt = null,
+        IReadOnlyList<(PlanItemKind Kind, string Name)>? tail = null, ProjectPlanModule? prepareProject = null)
+    {
+        Task submission;
+        _lifecycle.BeginPreparation(intent);
+        try {
+            if (prepareProject != null) {
+                await PrepareProjectEnvironmentAsync(prepareProject, showDesktop: false);
+                if (_exitInProgress || _environment.Closing || !await WaitForRunStartAsync()) return;
+            }
+            submission = SubmitPlan(intent, attempt, tail);
+        } finally {
+            _lifecycle.EndPreparation();
+        }
+        await submission;
+    }
+
+    private Task SubmitPlan(RunIntent intent, RunStartAttempt? attempt,
+        IReadOnlyList<(PlanItemKind Kind, string Name)>? tail)
     {
         // The operation may wait behind another one, so the session is checked again when it runs.
         if (_sessionManager.Snapshot.State != ChildSessionState.Connected) {
             throw new InvalidOperationException("Child Session 尚未连接，当前不能开始任务。 ");
         }
         var project = RequireProject();
-        if (!_projectConfigurationValid) {
+        // The editor validates the visible configuration, which may have changed during preparation.
+        if (intent.Source == RunSource.Manual && project.ActiveConfigurationId == intent.Input.ConfigurationId
+            && !_projectConfigurationValid) {
             throw new InvalidOperationException(
                 "当前 任务配置尚未通过正式 PI Resolver 校验。 ");
         }
         var view = _workerCoordinator.ReadPublishedSnapshot();
         var orchestration = _lifecycle.ReadOrchestration();
-        if (orchestration.PendingQuitReason != null || orchestration.ManualErrorPending) return;
+        if (orchestration.PendingQuitReason != null || orchestration.ManualErrorPending) return Task.CompletedTask;
         var worker = view.WorkerSnapshot ?? throw new InvalidOperationException("Worker 快照已失效。");
-        if (orchestration.PendingStart(view) != null || _exitInProgress || _environment.Closing) return;
+        if (orchestration.PendingStart(view) != null || _exitInProgress || _environment.Closing) return Task.CompletedTask;
         if (_environment.ManualEndPending) {
-            if (source == RunSource.Manual) ReportSkippedOperation(PendingOperation.StartingRun, ManualEndReason);
-            return;
+            if (intent.Source == RunSource.Manual) ReportSkippedOperation(PendingOperation.StartingRun, ManualEndReason);
+            return Task.CompletedTask;
         }
 
-        var intent = CreateRunIntent(source, project.ActiveConfigurationId, ActiveConfigurationName, operation);
         // A plan that did not start is reused only by the next 运行 of the same input; 继续运行 covers a different part
         // of the plan, so it neither reuses one nor leaves its own to be reused.
-        var retry = intent with { RetryOf = _lastStartKey };
-        var attempt = tail is null ? orchestration.Lifecycle.ReusableAttempt(retry, worker.WorkerInstanceId) : null;
-        if (attempt != null) intent = retry;
-        else attempt = CreateConfigurationAttempt(project, project.ActiveConfigurationId, tail);
+        if (attempt == null) {
+            var retry = intent with { RetryOf = _lastStartKey };
+            attempt = tail is null ? orchestration.Lifecycle.ReusableAttempt(retry, worker.WorkerInstanceId) : null;
+            if (attempt != null) intent = retry;
+            else attempt = CreateConfigurationAttempt(project, intent.Input.ConfigurationId, tail);
+        }
         var key = new RunKey(worker.WorkerInstanceId, attempt.RunId);
         _lastStartKey = tail is null ? key : null;
-        await SubmitRunAsync(intent, key, attempt);
+        return SubmitRunAsync(intent, key, attempt);
     }
 
     private RunIntent CreateRunIntent(RunSource source, Guid configurationId, string name,
@@ -1079,24 +1119,27 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
 
     internal PendingOperation CurrentOperation => _lifecycle.Orchestration.Operation;
 
-    internal void SetPendingOperation(PendingOperation operation, bool scheduled = false)
+    internal void SetPendingOperation(PendingOperation operation, bool scheduled = false, Guid? changeOverTargetId = null)
     {
-        _lifecycle.SetOperation(operation, scheduled);
+        _lifecycle.SetOperation(operation, scheduled, changeOverTargetId);
         Mouse.OverrideCursor = operation != PendingOperation.None ? System.Windows.Input.Cursors.Wait : null;
         RefreshRuntimeControls();
     }
 
     // Derived fresh on every read, so a click handler never acts on a decision the window no longer shows.
-    private RuntimeControlState CurrentControls => RuntimeControls.Derive(new RuntimeControlInputs(
-        _sessionSnapshot, _workerSnapshot, _projectPlan is { } project
+    private RuntimeControlState CurrentControls => ControlsFor(_workerSnapshot);
+
+    private RuntimeControlState ControlsFor(WorkerCoordinatorSnapshot worker) => RuntimeControls.Derive(new RuntimeControlInputs(
+        _sessionSnapshot, worker, _projectPlan is { } project
             ? new ProjectReadiness(true, project.EnabledItems.Count, _projectConfigurationValid,
                 project.RuntimeProfileDigest)
             : ProjectReadiness.NotLoaded,
-        CurrentOperation == PendingOperation.None && _lifecycle.Orchestration.PendingStart(_workerSnapshot) != null
-            && _workerSnapshot.Fresh
+        CurrentOperation == PendingOperation.None && _lifecycle.Orchestration.PendingStart(worker) != null
+            && worker.Fresh
             ? PendingOperation.StartingRun : CurrentOperation,
         _environmentPreparationFailed, _exitInProgress, _environment.Ending,
-        _environment.EndUnconfirmed));
+        _environment.EndUnconfirmed, RunningConfiguration, _projectPlan?.ActiveConfigurationId,
+        _lifecycle.Orchestration.Group?.GroupId, _lifecycle.Orchestration.ChangeOverTargetId));
 
     // The only refresh path for runtime inputs.
     private void RefreshRuntimeControls()

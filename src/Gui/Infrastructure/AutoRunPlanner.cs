@@ -1,5 +1,6 @@
 using ProjectModel;
 using Gui.Views;
+using Gui.Worker;
 
 namespace Gui.Infrastructure;
 
@@ -16,14 +17,15 @@ internal sealed record AutoRunDecision(Guid? ConfigurationId, string? SkipReason
 // Decides, for one launch, whether to start a Task Configuration by itself and which one.
 internal static class AutoRunPlanner
 {
-    // Whether the runtime allows a Run at all. What the active configuration holds does not count: it is about to be
-    // replaced by the one that was asked for. A Retry that would start the Run is a ready runtime whose last Run failed.
-    internal static bool RuntimeAllows(RuntimeControlState controls) => controls.ConfigurationEditable
-        && controls.Action is RuntimeAction.Prepare { Enabled: true }
-            or RuntimeAction.Start { Blocker: null or StartBlocker.NoTasks or StartBlocker.ConfigurationInvalid }
-            or RuntimeAction.Retry {
-                Target: RetryTarget.Start, Blocker: null or StartBlocker.NoTasks or StartBlocker.ConfigurationInvalid
-            };
+    internal static bool RuntimeAllows(RuntimeAction action, WorkerCoordinatorSnapshot worker) =>
+        action switch {
+            RuntimeAction.Prepare { Enabled: true } => worker.NoLiveAdmissionOrFreshIdle,
+            RuntimeAction.Start { Enabled: true } or RuntimeAction.Retry { Target: RetryTarget.Start, Enabled: true } => true,
+            RuntimeAction.Start { Blocker: StartBlocker.NoTasks or StartBlocker.ConfigurationInvalid }
+                or RuntimeAction.Retry { Target: RetryTarget.Start,
+                    Blocker: StartBlocker.NoTasks or StartBlocker.ConfigurationInvalid } => worker.FreshIdle,
+            _ => false
+        };
 
     // --instance only applies to --autostart, and a selector that does not resolve to exactly one configuration
     // never falls back to the configured one: a script must not run the wrong configuration.

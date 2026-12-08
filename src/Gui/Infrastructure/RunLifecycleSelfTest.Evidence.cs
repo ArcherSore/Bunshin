@@ -379,7 +379,9 @@ internal static partial class RunLifecycleSelfTest
             var q = f.QueryWire();
             if (conflict) other = other with { RunId = f.Key.RunId };
             var frame = f.Frame(last: SnapshotOf(other, RunState.Succeeded));
+            Check(f.State.RunningConfiguration?.Id == Input.ConfigurationId, "查询确认前应保留提交的配置。");
             f.QueryResult(q, true, frame);
+            Check(f.State.RunningConfiguration is null, "确认未启动或已被后继取代就应释放配置，无需等待通知回执。");
             f.Finish(typeof(Present));
             var released = f.State.Runs[f.Key];
             Check(released.Attempt == null && released.Sends.IsEmpty && released.Submission == f.Start.Submission,

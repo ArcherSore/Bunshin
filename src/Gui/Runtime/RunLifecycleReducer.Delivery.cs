@@ -23,6 +23,7 @@ internal sealed partial class RunLifecycleReducer
     private void Settle(TrackedRun r, StartConclusion conclusion, Exception? error, string? confirmedStartDetail = null)
     {
         CancelConfirmation(r);
+        if (conclusion == StartConclusion.NotStarted) ReleaseRunningRun(r.Key);
         r = Conclude(r, conclusion);
         // A new retry can still receive a foreground error after the Run's proactive slot was used.
         if (r.Notification == NotificationSlot.Open
@@ -64,7 +65,7 @@ internal sealed partial class RunLifecycleReducer
 
     private static Present TerminalNotice(TrackedRun r, RunSnapshot terminal)
     {
-        var name = r.Owner?.ConfigurationName ?? r.TakeoverConfigurationName;
+        var name = r.Owner?.ConfigurationName ?? r.TakeoverConfiguration?.Name;
         var subject = string.IsNullOrWhiteSpace(name) ? "任务" : $"「{name}」";
         var succeeded = terminal.State == RunState.Succeeded;
         return new(r.Key, r.Owner, succeeded ? NoticeKind.Succeeded : NoticeKind.Failed,

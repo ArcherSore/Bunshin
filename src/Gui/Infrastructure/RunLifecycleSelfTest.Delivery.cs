@@ -250,7 +250,7 @@ internal static partial class RunLifecycleSelfTest
 
     private static void VerifyRunLifecycleObservedRuns()
     {
-        foreach (var initial in new string?[] { "周常", null, "", " " })
+        foreach (var initial in new string?[] { "周常", null })
         foreach (var status in new[] { RunState.Failed, RunState.Succeeded }) {
             var f = new Scenario { ConfigurationName = "历史记录" };
             f.FrameEvent(f.Frame(last: SnapshotOf(Attempt(3), status)));

@@ -70,8 +70,7 @@ public partial class MainWindow
         }
     }
 
-    // Starts the configuration this launch asks for, if any: activates it, prepares the Runtime Environment and
-    // starts the Run, as the Start button does. Returns whether it did.
+    // Resolves the launch target independently of the configuration visible in the workspace.
     internal async Task<bool> AutoRunOnLaunchAsync()
     {
         if (_projectPlan is not { } project || SkipLaunchForPendingQuit()) {
@@ -86,7 +85,8 @@ public partial class MainWindow
             ReportAutoRunFailure("无法读取任务配置文件，请检查后重试。");
             return true;
         }
-        var canStart = AutoRunPlanner.RuntimeAllows(CurrentControls);
+        var worker = _workerCoordinator.ReadPublishedSnapshot();
+        var canStart = AutoRunPlanner.RuntimeAllows(ControlsFor(worker).Action, worker);
         var decision = AutoRunPlanner.Decide(
             _launchCommand, _settings.AutoRunConfigurationId, _settings.AutoRunOnManualLaunch.Value,
             AutoRunTarget.Of(project), canStart, _environment.EndUnconfirmed);
@@ -117,27 +117,22 @@ public partial class MainWindow
     private async Task StartLaunchConfigurationAsync(ProjectPlanModule project, Guid id)
     {
         if (SkipLaunchForPendingQuit()) return;
-        // A refusal is reported by the change itself: the other configuration must never be run instead.
-        if (!TaskPlanEditor.ChangeConfiguration(() => project.ActivateConfiguration(id),
-                failure => ReportUnattendedFailure("自动执行", failure))) {
+        var prepare = CurrentControls.Action is RuntimeAction.Prepare;
+        var operation = prepare ? PendingOperation.PreparingEnvironment : PendingOperation.StartingRun;
+        RunStartAttempt attempt;
+        RunIntent intent;
+        try {
+            TaskPlanEditor.CommitFocusedConfigurationInput(unattended: true);
+            if (prepare) project = ReloadProjectForPreparation();
+            attempt = CreateConfigurationAttempt(project, id);
+            intent = CreateRunIntent(RunSource.Launch, id, project.Configurations.Single(c => c.Id == id).Name, operation);
+        } catch (Exception error) {
+            ReportUnattendedFailure("自动执行", error);
             return;
         }
-        if (project.EnabledItems.Count == 0) {
-            ReportAutoRunFailure("所选配置没有可执行的任务。");
-            return;
-        }
-        if (!_projectConfigurationValid) {
-            ReportAutoRunFailure("所选配置未通过校验，请打开程序检查参数。");
-            return;
-        }
-        _logger.Info($"自动执行：已激活配置并开始任务{AppLogger.Field("configuration", ConfigurationName(id))}");
-        if (CurrentControls.Action is RuntimeAction.Start or RuntimeAction.Retry { Target: RetryTarget.Start }) {
-            await RunWindowOperationAsync(PendingOperation.StartingRun,
-                () => StartCurrentPlanAsync(source: RunSource.Launch), unattended: true);
-        } else {
-            await RunWindowOperationAsync(PendingOperation.PreparingEnvironment,
-                () => PrepareCurrentEnvironmentAsync(startRun: true, source: RunSource.Launch), unattended: true);
-        }
+        _logger.Info($"自动执行：开始任务{AppLogger.Field("configuration", intent.ConfigurationName)}");
+        await RunWindowOperationAsync(operation,
+            () => StartPlanAsync(intent, attempt, prepareProject: prepare ? project : null), unattended: true);
     }
 
     // Loaded starts everything and needs a shown window, so the window is shown and hidden before it is ever drawn,

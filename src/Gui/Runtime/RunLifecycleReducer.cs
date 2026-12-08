@@ -16,6 +16,7 @@ internal sealed partial class RunLifecycleReducer(RunLifecycleState initial)
         if (state.ExitCommitted) return new(state, []);
         var step = new RunLifecycleReducer(state with { Now = input.At > state.Now ? input.At : state.Now });
         step.Apply(input);
+        step.TakeOverActiveRun();
         step.DispatchQueries();
         if (dispatchDelivery) step.DispatchDelivery((input as DispatchPending)?.Key, holdManualErrors);
         step.ReleaseCompletedRuns();
@@ -26,7 +27,7 @@ internal sealed partial class RunLifecycleReducer(RunLifecycleState initial)
     {
         switch (input) {
             case SubmissionStarted e: Register(e); break;
-            case Observed e: Observe(e.Batch, e.ConfigurationName); break;
+            case Observed e: Observe(e.Batch, e.Configuration); break;
             case ConfirmNow e when state.Runs.TryGetValue(e.Key, out var pending) && !pending.Settled:
                 CancelTimer(pending);
                 Save(pending with { NeedQuery = true, Confirmation = pending.Confirmation with { Timer = 0, Due = null } });
@@ -69,9 +70,27 @@ internal sealed partial class RunLifecycleReducer(RunLifecycleState initial)
                 throw new InvalidOperationException("本次提交不能复用原 Run ID");
         }
         run ??= new(key, attempt.PlanDigest);
+        state = state with { RunningKey = key };
         if (intent is { Source: RunSource.Launch, QuitAfterRun: true }) SetQuit(key, QuitStage.AwaitingBody);
         Save(run with { Owner = intent, Attempt = attempt, Submission = submission, Conclusion = null,
             Sends = run.Sends.Add(submission.SubmissionId, new(submission)) });
+    }
+
+    private void ReleaseRunningRun(RunKey key)
+    {
+        if (state.RunningKey == key) state = state with { RunningKey = null };
+    }
+
+    private void TakeOverActiveRun()
+    {
+        if (state.Current is not { Fresh: true, WorkerSnapshot: { ActiveRun: { } active } worker }) return;
+        var key = new RunKey(worker.WorkerInstanceId, active.RunId);
+        if (state.RunningKey == key || state.Runs.GetValueOrDefault(key) is not { Settled: false } run
+            || run.Digest != active.PlanDigest) return;
+        // Until our Run has appeared as Active, the snapshot can still show its predecessor.
+        // The ordered registry read can establish supersession even if we never saw our Run.
+        if (state.RunningKey is { } pending && !state.Runs[pending].SeenActive) return;
+        state = state with { RunningKey = key };
     }
 
     private void ReleaseCompletedRuns()

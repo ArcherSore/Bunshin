@@ -38,6 +38,19 @@ internal static partial class SelfTestRunner
         internal IEnumerable<string> Activity => Window.LogLines.OfType<LogEntry>().Reverse().Select(e => e.Message);
     }
 
+    private static void RequireViewing(MainWindow window, string projectDirectory, Guid id)
+    {
+        var path = Path.Combine(projectDirectory, "config", "configurations.json");
+        using var saved = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(path));
+        Require(ProjectOf(window).ActiveConfigurationId == id && window.Sidebar.ConfigurationList.ActiveConfigurationId == id
+            && saved.RootElement.GetProperty("ActiveConfigurationId").GetGuid() == id,
+            "执行目标改变时，工作区、侧栏和持久化的激活配置应保持用户的选择。");
+    }
+
+    private static RunningConfiguration PreparingConfiguration(ProjectPlanModule project) =>
+        System.Windows.Application.Current.Windows.OfType<MainWindow>().Single(w => ProjectOf(w) == project)
+            .RunningConfiguration ?? throw new InvalidOperationException("准备 Run 时应能读取目标配置。");
+
     private sealed record GroupMember(ProtocolConnection Pipe, WorkerAdmissionRecord Record, RunSnapshot Run);
 
     private static void VerifyGroupRun(AppLogger logger, string directory)
@@ -46,27 +59,41 @@ internal static partial class SelfTestRunner
         var releaseC = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cWaiting = false;
         WithGroupRun(logger, Path.Combine(directory, "order"), f => {
+            f.Project.SetInputValue(f.A, "ServerRange", "server_range", "101");
+            f.Project.SetInputValue(f.C, "ServerRange", "server_range", "303");
             var start = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
             var a = AcceptGroupMember(f, 0);
             PumpUntil(() => start.IsCompleted, "第一项提交后运行整组应返回。");
             Require(start.Result is { Disposition: ScheduledRunDisposition.Admitted, RunId: { } first } && first == a.Run.RunId
                 && f.Window.CurrentGroupRun is { Index: 0, Members.Length: 2 }, "运行整组应先提交组内第一项。");
+            RequireViewing(f.Window, Path.Combine(directory, "order", "project"), f.A);
+            RequireServerRange(a.Run, "101");
             f.Project.MoveConfigurationToGroup(f.C, null);
             f.Project.SetParticipatesInGroupRun(f.B, true);
             ExpectGroupBusy(f);
             FinishGroupMember(f, a, RunState.Succeeded);
             PumpUntil(() => cWaiting, "A 结束后应换场到 C。");
+            Require(f.Window.TaskPlanEditor.CanRenameOrDelete(f.A) && !f.Window.TaskPlanEditor.CanRenameOrDelete(f.C)
+                && !f.Window.TaskPlanEditor.CanChangeGroup(f.Group),
+                "换场准备丙时，甲应可编辑，丙和整组结构仍只读。");
             ExpectGroupBusy(f);
             releaseC.SetResult();
             var c = AcceptGroupMember(f, 1);
+            RequireViewing(f.Window, Path.Combine(directory, "order", "project"), f.A);
+            RequireServerRange(c.Run, "303");
+            PumpUntil(() => f.Window.Header.ScheduleStatusText.Text == "桌面分身运行中 · 丙",
+                "第二个成员的运行状态应显示丙。");
+            Require(ConfigurationRows(f.Window).Single(r => r.Id == f.C).StatusDot.Tag is "Running"
+                && ConfigurationRows(f.Window).Single(r => r.Id == f.A).StatusDot.Tag is null,
+                "运行状态点应从甲移到丙，选中项仍是甲。");
             FinishGroupMember(f, c, RunState.Succeeded);
             PumpUntil(() => f.Window.CurrentGroupRun is null, "最后一项结束后整组应结束。");
             RunRecords Records() => new(Path.Combine(directory, "order", "project", "config"), logger);
             PumpUntil(() => Records().For(f.C)?.RunId == c.Run.RunId, "C 的结果应写入它自己的运行记录。");
             var records = Records();
-            Require(f.Prepared.SequenceEqual([f.A, f.C]) && f.Project.ActiveConfigurationId == f.C
+            Require(f.Prepared.SequenceEqual([f.A, f.C]) && f.Project.ActiveConfigurationId == f.A
                 && !f.PreparedOverOldSession && f.Wts.LogoffAttempts.SequenceEqual([f.SessionId]),
-                "整组应按开始时的顺序跳过不参与的配置，激活跟随当前项，每项都先关闭旧分身再准备。");
+                "整组应按开始时的顺序跳过不参与的配置，保留用户选择，每项都先关闭旧分身再准备。");
             Require(records.For(f.A)?.RunId == a.Run.RunId && records.For(f.B) is null,
                 "每项结果应写入该配置自己的运行记录。");
             Require(f.Session.HasChildSession && !f.Activity.Contains("全部完成，已关闭桌面分身"),
@@ -81,10 +108,11 @@ internal static partial class SelfTestRunner
 
         // A failure moves on to the next member, after A's failure notice has gone out.
         WithGroupRun(logger, Path.Combine(directory, "failed"), f => {
+            ShowConfiguration(f.Window, f.C);
             f.Window.Hide();
             var failedBeforeC = false;
             f.Window.NotificationRequested += (_, n) => {
-                if (n.Title == "「甲」运行失败") failedBeforeC = f.Project.ActiveConfigurationId == f.A && f.Prepared.Count == 1;
+                if (n.Title == "「甲」运行失败") failedBeforeC = f.Project.ActiveConfigurationId == f.C && f.Prepared.Count == 1;
             };
             _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
             FinishGroupMember(f, AcceptGroupMember(f, 0), RunState.Failed);
@@ -207,12 +235,19 @@ internal static partial class SelfTestRunner
         WithGroupRun(logger, Path.Combine(directory, "faulted"), f => {
             _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
             var a = AcceptGroupMember(f, 0);
+            var keptOwnership = false;
+            f.Wts.DuringLogoff = _ => f.Window.Dispatcher.Invoke(() => {
+                var editor = f.Window.TaskPlanEditor;
+                keptOwnership = f.Window.RunningConfiguration?.Id == f.A && !editor.CanRenameOrDelete(f.A)
+                    && !editor.RenameConfiguration(f.C, "误改", unattended: true) && editor.CanRenameOrDelete(f.B);
+            });
             var faulted = WorkerCoordinatorSelfTest.CreateSnapshot(a.Record, 0) with {
                 StateRevision = 3, WorkerState = WorkerState.Faulted, RunState = RunState.Running, ActiveRun = a.Run
             };
             Task.Run(() => a.Pipe.WriteAsync(StateEvent(faulted), f.Token)).GetAwaiter().GetResult();
             FinishGroupMember(f, AcceptGroupMember(f, 1), RunState.Succeeded);
             PumpUntil(() => f.Window.CurrentGroupRun is null, "C 结束后整组应结束。");
+            Require(keptOwnership, "注销期间应保留甲的运行归属，甲和换场目标丙只读，乙仍可编辑。");
             Require(f.Prepared.SequenceEqual([f.A, f.C]) && f.Wts.LogoffAttempts.SequenceEqual([f.SessionId]),
                 "故障成员的结果无法确认时应换场继续下一项。");
         });
@@ -567,6 +602,10 @@ internal static partial class SelfTestRunner
         return new(pipe, record, run);
     }
 
+    private static void RequireServerRange(RunSnapshot run, string expected) =>
+        Require(run.Plan.ResolvedGlobalOptions.GetProperty("ServerRange").GetProperty("server_range").GetString() == expected,
+            $"Worker 收到的服务器范围应为 {expected}。");
+
     private static void FinishGroupMember(GroupRunFixture f, GroupMember member, RunState state)
     {
         var item = member.Run.Items.Single();
@@ -643,9 +682,9 @@ internal static partial class SelfTestRunner
                 verify(fixture);
             }, session: session, coordinator: coordinator, environment: environment, scheduleClock: clock,
                 prepareEnvironment: async (project, options, _) => {
-                    prepared.Add(project.ActiveConfigurationId);
+                    prepared.Add(PreparingConfiguration(project).Id);
                     if (beforePrepare is not null) {
-                        await beforePrepare(project.Configurations.Single(c => c.Id == project.ActiveConfigurationId).Name);
+                        await beforePrepare(PreparingConfiguration(project).Name);
                     }
                     if (session.HasChildSession) fixture!.PreparedOverOldSession = true;
                     record = null;

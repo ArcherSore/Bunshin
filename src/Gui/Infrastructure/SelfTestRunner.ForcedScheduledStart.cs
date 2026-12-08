@@ -142,7 +142,7 @@ internal static partial class SelfTestRunner
                 }, session: session, coordinator: coordinator, scheduleClock: clock,
                     environment: CreateEnvironment(logger, session, coordinator),
                     prepareEnvironment: (project, _, _) => {
-                        preparations.Add(project.ActiveConfigurationId);
+                        preparations.Add(PreparingConfiguration(project).Id);
                         throw new InvalidOperationException("到达新的准备流程");
                     });
             });
@@ -178,7 +178,7 @@ internal static partial class SelfTestRunner
             PumpUntil(() => idle.IsCompleted, "没有 Active Run 时应立即开始准备。");
             Require(preparations.SequenceEqual([target]) && countdowns == 0, "空闲的定时配置不应等待十秒。");
         }, scheduleClock: clock, prepareEnvironment: (project, _, _) => {
-            preparations.Add(project.ActiveConfigurationId);
+            preparations.Add(PreparingConfiguration(project).Id);
             throw new InvalidOperationException("到达空闲环境的准备流程");
         });
     }

@@ -26,7 +26,7 @@ internal sealed record TrackedRun(RunKey Key, string Digest)
     internal RunStartAttempt? Attempt { get; init; }
     internal Submission? Submission { get; init; }
     internal ImmutableDictionary<Guid, SendRecord> Sends { get; init; } = ImmutableDictionary<Guid, SendRecord>.Empty;
-    internal string? TakeoverConfigurationName { get; init; }
+    internal RunningConfiguration? TakeoverConfiguration { get; init; }
     internal StartConclusion? Conclusion { get; init; }
     internal string? RejectionCode { get; init; }
     internal bool Settled => TerminalState != null || Conclusion is StartConclusion.NotStarted or StartConclusion.StartUnknown
@@ -64,6 +64,14 @@ internal sealed record TrackedRun(RunKey Key, string Digest)
 internal sealed record RunLifecycleState
 {
     internal ImmutableDictionary<RunKey, TrackedRun> Runs { get; init; } = ImmutableDictionary<RunKey, TrackedRun>.Empty;
+    internal RunKey? RunningKey { get; init; }
+    internal RunningConfiguration? RunningConfiguration {
+        get {
+            if (RunningKey is not { } key) return null;
+            var run = Runs[key];
+            return run.Owner is { } owner ? new(owner.Input.ConfigurationId, owner.ConfigurationName) : run.TakeoverConfiguration;
+        }
+    }
     internal ImmutableList<LifecycleEffect.Deliver> Deliveries { get; init; } = [];
     internal ImmutableDictionary<RunKey, LifecycleEffect.Deliver> InFlight { get; init; } = ImmutableDictionary<RunKey, LifecycleEffect.Deliver>.Empty;
     // A quit request can outlive its Worker's retirement and its delivery receipt.
