@@ -1001,7 +1001,7 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
 
     // A skipped opportunity has no Worker Run to bind and no entries below its heading.
     private void RecordSkippedRun(Guid configurationId, RunTrigger trigger, string reason) =>
-        _activity.FeedFor(configurationId).Open(new(Guid.NewGuid(), trigger, _scheduleClock.GetLocalNow()) {
+        AddActivity(configurationId, new(Guid.NewGuid(), trigger, _scheduleClock.GetLocalNow()) {
             Status = RunLogStatus.Skipped, SkipReason = reason
         });
 
@@ -1009,15 +1009,26 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
     private void AddRunActivity(Guid runId, string message, LogLevel level = LogLevel.Info) =>
         AddActivity(new(_scheduleClock.GetLocalNow(), level, message, runId));
 
-    private void AddActivity(LogEntry entry)
+    private void AddActivity(LogEntry entry) => InsertActivity(() => _activity.Add(entry));
+
+    // Skipped and pre-submission failure sections have no Worker binding.
+    private void AddActivity(Guid configurationId, RunLogHeader heading, LogEntry? entry = null) =>
+        InsertActivity(() => {
+            var feed = _activity.FeedFor(configurationId);
+            feed.Open(heading);
+            var rows = entry is null ? 1 : 1 + feed.Add(entry, heading).Count;
+            return (configurationId, 0, rows);
+        });
+
+    private void InsertActivity(Func<(Guid ConfigurationId, int Index, int Count)?> insert)
     {
         var shown = _shownActivityId;
         var shouldFollow = _followLogs && IsLogNearTop();
         var previousOffset = _homeLogScrollViewer?.VerticalOffset ?? 0;
-        if (_activity.Add(entry) is not { } added || added.ConfigurationId != shown) {
+        if (insert() is not { } added || added.ConfigurationId != shown || added.Count == 0) {
             return;
         }
-        if (!shouldFollow && _activity.FeedFor(added.ConfigurationId).EntryCount > 1 && added.Index <= previousOffset) {
+        if (!shouldFollow && LogLines.Count > added.Count && added.Index <= previousOffset) {
             _homeLogScrollViewer?.ScrollToVerticalOffset(previousOffset + added.Count);
         }
 

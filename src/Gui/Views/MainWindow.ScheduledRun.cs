@@ -29,8 +29,9 @@ public partial class MainWindow
 
     private IEnumerable<(Guid Id, RunTrigger Trigger)> ActivityTargets(Guid targetId, RunTriggerKind kind)
     {
-        if (_projectPlan?.ConfigurationGroups.FirstOrDefault(g => g.Id == targetId) is { } group) {
-            var members = group.MemberIds;
+        if (_projectPlan is { } project && project.ConfigurationGroups.FirstOrDefault(g => g.Id == targetId) is { } group) {
+            var participating = group.RunMembers(project.Configurations).ToArray();
+            var members = participating.Length == 0 ? group.MemberIds : participating;
             for (var i = 0; i < members.Count; i++)
                 yield return (members[i], new(kind, new(group.Name, i + 1, members.Count)));
         } else if (ConfigurationName(targetId) != null) {
@@ -43,7 +44,7 @@ public partial class MainWindow
     {
         var message = $"「{name}」未能启动：{reason}";
         _logger.Error(message, exception);
-        if (runId is { } submitted && _activity.Knows(submitted)) {
+        if (runId is { } submitted) {
             AddRunActivity(submitted, message, LogLevel.Error);
         } else {
             // Validation or preparation failed before submission. The attempted start has no Worker binding.
@@ -51,9 +52,7 @@ public partial class MainWindow
                 var heading = new RunLogHeader(Guid.NewGuid(), trigger ?? targetTrigger, _scheduleClock.GetLocalNow()) {
                     Status = RunLogStatus.Failed
                 };
-                var feed = _activity.FeedFor(id);
-                feed.Open(heading);
-                feed.Add(new(heading.StartedAt, LogLevel.Error, message, heading.RunId), heading);
+                AddActivity(id, heading, new(heading.StartedAt, LogLevel.Error, message, heading.RunId));
             }
         }
         return Notify(new($"{label}任务未能启动", $"「{name}」：{reason}", true, "开始任务失败", exception));
@@ -371,7 +370,7 @@ public partial class MainWindow
             if (startLine != null) _logger.Info(startLine);
             var displaced = forcedBy is null ? null : CurrentRunAtRisk();
             var displacedName = displaced is { } old && _activity.ConfigurationOf(old) is { } id
-                ? ConfigurationName(id) : RunningConfiguration?.Name;
+                ? ConfigurationName(id) : null;
             var oldRun = hadSession ? _workerCoordinator.Snapshot.WorkerSnapshot?.LastRun?.RunId : null;
             endingOldSession = true;
             var ended = await _environment.EndWhileExclusiveAsync();
@@ -404,7 +403,7 @@ public partial class MainWindow
                 var key = new RunKey(worker.WorkerInstanceId, attempt.RunId);
                 submitted = attempt.RunId;
                 submitting?.Invoke(key);
-                submission = SubmitRunAsync(intent, key, attempt, trigger, forcedEntry ?? startLine);
+                submission = SubmitRunAsync(intent, key, attempt, trigger, forcedEntry);
             } finally {
                 _lifecycle.EndPreparation();
             }

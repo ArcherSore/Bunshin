@@ -15,8 +15,15 @@ internal static partial class SelfTestRunner
             var settings = CreateIdleSettings(CreateProjectFixture(root), logger);
             settings.ForceScheduledStart.Value = scenario != "disabled";
             var clock = new ScheduleTestClock();
+            var claimed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             WithRunningFakeWorker(logger, Path.Combine(root, "old-worker"), async (worker, token) => {
-                if (scenario != "timeout") { return; }
+                await claimed.Task.WaitAsync(token);
+                var log = new WorkerLogEntry(1, DateTime.UtcNow, "INFO", ProtocolConstants.RunLogSource,
+                    "原任务正在运行", false, null, worker.ActiveRun.RunId, null, null);
+                var workerId = worker.Coordinator.Snapshot.WorkerSnapshot!.WorkerInstanceId;
+                await worker.Pipe.WriteAsync(WireEnvelope.Event(ProtocolOperations.LogEntry,
+                    new LogEntryEvent(workerId, log)), token);
+                if (scenario != "timeout") return;
                 var stop = await WorkerCoordinatorSelfTest.ReadRequestAsync(worker.Pipe, ProtocolOperations.RunStop,
                     token, worker.Coordinator.Snapshot.WorkerSnapshot);
                 Require(ProtocolJson.Deserialize<RunStopRequest>(stop.Data).RunId == worker.ActiveRun.RunId,
@@ -25,6 +32,7 @@ internal static partial class SelfTestRunner
             }, coordinator => {
                 AwaitRunningWorker(coordinator);
                 var old = coordinator.Snapshot.WorkerSnapshot!;
+                var oldRunId = old.ActiveRun!.RunId;
                 var wts = new SimulatedWts();
                 RunState? terminalAtLogoff = null;
                 wts.DuringLogoff = _ => terminalAtLogoff = coordinator.Snapshot.WorkerSnapshot?.LastRun?.State;
@@ -45,6 +53,14 @@ internal static partial class SelfTestRunner
                     project.RenameConfiguration(second, "第二班");
                     project.AddItem(PlanItemKind.MaaTask, task);
                     project.AddSchedulePolicy(second, "早班");
+                    var displaced = project.CreateConfiguration();
+                    project.RenameConfiguration(displaced, "原任务");
+                    project.ActivateConfiguration(displaced);
+                    ClaimRun(window, oldRunId);
+                    claimed.SetResult();
+                    PumpUntil(() => window.ActivityFor(displaced) is [{ Heading.RunId: var id,
+                        Entries: [{ Message: "原任务正在运行" }] }] && id == oldRunId,
+                        "原任务的 Worker 日志应进入所属配置。");
                     project.ActivateConfiguration(scenario == "disabled" ? second : first);
                     var notices = new List<RunTerminalNotification>();
                     var hiddenAtWarning = false;
@@ -119,6 +135,9 @@ internal static partial class SelfTestRunner
                         Require(terminalAtLogoff == RunState.Cancelled && preparations.SequenceEqual([first])
                             && wts.LogoffAttempts.SequenceEqual([old.ChildSessionId]),
                             "无人取消时应先停止旧 Run，再结束旧分身，并从新的环境准备目标配置。");
+                        Require(window.ActivityFor(displaced) is [{ Heading: { RunId: var stoppedId, StatusText: "已停止" },
+                            Entries: [{ Message: "被「第一班」的强制定时停止" }, { Message: "原任务正在运行" }] }]
+                            && stoppedId == oldRunId, "单份定时顶替后，原 Run 应显示已停止并说明原因。");
                     } else {
                         window.CheckScheduledRunsAsync().GetAwaiter().GetResult();
                         Require(preparations.Count == 0 && wts.LogoffAttempts.Count == 0
@@ -126,6 +145,11 @@ internal static partial class SelfTestRunner
                             "跳过或取消后应保留当前任务，本分钟不能再次启动。");
                         Require(scenario != "cancel" || countdowns.Count == 1 && Skipped(first, "已取消强制启动"),
                             "取消强制启动应记录原因且不再倒计时。");
+                        if (scenario == "cancel") {
+                            Require(window.ActivityFor(displaced) is [{ Heading: { RunId: var keptId, Status: RunLogStatus.Running },
+                                Entries: [{ Message: "已取消「第一班」的强制启动" }, { Message: "原任务正在运行" }] }]
+                                && keptId == oldRunId, "取消时应在仍在运行的原 Run 内记录取消原因。");
+                        }
                         if (scenario == "disabled") {
                             clock.Advance(TimeSpan.FromMinutes(1));
                             var single = window.CheckScheduledRunsAsync();

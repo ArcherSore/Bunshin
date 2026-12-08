@@ -274,7 +274,7 @@ internal static partial class SelfTestRunner
                 project.AddSchedulePolicy(group, "早班");
                 project.AddSchedulePolicy(u, "早班");
                 if (scenario == "group-first") project.AddSchedulePolicy(a, "早班");
-                if (scenario == "configuration-first") project.SetParticipatesInGroupRun(b, false);
+                if (scenario == "configuration-first") project.SetParticipatesInGroupRun(a, false);
                 if (scenario == "no-members") {
                     project.SetParticipatesInGroupRun(a, false);
                     project.SetParticipatesInGroupRun(b, false);
@@ -287,12 +287,12 @@ internal static partial class SelfTestRunner
                 bool Skipped(Guid id, string reason) => window.ActivityFor(id).Any(run => IsSkipped(run, reason));
                 PumpUntil(() => scenario switch {
                     "group-first" => Skipped(u, "与「日常组」同时到点"),
-                    "configuration-first" => Skipped(a, "与「丙」同时到点"),
+                    "configuration-first" => Skipped(b, "与「丙」同时到点"),
                     _ => ActivityOf(window, u).Contains("「丙」未能启动：桌面分身启动失败（模拟准备失败）")
                 }, "到点的组和配置应在本分钟内处理完。");
-                bool Members(string reason) => new[] { a, b }.Select((id, index) =>
+                bool MemberSkipped(Guid id, string position, string reason) =>
                     window.ActivityFor(id) is [var run] && IsSkipped(run, reason)
-                    && run.Heading.Title == $"配置组「日常组」第 {index + 1}/2 项 · 定时 · 08:00 · 已跳过：{reason}").All(matches => matches);
+                    && run.Heading.Title == $"配置组「日常组」第 {position} 项 · 定时 · 08:00 · 已跳过：{reason}";
                 ClickOnboarding(window, "ScheduleNavigationItem");
                 var view = (ScheduleView)window.FindName("ScheduleView");
                 SchedulePreview Preview()
@@ -309,11 +309,13 @@ internal static partial class SelfTestRunner
                             "组标题排在最前时应由组获准，依次运行成员，同刻的成员和配置记明跳过。");
                         break;
                     case "configuration-first":
-                        Require(preparations.SequenceEqual([u]) && Members("与「丙」同时到点"),
-                            "侧边栏中排在组标题之前的配置应获准，组记明跳过。");
+                        Require(preparations.SequenceEqual([u]) && MemberSkipped(b, "1/1", "与「丙」同时到点")
+                            && window.ActivityFor(a).Count == 0,
+                            "组被跳过时，只有参与运行的乙应记录跳过，序号应为 1/1。");
                         break;
                     default:
-                        Require(preparations.SequenceEqual([u]) && Members("组里没有参与运行的配置")
+                        Require(preparations.SequenceEqual([u]) && MemberSkipped(a, "1/2", "组里没有参与运行的配置")
+                            && MemberSkipped(b, "2/2", "组里没有参与运行的配置")
                             && Preview().ListState(group).Outcome == ScheduleOutcome.Invalid,
                             "没有参与成员的组到点应跳过并记明原因，机会留给后面的配置，定时页预告无法运行。");
                         project.SetParticipatesInGroupRun(b, true);

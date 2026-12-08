@@ -488,7 +488,8 @@
                                     <DataTemplate.Triggers>
                                         <DataTrigger Binding="{Binding Status}" Value="{x:Static models:RunLogStatus.Skipped}">
                                             <Setter TargetName="RunStatus" Property="Visibility" Value="Collapsed" />
-                                            <Setter TargetName="RunTitle" Property="ToolTip" Value="{Binding Title}" />
+                                            <Setter TargetName="RunTitle" Property="TextWrapping" Value="Wrap" />
+                                            <Setter TargetName="RunTitle" Property="TextTrimming" Value="None" />
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding Status}" Value="{x:Static models:RunLogStatus.Failed}">
                                             <Setter TargetName="RunStatus" Property="Foreground"

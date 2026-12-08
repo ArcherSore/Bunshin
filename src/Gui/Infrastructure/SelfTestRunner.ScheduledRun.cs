@@ -171,6 +171,8 @@ internal static partial class SelfTestRunner
                 var payload = ProtocolJson.Deserialize<RunStartRequest>(request.Result.Data);
                 var own = WorkerCoordinatorSelfTest.CreateActiveRun(
                     new(payload.RunId, payload.Plan, payload.PlanDigest));
+                Require(window.ActivityFor(target).Single(run => run.Heading.RunId == own.RunId).Entries.Count == 0,
+                    "普通定时提交时应只有 Run 标题。");
                 var snapshot = WorkerCoordinatorSelfTest.CreateSnapshot(record!, 0);
                 var logs = new System.Collections.Concurrent.ConcurrentQueue<string>();
                 void Record(object? _, LogEntry entry) => logs.Enqueue(entry.Message);
@@ -401,12 +403,17 @@ internal static partial class SelfTestRunner
                     clock.Advance(TimeSpan.FromMinutes(1));
                     var check = window.CheckScheduledRunsAsync();
                     var cleanupLine = failCleanup ? "任务已完成，桌面分身未能关闭" : "全部完成，已关闭桌面分身";
+                    var nextFailure = failCleanup ? "旧的桌面分身未能关闭" : "桌面分身启动失败（模拟第二次准备结束）";
+                    bool HasNextAction() => window.ActivityFor(nextTarget).Any(run =>
+                        failCleanup && !forceCollision ? IsSkipped(run, "运行环境状态未知")
+                            : run.Heading is { Trigger.Kind: RunTriggerKind.Scheduled, Status: RunLogStatus.Failed }
+                                && run.Entries.Any(entry => entry.Message == $"「下一班」未能启动：{nextFailure}"));
                     // Each configuration keeps its own 运行动态, so the order is the pump round each entry first shows in.
                     var (frame, cleanup, nextAction) = (0, int.MaxValue, int.MaxValue);
                     PumpUntil(() => {
                         frame++;
                         if (cleanup == int.MaxValue && ActivityOf(window, target).Contains(cleanupLine)) cleanup = frame;
-                        if (nextAction == int.MaxValue && window.ActivityFor(nextTarget).Count != 0) nextAction = frame;
+                        if (nextAction == int.MaxValue && HasNextAction()) nextAction = frame;
                         return check.IsCompleted;
                     }, "旧定时 Run 收尾失败后应结束新的定时机会。");
                     check.GetAwaiter().GetResult();
