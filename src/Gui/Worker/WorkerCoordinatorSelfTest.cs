@@ -148,7 +148,7 @@ internal static partial class WorkerCoordinatorSelfTest
         // A log recovered after reconnecting keeps its Run and Plan Item, so the activity panel files it under both.
         var feed = new RunLogFeed(10);
         var items = feed.Items;
-        var heading = new RunLogHeader(stranded.RunId!.Value, null, DateTimeOffset.Now);
+        var heading = new RunLogHeader(stranded.RunId!.Value, new(RunTriggerKind.Manual), DateTimeOffset.Now);
         feed.Add(MainWindow.CreateUserFacingRunLogEntry(received.Last())!, heading);
         if (!Equals(items[0], heading) || items[1] is not RunLogGroup { Label: "Recovered", PlanItemId: var group }
             || group != stranded.PlanItemId || items.OfType<RunLogGroup>().Count() != 1) {

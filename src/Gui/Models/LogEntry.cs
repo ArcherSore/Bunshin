@@ -37,11 +37,11 @@ internal static class RunLogStatusText
 
 public enum RunTriggerKind
 {
-    Manual = 0,
-    Scheduled = 1,
-    Autostart = 2,
-    OnLaunch = 3,
-    Continue = 4
+    Manual,
+    Scheduled,
+    Autostart,
+    OnLaunch,
+    Continue
 }
 
 public sealed record RunGroupMember(string Name, int Position, int Count);
@@ -74,7 +74,7 @@ internal static class RunDate
 }
 
 // The heading above one Run in a configuration's 运行动态: how it was started, when, and how it ended.
-public sealed record RunLogHeader(Guid RunId, RunTrigger? Trigger, DateTimeOffset StartedAt)
+public sealed record RunLogHeader(Guid RunId, RunTrigger Trigger, DateTimeOffset StartedAt)
 {
     public RunLogStatus Status { get; init; } = RunLogStatus.Running;
 
@@ -89,7 +89,7 @@ public sealed record RunLogHeader(Guid RunId, RunTrigger? Trigger, DateTimeOffse
     }
 
     public string Title => Status == RunLogStatus.Skipped ? $"{Trigger} · {TimeText} · {StatusText}"
-        : Trigger is null ? TimeText : $"{Trigger} · {TimeText}";
+        : $"{Trigger} · {TimeText}";
 
     public string StatusText => Status == RunLogStatus.Skipped ? $"已跳过：{SkipReason}" : RunLogStatusText.Of(Status);
 
