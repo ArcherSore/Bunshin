@@ -145,11 +145,13 @@ internal static partial class SelfTestRunner
             _ = f.Window.TryStartGroupRunAsync(f.Group, GroupRunMode.Manual);
             PumpUntil(() => f.Workers.Count > 0 && f.Workers[0].IsCompleted, "第 1 项应启动新的 Worker。");
             var pipe = f.Workers[0].GetAwaiter().GetResult().Pipe;
-            Task.Run(async () => {
+            var rejected = Task.Run(async () => {
                 var start = await WorkerCoordinatorSelfTest.ReadRequestAsync(pipe, ProtocolOperations.RunStart, f.Token);
                 await pipe.WriteAsync(WireEnvelope.Failure(start.Operation, start.RequestId!.Value,
                     "worker_busy", "模拟明确拒绝"), f.Token);
-            }).GetAwaiter().GetResult();
+            });
+            PumpUntil(() => rejected.IsCompleted, "第 1 项应提交 Run。");
+            rejected.GetAwaiter().GetResult();
             FinishGroupMember(f, AcceptGroupMember(f, 1), RunState.Succeeded);
             PumpUntil(() => f.Window.CurrentGroupRun is null, "被拒绝的成员后整组应继续到结束。");
             var failures = f.Window.LogLines.OfType<LogEntry>().Where(e => e.Message.Contains("未能启动")).ToList();
