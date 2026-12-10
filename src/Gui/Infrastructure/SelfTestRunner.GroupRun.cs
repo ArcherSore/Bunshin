@@ -774,7 +774,7 @@ internal static partial class SelfTestRunner
             "恢复参与后应可再次运行整组。");
         ClickConfigurationButton(header.ToggleButton);
 
-        ClickConfigurationButton(window.Sidebar.NewGroupButton);
+        CreateGroupFromSidebar(window);
         var empty = list.Rows.Children.OfType<ConfigurationGroupHeader>().Single(h => h != header);
         empty.NameEditor.Text = string.Empty;
         window.TaskPlanEditor.CommitFocusedConfigurationInput(unattended: true);

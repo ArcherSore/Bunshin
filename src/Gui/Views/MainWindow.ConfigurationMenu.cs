@@ -51,7 +51,6 @@ public partial class MainWindow
         list.GroupAddRequested += (_, request) => OpenNewConfigurationMenu(request.Anchor, request.Id);
         list.GroupMenuRequested += (_, request) => OpenConfigurationGroupMenu(request.Id, request.Anchor);
         list.GroupRunToggled += (_, id) => ToggleGroupRun(id);
-        Sidebar.NewGroupRequested += (_, _) => CreateSidebarGroup(null);
         Sidebar.NewConfigurationRequested += (_, anchor) => OpenNewConfigurationMenu(anchor);
         Header.CanOpenConfigurationMenu = TaskPlanEditor.CanChangeConfiguration;
         Header.CanRenameConfiguration = () =>
@@ -155,6 +154,12 @@ public partial class MainWindow
                 presets.Items.Add(item);
             }
             menu.Items.Add(presets);
+        }
+        if (group is null) {
+            menu.Items.Add(new Separator());
+            var createGroup = menu.Item("新建组", Symbol.FolderAdd16, action: () => CreateSidebarGroup(null));
+            createGroup.Name = "CreateGroupMenuItem";
+            menu.Items.Add(createGroup);
         }
         ShowConfigurationMenu(menu, anchor);
     }

@@ -25,7 +25,7 @@ internal static partial class SelfTestRunner
         Require(rows.Count == 2 && rows.OfType<ConfigurationSidebarRow>().Count() == 2,
             "没有组时只显示配置行。");
         window.MoveSidebarConfiguration(loose, 0);
-        ClickConfigurationButton(window.Sidebar.NewGroupButton);
+        CreateGroupFromSidebar(window);
         var header = rows.OfType<ConfigurationGroupHeader>().Single();
         Require(project.ConfigurationGroups.Single().MemberIds.Count == 0 && rows[0] == header
             && header.NameEditor.Visibility == Visibility.Visible, "新建空组应排在顶部并进入重命名。");
@@ -85,7 +85,7 @@ internal static partial class SelfTestRunner
             "选中别的配置后，折叠组应隐藏原来选中的成员。");
         window.SetExitInProgress(true);
         Press(header.ToggleButton, Key.Apps);
-        Require(!window.Sidebar.NewGroupButton.IsEnabled && header.ToggleButton.ContextMenu is null
+        Require(!window.Sidebar.NewConfigurationItem.IsEnabled && header.ToggleButton.ContextMenu is null
             && ConfigurationRows(window).Single().Id == loose, "退出时不可新建或管理组。");
         ClickConfigurationButton(header.ToggleButton);
         Require(ConfigurationRows(window).First().Id == active, "锁定时仍应能展开组。");

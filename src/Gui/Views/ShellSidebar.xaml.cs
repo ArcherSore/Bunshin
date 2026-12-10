@@ -43,14 +43,12 @@ public partial class ShellSidebar : System.Windows.Controls.UserControl
     internal void ApplyConfigurationLock(RuntimeControlState state)
     {
         NewConfigurationItem.IsEnabled = state.CanChangeConfigurations;
-        NewGroupButton.IsEnabled = state.CanChangeConfigurations;
         ConfigurationList.ApplyLock(state);
     }
 
     internal event EventHandler? ToggleRequested;
     internal event EventHandler<MainSection>? SectionRequested;
     internal event EventHandler<RailItem>? NewConfigurationRequested;
-    internal event EventHandler? NewGroupRequested;
     internal event EventHandler? UpdateRequested;
     internal event EventHandler? SettingsRequested;
 
@@ -151,7 +149,6 @@ public partial class ShellSidebar : System.Windows.Controls.UserControl
     private void RefreshConfigurationVisibility()
     {
         var showList = !IsCollapsed && ConfigurationList.ActiveConfigurationId is not null;
-        ConfigurationCaption.Visibility = showList ? Visibility.Visible : Visibility.Collapsed;
         ConfigurationList.Visibility = showList ? Visibility.Visible : Visibility.Collapsed;
         HomeNavigationItem.Visibility = showList ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -174,8 +171,6 @@ public partial class ShellSidebar : System.Windows.Controls.UserControl
 
     private void NewConfiguration_Click(object sender, RoutedEventArgs e) =>
         NewConfigurationRequested?.Invoke(this, NewConfigurationItem);
-
-    private void NewGroup_Click(object sender, RoutedEventArgs e) => NewGroupRequested?.Invoke(this, EventArgs.Empty);
 
     private void Update_Click(object sender, RoutedEventArgs e) => UpdateRequested?.Invoke(this, EventArgs.Empty);
 
