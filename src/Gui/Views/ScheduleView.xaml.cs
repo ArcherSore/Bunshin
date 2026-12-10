@@ -41,6 +41,9 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
     private ContextMenu? _scopeMenu;
     private string? _shareHintPath;
     private bool _shareHintClosed;
+    private string? _splitOfferPath;
+    private bool _splitOffered;
+    private Guid? _splitOfferPolicy;
     // One editor moves into whichever chip is selected, so a refresh while typing keeps the caret.
     private readonly System.Windows.Controls.TextBox _timeEditor;
 
@@ -60,6 +63,8 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         IsVisibleChanged += (_, _) => {
             if (IsVisible) {
                 Refresh();
+            } else {
+                _splitOfferPolicy = null;
             }
         };
         Timeline.EmptyClicked += Timeline_EmptyClicked;
@@ -72,15 +77,18 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
     // The host refreshes the sidebar and this page together, also on its schedule clock tick.
     internal event EventHandler? PoliciesChanged;
 
-    // The shared-times hint is closed once for every configuration; the file under the config folder remembers it.
+    // The shared-times hint is closed once, and the offer to copy a policy to the other days is made once, for every
+    // configuration; the files under the config folder remember both.
     // Targets come in sidebar order, which also decides same-minute conflicts.
     internal void Attach(Func<ProjectPlanModule?> project, Func<IReadOnlyList<ScheduleTarget>> targets,
         Func<Guid, string?> invalidReason, Action<string, Exception> editFailed, TimeProvider clock,
-        string shareHintPath)
+        string shareHintPath, string splitOfferPath)
     {
         (_project, _targets, _invalidReason, _editFailed, _clock) = (project, targets, invalidReason, editFailed, clock);
         _shareHintPath = shareHintPath;
         _shareHintClosed = File.Exists(shareHintPath);
+        _splitOfferPath = splitOfferPath;
+        _splitOffered = File.Exists(splitOfferPath);
     }
 
     private DateTime Now => _clock.GetLocalNow().DateTime;
@@ -123,6 +131,9 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         RenderBanner(_preview);
         RenderTimeline(targets, focus, policy);
         var expanded = _inspectorCollapsed ? null : policy;
+        if (_splitOfferPolicy != expanded?.Id) {
+            _splitOfferPolicy = null;
+        }
         RenderPolicyRows(focus, expanded);
         RenderInspector(focus, expanded);
     }
@@ -190,7 +201,15 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         _selected = null;
         Refresh();
         if (EditedPolicy is { } policy) {
-            _policyRows[policy.Id].Expand.Focus();
+            FocusForKeyboard(_policyRows[policy.Id].Expand);
+        }
+    }
+
+    // After a click nothing takes focus: the focused button would grow a ring as soon as any key is pressed.
+    private static void FocusForKeyboard(UIElement element)
+    {
+        if (InputManager.Current.MostRecentInputDevice is KeyboardDevice) {
+            element.Focus();
         }
     }
 
@@ -318,7 +337,8 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
             _selected = null;
             _inspectorCollapsed = false;
             Refresh();
-            PolicyName.Focus();
+            // The row button is gone now; the name box would look like a rename was asked for.
+            FocusForKeyboard(CollapsePolicy);
         };
         row.Children.Add(expand);
 
@@ -356,8 +376,14 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         }
         var rest = SchedulePreview.WeekOrder.Where(d => !days.Contains(d)).ToArray();
         ShareHint.Visibility = _shareHintClosed ? Visibility.Collapsed : Visibility.Visible;
-        SplitRestButton.Visibility = rest.Length == 0 || policy.Times.Count == 0 ? Visibility.Collapsed
-            : Visibility.Visible;
+        var splittable = rest.Length != 0 && policy.Times.Count != 0;
+        // It stays while this policy is open; after that it is not offered again.
+        if (splittable && !_splitOffered && IsVisible) {
+            (_splitOffered, _splitOfferPolicy) = (true, policy.Id);
+            Remember(_splitOfferPath);
+        }
+        SplitRestButton.Visibility = splittable && _splitOfferPolicy == policy.Id ? Visibility.Visible
+            : Visibility.Collapsed;
         var splitLabel = new WpfTextBlock {
             Text = $"为{SchedulePreview.DaysText(rest)}新建定时", FontSize = 14
         };
@@ -857,17 +883,23 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         AddPolicy(focus, SchedulePreview.DaysText(rest), rest, policy.Times);
     }
 
-    // Failing to remember only means the hint returns next launch, so it is not worth a message.
     private void ShareHintClose_Click(object sender, RoutedEventArgs e)
     {
         _shareHintClosed = true;
-        if (_shareHintPath is { } path) {
-            try {
-                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-                File.WriteAllText(path, "closed");
-            } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) {
-            }
-        }
+        Remember(_shareHintPath);
         Refresh();
+    }
+
+    // Failing to remember only means the hint returns next launch, so it is not worth a message.
+    private static void Remember(string? path)
+    {
+        if (path is null) {
+            return;
+        }
+        try {
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "seen");
+        } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) {
+        }
     }
 }

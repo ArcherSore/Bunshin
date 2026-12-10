@@ -105,7 +105,8 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         HelpView.DataContext = new HelpPageModel();
         ScheduleView.Attach(() => _projectPlan,
             () => _projectPlan is { } project ? ScheduleTargets(project) : [], ScheduleInvalidReason, HandleOperationError, _scheduleClock,
-            Path.Combine(_applicationDirectory, "config", "schedule-share-hint.txt"));
+            Path.Combine(_applicationDirectory, "config", "schedule-share-hint.txt"),
+            Path.Combine(_applicationDirectory, "config", "schedule-split-offer.txt"));
         TaskPlanEditor.Attach(logger, () => _projectPlan, () => CurrentControls,
             HandleOperationError, OpenTaskDescriptionLink);
         TaskPlanEditor.PlanEdited += (_, _) => {
