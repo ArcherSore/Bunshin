@@ -175,7 +175,7 @@ internal static partial class SelfTestRunner
             InvokeEditor(window, "RenderTaskPlan");
             var warning = (System.Windows.UIElement)window.TaskPlanEditor.FindName("ProjectValidationBorder");
             Require(warning.Visibility == System.Windows.Visibility.Visible, "配置文件损坏时首页应提示无法读取。");
-            ClickConfigurationButton(window.Sidebar.NewGroupButton);
+            CreateGroupFromSidebar(window);
             Require(unreadable.ConfigurationGroups.Count == 1 && warning.Visibility == System.Windows.Visibility.Collapsed,
                 "新建组保存成功后，首页的无法读取提示应随之消失。");
         }, applicationDirectory: preferences);
@@ -241,6 +241,16 @@ internal static partial class SelfTestRunner
         var menu = button.ContextMenu ?? throw new InvalidOperationException("侧栏新建配置菜单未打开。");
         InvokeConfigurationMenuItem(menu.Items.OfType<System.Windows.Controls.MenuItem>()
             .Single(item => item.Name == "CreateEmptyConfigurationMenuItem"));
+        menu.IsOpen = false;
+    }
+
+    private static void CreateGroupFromSidebar(Views.MainWindow window)
+    {
+        var button = window.Sidebar.NewConfigurationItem;
+        ClickConfigurationButton(button);
+        var menu = button.ContextMenu ?? throw new InvalidOperationException("侧栏新建配置菜单未打开。");
+        InvokeConfigurationMenuItem(menu.Items.OfType<System.Windows.Controls.MenuItem>()
+            .Single(item => item.Name == "CreateGroupMenuItem"));
         menu.IsOpen = false;
     }
 

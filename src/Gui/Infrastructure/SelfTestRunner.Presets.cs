@@ -165,8 +165,9 @@ internal static partial class SelfTestRunner
             SetOnboardingField(window, "_projectPlan", ProjectPlanModule.Open(plain, plainPath));
             InvokeEditor(window, "RenderTaskPlan");
             ClickConfigurationButton(button);
-            Require(button.ContextMenu?.Items.OfType<MenuItem>().Single().Name == "CreateEmptyConfigurationMenuItem",
-                "未声明预设时只保留新建空配置。");
+            Require(button.ContextMenu?.Items.OfType<MenuItem>().Select(item => item.Name)
+                    .SequenceEqual(["CreateEmptyConfigurationMenuItem", "CreateGroupMenuItem"]) == true,
+                "未声明预设时只保留新建空配置和新建组。");
             button.ContextMenu!.IsOpen = false;
         });
     }
