@@ -358,29 +358,34 @@
                 </DockPanel>
 
                 <StackPanel x:Name="PolicyRows">
-                    <Border x:Name="Inspector" Margin="0,0,0,4" Padding="12,8,8,16" CornerRadius="12"
+                    <Border x:Name="Inspector" Margin="0,0,0,4" Padding="0,0,0,16" CornerRadius="12"
                             Background="{DynamicResource Brush.Schedule.Card}" Visibility="Collapsed">
                         <StackPanel>
-                            <DockPanel>
-                                <Button x:Name="CollapsePolicy" DockPanel.Dock="Right" Style="{StaticResource Schedule.Icon}"
-                                        ToolTip="收起" AutomationProperties.Name="收起这条定时" Click="CollapsePolicy_Click">
-                                    <ui:SymbolIcon Symbol="ChevronUp16" FontSize="14" />
-                                </Button>
-                                <Button DockPanel.Dock="Right" Margin="0,0,12,0" Style="{StaticResource Schedule.Delete}"
-                                        ToolTip="删除这条定时" AutomationProperties.Name="删除这条定时"
-                                        Click="DeletePolicy_Click">
-                                    <ui:SymbolIcon Symbol="Delete16" FontSize="16" />
-                                </Button>
-                                <ToggleButton x:Name="PolicyEnabled" DockPanel.Dock="Left"
-                                              Style="{StaticResource Schedule.Switch}" VerticalAlignment="Center"
-                                              AutomationProperties.Name="启用这条定时" Click="PolicyEnabled_Click" />
-                                <TextBox x:Name="PolicyName" MaxWidth="240" HorizontalAlignment="Left" MinWidth="96"
-                                         Margin="8,0,0,0"
-                                         Style="{StaticResource Schedule.PolicyName}" MaxLength="40"
-                                         AutomationProperties.Name="定时名称" LostKeyboardFocus="PolicyName_LostKeyboardFocus"
-                                         KeyDown="PolicyName_KeyDown" />
-                            </DockPanel>
-                            <DockPanel Margin="44,12,0,0">
+                            <!-- As tall as a collapsed row and clickable like one; the controls on it keep their clicks. -->
+                            <Grid Height="44">
+                                <Button x:Name="CollapseHeader" Style="{StaticResource Schedule.PolicyRow}" Padding="0"
+                                        Focusable="False" Click="CollapsePolicy_Click" />
+                                <DockPanel Margin="12,0,8,0">
+                                    <Button x:Name="CollapsePolicy" DockPanel.Dock="Right" Style="{StaticResource Schedule.Icon}"
+                                            ToolTip="收起" AutomationProperties.Name="收起这条定时" Click="CollapsePolicy_Click">
+                                        <ui:SymbolIcon Symbol="ChevronUp16" FontSize="14" />
+                                    </Button>
+                                    <Button DockPanel.Dock="Right" Margin="0,0,12,0" Style="{StaticResource Schedule.Delete}"
+                                            ToolTip="删除这条定时" AutomationProperties.Name="删除这条定时"
+                                            Click="DeletePolicy_Click">
+                                        <ui:SymbolIcon Symbol="Delete16" FontSize="16" />
+                                    </Button>
+                                    <ToggleButton x:Name="PolicyEnabled" DockPanel.Dock="Left"
+                                                  Style="{StaticResource Schedule.Switch}" VerticalAlignment="Center"
+                                                  AutomationProperties.Name="启用这条定时" Click="PolicyEnabled_Click" />
+                                    <TextBox x:Name="PolicyName" MaxWidth="240" HorizontalAlignment="Left" MinWidth="96"
+                                             Margin="8,0,0,0"
+                                             Style="{StaticResource Schedule.PolicyName}" MaxLength="40"
+                                             AutomationProperties.Name="定时名称" LostKeyboardFocus="PolicyName_LostKeyboardFocus"
+                                             KeyDown="PolicyName_KeyDown" />
+                                </DockPanel>
+                            </Grid>
+                            <DockPanel Margin="56,4,8,0">
                                 <TextBlock Text="星期" Style="{StaticResource Schedule.FieldLabel}" />
                                 <WrapPanel>
                                     <StackPanel x:Name="DayChips" Orientation="Horizontal"
@@ -401,13 +406,13 @@
                                     </Border>
                                 </WrapPanel>
                             </DockPanel>
-                            <DockPanel Margin="44,12,0,0">
+                            <DockPanel Margin="56,12,8,0">
                                 <TextBlock Text="时间" Style="{StaticResource Schedule.FieldLabel}" />
                                 <WrapPanel x:Name="TimeChips" Margin="0,0,0,-8" AutomationProperties.Name="时间" />
                             </DockPanel>
-                            <Button x:Name="SplitRestButton" Margin="86,8,0,0" HorizontalAlignment="Left"
+                            <Button x:Name="SplitRestButton" Margin="98,8,8,0" HorizontalAlignment="Left"
                                     Style="{StaticResource Schedule.Link}" Click="SplitRest_Click" />
-                            <Border x:Name="ShareHint" Margin="92,8,0,0" Padding="8,2" CornerRadius="8"
+                            <Border x:Name="ShareHint" Margin="104,8,8,0" Padding="8,2" CornerRadius="8"
                                     Background="{DynamicResource Brush.Schedule.Field}">
                                 <DockPanel>
                                     <Button DockPanel.Dock="Right" Content="知道了" Height="24"
@@ -416,7 +421,7 @@
                                                TextWrapping="Wrap" Style="{StaticResource MutedTextStyle}" />
                                 </DockPanel>
                             </Border>
-                            <StackPanel x:Name="IssuesPanel" Margin="44,0,0,0" />
+                            <StackPanel x:Name="IssuesPanel" Margin="56,0,8,0" />
                         </StackPanel>
                     </Border>
                 </StackPanel>
