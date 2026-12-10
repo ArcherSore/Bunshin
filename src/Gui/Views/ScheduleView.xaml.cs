@@ -190,7 +190,15 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
         _selected = null;
         Refresh();
         if (EditedPolicy is { } policy) {
-            _policyRows[policy.Id].Expand.Focus();
+            FocusForKeyboard(_policyRows[policy.Id].Expand);
+        }
+    }
+
+    // After a click nothing takes focus: the focused button would grow a ring as soon as any key is pressed.
+    private static void FocusForKeyboard(UIElement element)
+    {
+        if (InputManager.Current.MostRecentInputDevice is KeyboardDevice) {
+            element.Focus();
         }
     }
 
@@ -318,7 +326,8 @@ public sealed partial class ScheduleView : System.Windows.Controls.UserControl
             _selected = null;
             _inspectorCollapsed = false;
             Refresh();
-            PolicyName.Focus();
+            // The row button is gone now; the name box would look like a rename was asked for.
+            FocusForKeyboard(CollapsePolicy);
         };
         row.Children.Add(expand);
 
