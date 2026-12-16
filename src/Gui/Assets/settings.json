@@ -81,6 +81,15 @@
           "description": "仅启动桌面分身，不自动开始任务。",
           "settingKey": "application.autoSession",
           "joinPrevious": true
+        },
+        {
+          "id": "child-session-mute",
+          "type": "toggle",
+          "icon": "SpeakerMute20",
+          "title": "子桌面自动静音",
+          "description": "仅关闭桌面分身的声音，主桌面音量保持不变。下次连接分身时生效。",
+          "settingKey": "application.childSessionMute",
+          "joinPrevious": true
         }
       ]
     },

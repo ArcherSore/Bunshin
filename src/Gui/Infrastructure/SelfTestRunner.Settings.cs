@@ -317,6 +317,13 @@ internal static partial class SelfTestRunner
             && autorun.IndexOf(force) == autorun.IndexOf(manual) + 1,
             "强制定时启动开关应绑定对应偏好，并紧随「手动启动时也自动执行」并入同一张卡片。");
         CheckAppearanceSetting(logger, testDirectory);
+        var mute = items.Single(item => item.Definition.SettingKey == "application.childSessionMute").Toggle;
+        Require(mute == settings.ChildSessionMute && settings.ChildSessionMute.Value, "子桌面应默认静音。");
+        settings.ChildSessionMute.Value = false;
+        var restored = CreateIdleSettings(directory, logger);
+        Require(!restored.ChildSessionMute.Value, "重新打开设置后应保留子桌面声音偏好。");
+        restored.ChildSessionMute.Value = true;
+        Require(CreateIdleSettings(directory, logger).ChildSessionMute.Value, "应能重新开启子桌面静音。");
         CheckUpdateChannelSetting(logger, testDirectory);
         CheckMirrorChyanCdkSetting(logger, testDirectory);
         foreach (var item in items.Where(item => item.Action is not null)) {

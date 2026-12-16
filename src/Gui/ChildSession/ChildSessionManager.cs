@@ -40,6 +40,8 @@ internal sealed class ChildSessionManager : IDisposable
     // The optional Windows logon saved in Settings, used for RDP logon and the saved-account status.
     internal ChildSessionCredentialStore Credentials { get; }
 
+    internal Func<bool> ShouldMuteAudio { get; set; } = () => true;
+
     internal ChildSessionSnapshot Snapshot { get; private set; } = ChildSessionSnapshot.Empty;
 
     internal bool HasChildSession => QueryChildSessionId() is not null;
@@ -118,7 +120,7 @@ internal sealed class ChildSessionManager : IDisposable
                     savedCredentialSubmitted = true;
                     _logger.Info("将向 RDP 提交设置中保存的 Windows 登录凭据，登录结果以 RDP 登录完成为准。");
                 }
-                await service.ConnectAsync(cancellationToken, credential);
+                await service.ConnectAsync(cancellationToken, credential, ShouldMuteAudio());
                 if (preview.Host.FrameBufferRedirectionWarning is { } warning) {
                     _logger.Warn(warning);
                 } else if (preview.Host.FrameBufferRedirectionEnabled) {
