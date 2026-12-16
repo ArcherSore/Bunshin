@@ -215,6 +215,18 @@ internal static partial class SelfTestRunner
         "8B918B82-7985-4C24-89DF-C33AD2BBFBCD", StringComparison.OrdinalIgnoreCase),
         "RDP 控件必须使用 Windows 10 也支持的 MsRdpClient10。");
 
+    private static void VerifyChildSessionAudio()
+    {
+        var clientType = Type.GetTypeFromCLSID(new Guid(RdpActiveXHost.RdpClientClsid), throwOnError: true)!;
+        dynamic client = Activator.CreateInstance(clientType)!;
+        object secured = client.SecuredSettings2;
+        foreach (var mute in new[] { true, false, true }) {
+            RdpActiveXHost.ApplyChildSessionAudio(secured, mute);
+            Require((int)client.SecuredSettings2.AudioRedirectionMode == (mute ? 2 : 0),
+                "连接前应能切换并重新启用子桌面静音。");
+        }
+    }
+
     private static void VerifyRdpLogonEvents()
     {
         const int badPassword = 0, expiredPassword = 1, otherFailure = 2, logonFailure = unchecked((int)0xC000006D);

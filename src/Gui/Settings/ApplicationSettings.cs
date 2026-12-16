@@ -45,6 +45,8 @@ internal sealed class ApplicationSettings
             "application.runtimePanelCollapsed", "运行面板收起", false, null);
         AutoStartDesktop = CreatePersistedToggle(Path.Combine(applicationDirectory, "config", "auto-session.txt"),
             "application.autoSession", "打开程序时自动启动分身", false, null);
+        ChildSessionMute = CreatePersistedToggle(Path.Combine(applicationDirectory, "config", "child-session-mute.txt"),
+            "application.childSessionMute", "子桌面自动静音", true, null);
         CloseToTray = new SettingsToggle(SaveClosePreference);
         try {
             CloseToTray.Initialize(!File.Exists(_closePreferencePath)
@@ -125,6 +127,7 @@ internal sealed class ApplicationSettings
         Registry.Toggles.Add("application.closeToTray", CloseToTray);
         Registry.Toggles.Add("application.autostart", Autostart);
         Registry.Toggles.Add("application.autoSession", AutoStartDesktop);
+        Registry.Toggles.Add("application.childSessionMute", ChildSessionMute);
         Registry.Toggles.Add("autorun.onManualLaunch", AutoRunOnManualLaunch);
         Registry.Choices.Add("autorun.configuration", AutoRunConfiguration);
         Registry.Toggles.Add("schedule.forceStart", ForceScheduledStart);
@@ -165,6 +168,7 @@ internal sealed class ApplicationSettings
     internal SettingsToggle CloseToTray { get; }
     internal SettingsToggle Autostart { get; }
     internal SettingsToggle AutoStartDesktop { get; }
+    internal SettingsToggle ChildSessionMute { get; }
     internal SettingsChoice AutoRunConfiguration { get; }
     internal SettingsChoice Appearance { get; }
     internal SettingsToggle SidebarCollapsed { get; }

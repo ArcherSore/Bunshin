@@ -94,7 +94,7 @@ internal sealed class RdpActiveXHost : AxHost
         }
     }
 
-    internal void ConnectToChildSession(DrawingSize desktopSize, ChildSessionCredential? credential)
+    internal void ConnectToChildSession(DrawingSize desktopSize, ChildSessionCredential? credential, bool muteAudio)
     {
         BeforeConnect?.Invoke();
         if (ConnectedState != 0) {
@@ -115,6 +115,7 @@ internal sealed class RdpActiveXHost : AxHost
         var securedSettings = GetComProperty(client, "SecuredSettings2")
             ?? throw new COMException("RDP ActiveX 未返回 SecuredSettings2。");
         RunComStep("设置系统组合键发送位置", () => SetComProperty(securedSettings, "KeyboardHookMode", 1));
+        RunComStep("设置子桌面音频", () => ApplyChildSessionAudio(securedSettings, muteAudio));
 
         var advancedSettings = GetComProperty(client, "AdvancedSettings7")
             ?? throw new COMException("RDP ActiveX 未返回 AdvancedSettings7。");
@@ -380,6 +381,17 @@ internal sealed class RdpActiveXHost : AxHost
 
         return GetOcx()
                ?? throw new InvalidOperationException("RDP ActiveX 控件尚未完成初始化，无法访问 COM 实例。");
+    }
+
+    internal static void ApplyChildSessionAudio(object securedSettings, bool muteAudio)
+    {
+        // IMsRdpClientSecuredSettings must be configured before Connect, even on reconnect.
+        const int redirectToClient = 0, disablePlayback = 2;
+        var mode = muteAudio ? disablePlayback : redirectToClient;
+        SetComProperty(securedSettings, "AudioRedirectionMode", mode);
+        if (GetComProperty(securedSettings, "AudioRedirectionMode") is not int actual || actual != mode) {
+            throw new InvalidOperationException("子桌面音频模式未生效，请检查桌面分身设置。");
+        }
     }
 
     private static object? GetComProperty(object target, string propertyName)

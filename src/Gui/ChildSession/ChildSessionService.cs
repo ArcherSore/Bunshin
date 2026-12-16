@@ -63,7 +63,7 @@ internal sealed class ChildSessionService
     public static uint? TerminateChildSession(bool wait, uint? sessionId = null) =>
         ChildSessionNativeMethods.TerminateChildSession(wait, sessionId);
 
-    public async Task ConnectAsync(CancellationToken cancellationToken, ChildSessionCredential? credential)
+    public async Task ConnectAsync(CancellationToken cancellationToken, ChildSessionCredential? credential, bool muteAudio)
     {
         _lastFailure = null;
         _connectionTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -71,7 +71,7 @@ internal sealed class ChildSessionService
         _host.ConnectionFailed += OnConnectionFailed;
 
         try {
-            _host.ConnectToChildSession(DefaultDesktopSize, credential);
+            _host.ConnectToChildSession(DefaultDesktopSize, credential, muteAudio);
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(ConnectionTimeout);

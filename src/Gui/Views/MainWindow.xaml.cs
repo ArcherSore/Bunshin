@@ -131,6 +131,8 @@ public partial class MainWindow : FluentWindow, Themes.IThemeWindowBackground
         TaskPlanEditor.StopRequested += StopRunButton_Click;
         _savedRuntimeSidebarWidth = _preferredRuntimeSidebarWidth = LoadSidebarWidth(RuntimeSidebarWidthFile, "运行面板");
         _sessionManager = sessionManager;
+        var mute = _settings.ChildSessionMute;
+        _sessionManager.ShouldMuteAudio = () => mute.Value;
         _workerCoordinator = workerCoordinator;
         _workerCoordinator.FrameworkOptions = _settings.CreateFrameworkOptions;
         _telemetry = telemetry ?? new GuiTelemetry();

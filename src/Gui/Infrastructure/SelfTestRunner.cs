@@ -231,6 +231,7 @@ internal static partial class SelfTestRunner
         new(Group.Other, nameof(VerifyThemeSwitch), c => VerifyThemeSwitch(c.Logger, c.Directory)),
         new(Group.Other, nameof(VerifyChildSessionPresence), c => VerifyChildSessionPresence(c.Logger)),
         new(Group.Other, nameof(VerifyRdpClientClsid), _ => VerifyRdpClientClsid()),
+        new(Group.Other, nameof(VerifyChildSessionAudio), _ => VerifyChildSessionAudio()),
         new(Group.Other, nameof(VerifyRdpLogonEvents), _ => VerifyRdpLogonEvents()),
         new(Group.Other, nameof(VerifyTaskDescriptionMarkup), _ => VerifyTaskDescriptionMarkup()),
         new(Group.Other, nameof(VerifyParameterRowLayout), _ => VerifyParameterRowLayout()),
